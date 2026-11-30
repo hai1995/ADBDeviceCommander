@@ -137,6 +137,10 @@ const watchdog = setTimeout(() => {
     ok(/\.wifi-chip\s*\{/.test(css) && /\.devinfo-row\s+\.k\s*\{/.test(css),
       "样式表包含无线 chip 与设备信息两列布局");
     ok(/\.device-card\s+\.dev-info\s*\{/.test(css), "设备卡片 ⓘ 按钮有独立样式");
+    // ⓘ 默认色已从 opacity .6 / --muted 加深，避免设备列表里几乎看不见
+    const infoBlock = (css.match(/\.device-card\s+\.dev-info\s*\{([\s\S]*?)\}/) || [])[1] || "";
+    ok(/opacity:\s*\.?8\d?/.test(infoBlock), "ⓘ 默认透明度加深到 .8x", infoBlock.slice(0, 120));
+    ok(/--text-2/.test(infoBlock), "ⓘ 默认色改用更清晰的 --text-2");
   }
 
   console.log("\n[B] 无线调试：连接 / 最近记录 / 开启 5555 自动带出 IP");
@@ -256,6 +260,58 @@ const watchdog = setTimeout(() => {
     click(window, doc.getElementById("devinfo-copy"));
     await sleep(80);
     ok(copied.indexOf("型号: MI 11") === 0, "复制内容为纯文本设备信息");
+
+    // 单项值复制：单击复制整项 / 拖选复制片段。用受控的 getSelection mock
+    // 模拟两种选区状态（jsdom 原生 Selection 不可靠），避免依赖真实鼠标事件。
+    const vals = doc.querySelectorAll("#devinfo-rows .v");
+    const v0 = vals[0]; // 值 = "MI 11"
+    ok(v0 && v0.title && v0.title.indexOf("单击") >= 0, "值上有「单击复制」提示 title");
+
+    // (a) 纯单击：选区折叠 → 复制整项值
+    Object.defineProperty(window, "getSelection", {
+      value: () => ({ isCollapsed: true, toString: () => "", removeAllRanges: () => {} }),
+      configurable: true,
+    });
+    copied = "";
+    v0.dispatchEvent(new window.MouseEvent("mouseup", { bubbles: true, button: 0 }));
+    await sleep(80);
+    ok(copied === "MI 11", "单击值复制整项", JSON.stringify(copied));
+    ok(v0.classList.contains("just-copied"), "复制后值有短暂高亮反馈");
+
+    // (b) 拖选片段：选区落在本节点内 → 只复制选中的部分
+    Object.defineProperty(window, "getSelection", {
+      value: () => ({
+        isCollapsed: false, toString: () => "MI",
+        anchorNode: v0.firstChild, focusNode: v0.firstChild,
+        removeAllRanges: () => {},
+      }),
+      configurable: true,
+    });
+    copied = "";
+    v0.dispatchEvent(new window.MouseEvent("mouseup", { bubbles: true, button: 0 }));
+    await sleep(80);
+    ok(copied === "MI", "拖选片段只复制选中部分", JSON.stringify(copied));
+
+    // (c) 跨项选区（anchor 不在本节点）→ 退回整项复制，不误判
+    const v1 = vals[1];
+    Object.defineProperty(window, "getSelection", {
+      value: () => ({
+        isCollapsed: false, toString: () => "跨选区文本",
+        anchorNode: v1.firstChild, focusNode: v0.firstChild,
+        removeAllRanges: () => {},
+      }),
+      configurable: true,
+    });
+    copied = "";
+    v0.dispatchEvent(new window.MouseEvent("mouseup", { bubbles: true, button: 0 }));
+    await sleep(80);
+    ok(copied === "MI 11", "跨项选区按整项复制，不误判", JSON.stringify(copied));
+
+    // (d) 右键不抢：button=2 直接跳过复制
+    copied = "";
+    v0.dispatchEvent(new window.MouseEvent("mouseup", { bubbles: true, button: 2 }));
+    await sleep(60);
+    ok(copied === "", "右键不触发复制");
 
     // Esc 关闭
     doc.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));

@@ -7,7 +7,9 @@
      * 同名保存要二次确认，确认后覆盖而不是新增；
      * 删除要二次确认，删完落盘；
      * 重启后按配置恢复，且表达式与预设一致时下拉自动选上；
-     * 手改表达式后下拉退回「（无）」，避免「显示是预设 A、实际条件已变」。 */
+     * 手改表达式后下拉置空，避免「显示是预设 A、实际条件已变」；
+     * 下拉不再有「（无）」占位项，改用尾部 clear-x 置空；过滤框 clear-x 清空表达式；
+     * 过滤与预设都有值时点「存为预设」，保存后回显预设值。 */
 const fs = require("fs");
 const path = require("path");
 const { JSDOM } = require("jsdom");
@@ -77,8 +79,8 @@ function mkEnv(settings) {
 async function boot(settings) {
   savedPatches = [];
   const { window, doc } = mkEnv(settings);
-  // 必须等 booted 事件真正被处理（顶部状态变成「已就绪」），否则 HTML 里自带的
-  // 「（无）」选项会让断言抢在配置恢复之前跑起来。
+  // 必须等 booted 事件真正被处理（顶部状态变成「已就绪」），否则断言会抢在
+  // 配置恢复（含预设下拉分步加载）之前跑起来。
   await waitFor(() => doc.getElementById("pill").textContent === "已就绪",
                 6000, "booted");
   // 分步加载：预设下拉（#lc-preset）属于 Logcat 页的数据，启动时**不**加载，
@@ -98,6 +100,7 @@ function typeFilter(window, doc, kw) {
   filter.value = kw;
   filter.dispatchEvent(new window.Event("input", { bubbles: true }));
 }
+const click = (win, el) => el.dispatchEvent(new win.Event("click", { bubbles: true }));
 const lastPresetPatch = () => {
   const list = savedPatches.filter((p) => Object.prototype.hasOwnProperty.call(p, "lc_presets"));
   return list.length ? JSON.parse(list[list.length - 1].lc_presets) : null;
@@ -117,14 +120,18 @@ const lastPresetPatch = () => {
     ok(opened, "点「存为预设」弹出名称输入框");
     doc.getElementById("input-field").value = "我的应用";
     doc.getElementById("input-yes").click();
-    await waitFor(() => sel.options.length === 2, 2000, "预设出现在下拉");
-    ok(sel.options.length === 2, "下拉里新增一条预设", sel.options.length + " 项");
-    ok(sel.options[1] && sel.options[1].textContent === "我的应用", "预设名称正确");
+    await waitFor(() => sel.options.length === 1, 2000, "预设出现在下拉");
+    ok(sel.options.length === 1, "下拉里新增一条预设（无「（无）」占位项）", sel.options.length + " 项");
+    ok(sel.options[0] && sel.options[0].textContent === "我的应用", "预设名称正确");
     const saved = lastPresetPatch();
     ok(saved && saved.length === 1 && saved[0].kw === kw,
        "表达式已落盘（save_settings.lc_presets）", JSON.stringify(saved));
     ok(doc.getElementById("lc-preset-del").disabled === false,
        "选中预设后「删除」按钮可用");
+    ok(doc.getElementById("lc-preset-clear").hidden === false,
+       "选中预设后预设 clear-x 出现");
+    ok(doc.getElementById("lc-filter-clear").hidden === false,
+       "过滤框有值时过滤 clear-x 出现");
   }
 
   console.log("\n[2] 切换预设 → 回填表达式");
@@ -182,12 +189,14 @@ const lastPresetPatch = () => {
       () => !doc.getElementById("confirm-modal").classList.contains("hidden"), 2000, "删除确认");
     ok(asked, "删除前弹出确认");
     doc.getElementById("confirm-yes").click();
-    await waitFor(() => sel.options.length === 1, 2000, "预设被移除");
-    ok(sel.options.length === 1, "下拉只剩「（无）」", sel.options.length + " 项");
+    await waitFor(() => sel.options.length === 0, 2000, "预设被移除");
+    ok(sel.options.length === 0, "下拉已清空（无占位项）", sel.options.length + " 项");
     ok((lastPresetPatch() || []).length === 0, "删除结果已落盘（空数组）",
        JSON.stringify(lastPresetPatch()));
     ok(doc.getElementById("lc-preset-del").disabled === true,
        "没有选中预设时「删除」按钮禁用");
+    ok(doc.getElementById("lc-preset-clear").hidden === true,
+       "无选中预设时预设 clear-x 隐藏");
   }
 
   console.log("\n[5] 启动恢复：表达式与预设一致时自动选中");
@@ -211,6 +220,62 @@ const lastPresetPatch = () => {
     ok(doc.getElementById("lc-preset").value === "", "与预设不一致时回到「（无）」");
     ok(doc.getElementById("lc-preset-del").disabled === true,
        "回到「（无）」后「删除」按钮禁用");
+  }
+
+  console.log("\n[7] clear-x：过滤框清空表达式 / 下拉置空选择");
+  {
+    const { window, doc } = await boot({
+      lc_keyword: "tag:A",
+      lc_presets: JSON.stringify([{ name: "崩溃", kw: "level:EF" }]),
+    });
+    const sel = doc.getElementById("lc-preset");
+    const filter = doc.getElementById("lc-filter");
+    const fClear = doc.getElementById("lc-filter-clear");
+    const pClear = doc.getElementById("lc-preset-clear");
+    ok(filter.value === "tag:A" && fClear.hidden === false, "过滤框有值时 clear-x 显示");
+    // 点过滤框 clear-x：表达式清空并落盘，clear-x 随之隐藏
+    click(window, fClear);
+    await sleep(60);
+    ok(filter.value === "", "过滤框 clear-x 置空表达式");
+    ok(fClear.hidden === true, "清空后过滤 clear-x 隐藏");
+    const kwPatch = savedPatches.filter((p) => Object.prototype.hasOwnProperty.call(p, "lc_keyword"));
+    ok(kwPatch.length && kwPatch[kwPatch.length - 1].lc_keyword === "", "清空结果已落盘");
+
+    // 选中预设后点下拉 clear-x：只置空选择，过滤框不受影响
+    sel.value = "0";
+    sel.dispatchEvent(new window.Event("change", { bubbles: true }));
+    await sleep(60);
+    ok(filter.value === "level:EF" && pClear.hidden === false, "选中预设后下拉 clear-x 显示");
+    const before = filter.value;
+    click(window, pClear);
+    await sleep(60);
+    ok(sel.value === "", "下拉 clear-x 置空选择");
+    ok(pClear.hidden === true, "置空后下拉 clear-x 隐藏");
+    ok(filter.value === before, "下拉 clear-x 不改变过滤框表达式");
+    ok(doc.getElementById("lc-preset-del").disabled === true, "置空后「删除」按钮禁用");
+  }
+
+  console.log("\n[8] 过滤与预设都有值时存为预设 → 回显预设值");
+  {
+    const { window, doc } = await boot({
+      lc_presets: JSON.stringify([{ name: "旧预设", kw: "tag:OLD" }]),
+    });
+    const sel = doc.getElementById("lc-preset");
+    sel.value = "0";
+    sel.dispatchEvent(new window.Event("change", { bubbles: true }));
+    await sleep(60);
+    // 此时过滤框与预设都有值；再手改过滤框并立刻存为预设
+    typeFilter(window, doc, "tag:NEW -tag:Noise");
+    await sleep(420);
+    doc.getElementById("lc-preset-save").click();
+    await waitFor(() => !doc.getElementById("input-modal").classList.contains("hidden"), 2000, "名称弹窗");
+    doc.getElementById("input-field").value = "新预设";
+    doc.getElementById("input-yes").click();
+    await waitFor(() => sel.options.length === 2, 2000, "新预设出现");
+    ok(doc.getElementById("lc-filter").value === "tag:NEW -tag:Noise",
+       "保存后过滤框回显刚存预设的值", doc.getElementById("lc-filter").value);
+    ok(sel.value === "1", "下拉选中刚保存的新预设");
+    ok(doc.getElementById("lc-preset-clear").hidden === false, "回显后下拉 clear-x 显示");
   }
 
   console.log("\n" + "=".repeat(46));

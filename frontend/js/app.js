@@ -30,6 +30,7 @@
     lcStart: $("lc-start"), lcStop: $("lc-stop"),
     lcClear: $("lc-clear"), lcStatus: $("lc-status"),
     lcCounter: $("lc-counter"), lcDev: $("lc-dev"), lcFilter: $("lc-filter"),
+    lcFilterClear: $("lc-filter-clear"),
     // 按包过滤：可搜索下拉（与性能监控「应用包名」同款）；lcPkg 复用为触发按钮
     lcPkg: $("lc-pkg"), lcPkgPick: $("lc-pkg-pick"),
     lcPkgLabel: $("lc-pkg-label"), lcPkgPop: $("lc-pkg-pop"),
@@ -37,7 +38,7 @@
     lcPkgCount: $("lc-pkg-count"), lcPkgRefresh: $("lc-pkg-refresh"),
     lcPkgClear: $("lc-pkg-clear"),
     lcPreset: $("lc-preset"), lcPresetSave: $("lc-preset-save"),
-    lcPresetDel: $("lc-preset-del"),
+    lcPresetDel: $("lc-preset-del"), lcPresetClear: $("lc-preset-clear"),
     lcLevels: $("lc-levels"), lcOnlyExc: $("lc-only-exc"),
     lcAuto: $("lc-autoscroll"), lcBuf: $("lc-buf"), lcView: $("lc-view"),
     lcCapZipstop: $("lc-cap-zipstop"),
@@ -1621,6 +1622,7 @@
     }
     // ---- Logcat 实时监控 ----
     if (els.lcFilter && typeof s.lc_keyword === "string") els.lcFilter.value = s.lc_keyword;
+    syncLcFilterClear();
     if (els.lcOnlyExc && typeof s.lc_only_exc === "boolean") els.lcOnlyExc.checked = s.lc_only_exc;
     if (els.lcAuto && typeof s.lc_autoscroll === "boolean") els.lcAuto.checked = s.lc_autoscroll;
     if (els.lcBuf && typeof s.lc_buffer === "string" && s.lc_buffer) {
@@ -3322,10 +3324,16 @@
     }
   }
   // 全量重建：仅用于过滤条件变更 / 切换设备 / 清空 / 初始化（增量追加以外的情形）
+  // 过滤框尾部 clear-x：有内容才显示。所有「值变化后应用」的路径都收敛到
+  // triggerLcFilter，这里统一同步；纯赋值恢复（boot / 切 tab）另行调用。
+  function syncLcFilterClear() {
+    if (els.lcFilterClear) els.lcFilterClear.hidden = !(els.lcFilter && els.lcFilter.value);
+  }
   function triggerLcFilter() {
     // 清掉防抖定时器 + 立即重渲染 + 落盘：右键菜单直接填入 tag:/pid: 时
     // 不能等 250ms 防抖才生效（用户会觉得"点了没反应"）。
     if (lcFilterTimer !== null) { clearTimeout(lcFilterTimer); lcFilterTimer = null; }
+    syncLcFilterClear();
     persistPref("lc_keyword", els.lcFilter.value);
     // pkg: 条件先解析 pid 再渲染（否则第一次填进去会显示 0 行，随后才跳出来）
     lcRefreshPkgPids(true);
@@ -3578,16 +3586,18 @@
   }
   function selectLcPreset(value) {
     if (!els.lcPreset) return;
+    // 已取消「（无）」占位项：置空时直接让 select 无选中项（value=""）。
+    // 注意 select.value 赋一个不存在的值会自然落到 ""，selectedIndex = -1。
     els.lcPreset.value = lcPresets[Number(value)] ? value : "";
-    if (els.lcPresetDel) els.lcPresetDel.disabled = els.lcPreset.value === "";
+    const selected = els.lcPreset.value !== "";
+    if (els.lcPresetDel) els.lcPresetDel.disabled = !selected;
+    // 清除图标仅在当前确实选中了某个预设时出现
+    if (els.lcPresetClear) els.lcPresetClear.hidden = !selected;
   }
   function renderLcPresets() {
     if (!els.lcPreset) return;
     const keep = els.lcPreset.value;
     els.lcPreset.innerHTML = "";
-    const none = document.createElement("option");
-    none.value = ""; none.textContent = "（无）";
-    els.lcPreset.appendChild(none);
     lcPresets.forEach((p, i) => {
       const o = document.createElement("option");
       o.value = String(i); o.textContent = p.name;
@@ -3627,6 +3637,12 @@
     _persistLcPresets();
     renderLcPresets();
     selectLcPreset(String(lcPresets.indexOf(item)));
+    // 过滤与预设都有值时，保存后把刚存的表达式回显到过滤框（确保框内就是
+    // 该预设的值），并同步清除按钮显隐。值虽未变，但要走一次统一的同步路径。
+    if (kw) {
+      els.lcFilter.value = item.kw;
+      syncLcFilterClear();
+    }
     pushStatus("ok", "✓ 已保存过滤预设「" + name + "」");
   }
   async function deleteLcPreset() {
@@ -3647,7 +3663,8 @@
   function applyLcPreset() {
     const idx = els.lcPreset ? els.lcPreset.value : "";
     const p = idx === "" ? null : lcPresets[Number(idx)];
-    if (els.lcPresetDel) els.lcPresetDel.disabled = !p;
+    // 统一走 selectLcPreset 同步「删除 / 清除」按钮状态，避免手动改 value 后状态漂移
+    selectLcPreset(idx);
     if (!p) return;
     els.lcFilter.value = p.kw;
     triggerLcFilter();
@@ -4317,6 +4334,10 @@
       const vv = document.createElement("span");
       vv.className = "v";
       vv.textContent = v;
+      // 值支持「单击复制整项 / 拖选复制片段」：title 给首次使用者一点提示，
+      // 具体判断在 mouseup 里按选区是否落在本节点做区分。
+      vv.title = "单击复制整项，拖动可选中部分复制";
+      vv.addEventListener("mouseup", (e) => onDevInfoValueMouseUp(e, vv, String(v)));
       row.appendChild(kk); row.appendChild(vv);
       els.devinfoRows.appendChild(row);
     });
@@ -4346,6 +4367,40 @@
     } else {
       done(copyViaExec(devInfoText));
     }
+  }
+
+  // 设备信息某一项值：单击复制整项，拖动选中则只复制选中的片段。
+  // 关键在 mouseup 时读选区——此时拖选的选区仍在，纯单击则选区为空/折叠。
+  function onDevInfoValueMouseUp(e, node, fullValue) {
+    if (e && e.button === 2) return;   // 右键交给系统菜单，不抢
+    let text = fullValue;
+    let part = false;
+    try {
+      const sel = window.getSelection && window.getSelection();
+      if (sel && !sel.isCollapsed && sel.toString()) {
+        // 选区必须完整落在本项值内，才当作「片段复制」；跨项的选区仍按整项，
+        // 免得把用户框选的多行内容误当成这一项。
+        const inside = sel.anchorNode && sel.focusNode
+          && node.contains(sel.anchorNode) && node.contains(sel.focusNode);
+        if (inside) { text = sel.toString(); part = true; }
+      }
+    } catch (_) { /* 选区 API 不可用就退回整项复制 */ }
+    if (!text) return;
+    const done = (ok) => pushStatus(ok ? "ok" : "warn",
+      ok ? ("✓ 已复制" + (part ? "选中内容" : "该项值")) : "复制失败：请手动选中后复制");
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => done(true))
+        .catch(() => done(copyViaExec(text)));
+    } else {
+      done(copyViaExec(text));
+    }
+    // 视觉反馈 + 清掉残留选区，避免下次纯单击误判成「片段」。
+    node.classList.add("just-copied");
+    setTimeout(() => node.classList.remove("just-copied"), 700);
+    try {
+      const sel = window.getSelection && window.getSelection();
+      if (sel && sel.removeAllRanges) sel.removeAllRanges();
+    } catch (_) { /* ignore */ }
   }
 
   function copyViaExec(text) {
@@ -8577,6 +8632,17 @@
     if (els.lcPreset) els.lcPreset.addEventListener("change", applyLcPreset);
     if (els.lcPresetSave) els.lcPresetSave.addEventListener("click", saveLcPreset);
     if (els.lcPresetDel) els.lcPresetDel.addEventListener("click", deleteLcPreset);
+    // 过滤框 clear-x：清空表达式并立即应用（走统一同步路径）。
+    if (els.lcFilterClear) els.lcFilterClear.addEventListener("click", () => {
+      els.lcFilter.value = "";
+      triggerLcFilter();
+      els.lcFilter.focus();
+    });
+    // 预设下拉 clear-x：只置空「选择」，不动过滤框——清除的是这次选中关系，
+    // 当前过滤表达式仍继续生效（与「取消选预设」语义一致）。
+    if (els.lcPresetClear) els.lcPresetClear.addEventListener("click", () => {
+      selectLcPreset("");
+    });
     els.lcLevels.addEventListener("change", () => {
       persistPref("lc_levels", levelsOf(els.lcLevels));
       if (lcSerial) renderLogcat();

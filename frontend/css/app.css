@@ -849,9 +849,9 @@ input[type="checkbox"]:disabled { opacity: .45; cursor: not-allowed; }
 .device-card .dev-info {
   flex: none; width: 18px; height: 18px; padding: 0; margin-right: 2px;
   border: 1px solid var(--line-strong); border-radius: 50%;
-  background: transparent; color: var(--muted);
+  background: transparent; color: var(--text-2);
   font: 600 11px/16px var(--font-mono); text-align: center;
-  cursor: pointer; opacity: .6;
+  cursor: pointer; opacity: .82;
   transition: color .15s ease, border-color .15s ease, opacity .15s ease;
 }
 .device-card:hover .dev-info { opacity: .95; }
@@ -1289,6 +1289,12 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
   max-width: 180px; min-width: 100px; font-size: var(--fs-sm);
   text-overflow: ellipsis;
 }
+/* 过滤框 / 预设下拉尾部内嵌的 clear-x：包裹层给 absolute 按钮当定位锚点，
+   input/select 右侧留出空位，别让「×」压住文字（select 还要避开原生箭头）。 */
+.lc-filter-wrap, .lc-preset-wrap { position: relative; display: inline-flex; align-items: center; }
+.lc-filter-wrap .inp { padding-right: 30px; }
+.lc-preset-wrap .lc-preset { padding-right: 46px; }
+.lc-preset-wrap .clear-x { right: 20px; }
 .lc-dev { color: var(--accent); font-size: var(--fs-sm); font-family: var(--font-mono); }
 .lc-counter {
   margin-left: auto; color: var(--muted); font-size: var(--fs-sm);
@@ -2733,6 +2739,12 @@ body.tool-sorting, body.tool-sorting * {
 .devinfo-row .v {
   flex: 1; min-width: 0; color: var(--text);
   font: 500 var(--fs-sm)/1.5 var(--font-mono); word-break: break-all;
+  user-select: text; -webkit-user-select: text; cursor: text;
+  border-radius: 3px; transition: background .2s ease, color .2s ease;
+}
+/* 单击/框选值即复制的短暂反馈：磷光青一闪即逝，不干扰阅读 */
+.devinfo-row .v.just-copied {
+  background: rgba(52, 224, 234, .18); color: var(--accent);
 }
 .devinfo-empty { padding: 10px 0; font-size: var(--fs-sm); }
 .devinfo-empty.err { color: var(--err); }

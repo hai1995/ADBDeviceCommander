@@ -286,12 +286,18 @@
           </div>
           <div class="lc-ctrls">
             <label class="lbl">过滤</label>
-            <input id="lc-filter" type="text" class="inp"
-             placeholder="空格=AND；- 排除；tag: msg: pid: tid: level: pkg:">
+            <span class="lc-filter-wrap">
+              <input id="lc-filter" type="text" class="inp"
+               placeholder="空格=AND；- 排除；tag: msg: pid: tid: level: pkg:">
+              <button id="lc-filter-clear" class="clear-x" type="button"
+                      title="清空过滤条件" aria-label="清空过滤条件" hidden>×</button>
+            </span>
             <label class="lbl" title="把常用的过滤表达式存成预设，下次一键切换">预设</label>
-            <select id="lc-preset" class="inp lc-preset" title="选择已保存的过滤预设">
-              <option value="">（无）</option>
-            </select>
+            <span class="lc-preset-wrap">
+              <select id="lc-preset" class="inp lc-preset" title="选择已保存的过滤预设"></select>
+              <button id="lc-preset-clear" class="clear-x" type="button"
+                      title="清除预设选择" aria-label="清除预设选择" hidden>×</button>
+            </span>
             <button id="lc-preset-save" class="btn" data-icon="save"
                     title="把当前过滤表达式存为预设（可覆盖同名）">存为预设</button>
             <button id="lc-preset-del" class="btn" data-icon="trash"

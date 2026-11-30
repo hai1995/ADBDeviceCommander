@@ -9345,3 +9345,47 @@ tag 后跟一个带空格的方括号子模块名，`\S+?` 匹配失败 → `cla
   不再 `target+".lock"`）；`tests/test_core_prefs.py` 新增 2 项启动清理测试
   （正常删除、删不掉时静默跳过），共 1755 passed / 1 skipped。
 - 前端 107 文件 0 失败；pyflakes / ruff 0.17.4（`ruff check .`）/ node --check 全通过。
+
+## 2026-11-30 实时监控预设交互调整 + 设备信息值复制 + ⓘ 图标加深（纯前端）
+
+需求：
+1) 实时监控预设：取消「（无）」选项；下拉框与过滤框各加尾部 clear-x 一键置空；
+   过滤与预设都有值时点「存为预设」后回显预设值。
+2) 设备信息弹窗每项值支持单击复制整项、拖动选中复制片段。
+3) 设备列表卡片 ⓘ 图标默认色太淡，稍微加深。
+
+根因 / 设计：
+- 预设下拉原本用 `<option value="">（无）</option>` 占位表示「未选」，与新增
+  的 clear-x 置空语义重复且占一行。移除占位项后，置空即 `select.value = ""`
+  （selectedIndex=-1，界面空白），「删除 / 清除」按钮随之禁用 / 隐藏。
+- saveLcPreset 保存后虽选中了新预设，但过滤框未走同步路径；用户在过滤与预设
+  都有值时再存，框内值与新预设可能不一致。保存成功后显式把 item.kw 回写过滤框
+  并 syncLcFilterClear，形成「所见即所存」闭环。
+- 设备信息值原本是纯文本 span，没有任何复制入口，只能靠「复制全部」。加
+  mouseup：读 getSelection，选区完整落在本项内→复制片段，否则→复制整项；
+  右键跳过；复制后清残留选区避免下次误判。
+
+改动：
+- `frontend/index.html`：过滤框 / 预设下拉各包一层 `.lc-filter-wrap` /
+  `.lc-preset-wrap`，内嵌 `#lc-filter-clear` / `#lc-preset-clear`（复用 .clear-x），
+  删除预设的「（无）」option。
+- `frontend/css/app.css`：两个 wrap 相对定位 + input/select 右侧留白（select 避开
+  原生箭头）；`.devinfo-row .v` 放开 user-select + text 光标 + hover，新增
+  `.just-copied` 磷光青反馈；`.device-card .dev-info` 默认 opacity .6→.82、
+  color --muted→--text-2（hover 态不变）。
+- `frontend/js/app.js`：
+  · 元素引用加 lcFilterClear / lcPresetClear；
+  · `syncLcFilterClear()` 收敛过滤框 clear-x 显隐，接入 triggerLcFilter 与启动恢复；
+  · `selectLcPreset` 同步「删除 / 清除」按钮；`renderLcPresets` 不再生成占位项；
+  · `applyLcPreset` 统一走 selectLcPreset 同步状态，修手动改 value 后状态漂移；
+  · `saveLcPreset` 成功后回显 item.kw 到过滤框；
+  · 事件绑定：两个 clear-x 点击（过滤=清空并应用，预设=只置空选择不动过滤框）；
+  · 新增 `onDevInfoValueMouseUp`，渲染 `.v` 时绑定 + title 提示。
+
+验证：
+- `tests/frontend/logcat_presets.test.cjs` 扩到 33 项（去占位项、两个 clear-x、
+  保存回显、置空不动过滤框），全通过。
+- `tests/frontend/wifi_apk_devinfo.test.cjs` 扩到 50 项（单击整项 / 拖选片段 /
+  跨项退回整项 / 右键不复制 / 高亮反馈 / ⓘ 默认色断言），全通过。
+- 全量回归：Python 1755 passed / 1 skipped，前端 107 文件 0 失败，
+  pyflakes / ruff 0.17.4 / node --check 全通过。
