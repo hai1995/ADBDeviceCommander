@@ -160,6 +160,11 @@
     inputLabel: $("input-label"), inputField: $("input-field"),
     inputHint: $("input-hint"), inputYes: $("input-yes"),
     inputNo: $("input-no"), inputX: $("input-x"),
+    // 常用路径编辑弹窗（别名 + 路径一次填完，见 askFavPath）
+    favModal: $("fav-modal"), favTitle: $("fav-title"),
+    favAlias: $("fav-alias"), favPath: $("fav-path"),
+    favError: $("fav-error"), favHint: $("fav-hint"),
+    favYes: $("fav-yes"), favNo: $("fav-no"), favX: $("fav-x"),
     // 关键告警弹窗（不点「我知道了」不消失，见 showAlert）
     alertModal: $("alert-modal"), alertTitle: $("alert-title"),
     alertBody: $("alert-body"), alertHint: $("alert-hint"),
@@ -310,6 +315,17 @@
   function _persistFileFavPaths() {
     try { persistPref("file_fav_paths", JSON.stringify(fileFavPaths)); } catch (e) {}
   }
+  /* 常用路径弹窗的路径校验：通过返回 null，不通过返回就地显示的错误文案。
+     excludeIdx ≥ 0 表示「修改」时排除自身，否则（添加，-1）任何同名都算重复。 */
+  function favPathValidate(v, excludeIdx) {
+    const s = String(v || "").trim();
+    if (!s) return "路径不能为空";
+    if (!s.startsWith("/")) return "常用路径须以 / 开头（设备绝对路径）";
+    const dup = fileFavPaths.findIndex((x, i) => i !== excludeIdx && x.path === s);
+    if (dup >= 0) return "该路径已在常用路径里";
+    return null;
+  }
+
   // 拖动排序中的源 chip（仅本次拖拽内有效）。用 data-idx 定位而不是持有对象
   // 引用——渲染会重建 DOM，索引才是与 fileFavPaths 对齐的稳定身份。
   let fileFavDragIdx = null;
@@ -368,7 +384,7 @@
         if (!fileSerial) return pushStatus("warn", "请先勾选设备");
         els.filePath.value = p; gotoPath();
       });
-      // ✎ 修改：两步输入（别名 + 路径），复用现有单字段弹窗，零新增 UI 风险
+      // ✎ 修改：别名 + 路径放同一面板一次填完，校验不通过就地提示、不关弹窗
       const edit = document.createElement("button");
       edit.type = "button";
       edit.className = "fav-edit";
@@ -377,20 +393,15 @@
       edit.draggable = false;
       edit.addEventListener("click", (e) => {
         e.stopPropagation();
-        askInput({ title: "修改常用路径 · 别名", label: "显示别名（留空则用路径）：",
-                   ok: "下一步", value: item.alias, placeholder: "例如：相册",
-                   allowEmpty: true, hint: "别名只是显示名，不改变跳转路径" }).then((alias) => {
-          if (alias === null) return;
-          askInput({ title: "修改常用路径 · 路径", label: "设备绝对路径：",
-                     ok: "保存", value: p, placeholder: "/sdcard/DCIM" }).then((np) => {
-            if (np === null) return;
-            const v = String(np || "").trim();
-            if (!v.startsWith("/")) return pushStatus("err", "⚠ 常用路径须以 / 开头（设备绝对路径）");
-            const dup = fileFavPaths.findIndex((x, i) => i !== idx && x.path === v);
-            if (dup >= 0) return pushStatus("warn", "⚠ 该路径已在常用路径里");
-            fileFavPaths[idx] = { path: v, alias: String(alias || "").trim() };
-            renderFileFavChips(); _persistFileFavPaths();
-          });
+        askFavPath({
+          title: "修改常用路径", ok: "保存",
+          alias: item.alias, path: p,
+          hint: "别名只是显示名，不改变跳转路径",
+          validate: (alias, v) => favPathValidate(v, idx),
+        }).then((r) => {
+          if (!r) return;
+          fileFavPaths[idx] = { path: r.path, alias: r.alias };
+          renderFileFavChips(); _persistFileFavPaths();
         });
       });
       const del = document.createElement("button");
@@ -415,22 +426,16 @@
     add.textContent = "＋";
     add.title = "添加常用路径（默认带入当前浏览目录）";
     add.addEventListener("click", () => {
-      askInput({ title: "添加常用路径", label: "设备路径：", ok: "下一步",
-                 value: filePath || "/", placeholder: "/sdcard/DCIM" }).then((n) => {
-        if (n === null) return;
-        const v = String(n || "").trim();
-        if (!v) return;
-        if (!v.startsWith("/")) return pushStatus("err", "⚠ 常用路径须以 / 开头（设备绝对路径）");
-        if (fileFavPaths.some((x) => x.path === v)) return pushStatus("warn", "⚠ 该路径已在常用路径里");
-        // 第二步：别名（可留空）
-        askInput({ title: "添加常用路径 · 别名", label: "显示别名（可留空）：",
-                   ok: "添加", placeholder: "例如：相册", allowEmpty: true,
-                   hint: "点击 chip 即可快速填入地址栏并跳转" }).then((alias) => {
-          if (alias === null) return;
-          fileFavPaths.push({ path: v, alias: String(alias || "").trim() });
-          if (fileFavPaths.length > FILE_FAV_MAX) fileFavPaths.shift();
-          renderFileFavChips(); _persistFileFavPaths();
-        });
+      askFavPath({
+        title: "添加常用路径", ok: "添加",
+        alias: "", path: filePath || "/",
+        hint: "点击 chip 即可快速填入地址栏并跳转",
+        validate: (alias, v) => favPathValidate(v, -1),
+      }).then((r) => {
+        if (!r) return;
+        fileFavPaths.push({ path: r.path, alias: r.alias });
+        if (fileFavPaths.length > FILE_FAV_MAX) fileFavPaths.shift();
+        renderFileFavChips(); _persistFileFavPaths();
       });
     });
     box.appendChild(add);
@@ -1048,6 +1053,84 @@
   function trapInputTab(e) {
     if (!els.inputModal || els.inputModal.classList.contains("hidden")) return;
     const items = [els.inputField, els.inputNo, els.inputYes, els.inputX]
+      .filter((el) => el && !el.disabled);
+    if (!items.length) return;
+    e.preventDefault();
+    const cur = items.indexOf(document.activeElement);
+    const next = e.shiftKey
+      ? (cur <= 0 ? items.length - 1 : cur - 1)
+      : (cur === items.length - 1 ? 0 : cur + 1);
+    try { items[next].focus(); } catch (_) { /* 同上 */ }
+  }
+
+  /* ---------------- 常用路径编辑弹窗（别名 + 路径一次填完） ----------------
+     与输入弹窗同样自绘（理由见上）。askFavPath(opts) → Promise<{alias,path}|null>：
+     只有点「保存」且校验通过才回传对象，取消 / × / 遮罩 / Esc 一律 null。
+     校验失败就地显示错误、不关弹窗、不清空已填内容，改完再存即可——这是把
+     原来「别名 → 下一步 → 路径 → 保存」两步并作一步的关键：用户不必因为一个
+     路径写错就把两格重填一遍。 */
+  let favResolve = null;        // 当前等待中的那次编辑（同一时刻只允许一个）
+  let favValidate = null;       // 本次保存的校验钩子(alias,path)→错误信息|null
+
+  function askFavPath(opts) {
+    const o = opts || {};
+    return new Promise((resolve) => {
+      if (!els.favModal || !els.favAlias || !els.favPath || !els.favYes || !els.favNo) {
+        pushStatus("warn", "⚠ 界面里缺少常用路径编辑弹窗，已取消这次操作，未做任何改动");
+        resolve(null);
+        return;
+      }
+      // 已经有一个在等：先把上一个判取消收掉，否则它的调用方永远卡在 await 上
+      const prev = favResolve;
+      favResolve = null;
+      if (prev) prev(null);
+
+      if (els.favTitle) els.favTitle.textContent = o.title || "编辑常用路径";
+      if (els.favHint) els.favHint.textContent = o.hint || "";
+      els.favYes.textContent = o.ok || "保存";
+      els.favNo.textContent = o.cancel || "取消";
+      els.favAlias.value = o.alias || "";
+      els.favAlias.placeholder = o.aliasPlaceholder || "例如：相册";
+      els.favPath.value = o.path || "";
+      els.favPath.placeholder = o.pathPlaceholder || "/sdcard/DCIM";
+      els.favAlias.maxLength = els.favPath.maxLength = o.maxLength || INPUT_MAX;
+      if (els.favError) { els.favError.textContent = ""; els.favError.hidden = true; }
+
+      favValidate = typeof o.validate === "function" ? o.validate : null;
+      favResolve = resolve;
+      els.favModal.classList.remove("hidden");
+      // 默认聚焦别名（第一格）；全选便于直接改，两格回车都能保存
+      try { els.favAlias.focus(); els.favAlias.select(); } catch (_) {}
+    });
+  }
+
+  /* 关闭编辑弹窗并给出答案。取消 / × / 遮罩 / Esc 一律 null；点保存先跑校验，
+     不过就留在弹窗里显示错误。重复关闭安全（第二次已 hidden 直接 no-op）。 */
+  function settleFavPath(ok) {
+    if (!els.favModal || els.favModal.classList.contains("hidden")) return;
+    if (ok) {
+      const alias = String(els.favAlias ? els.favAlias.value : "").trim();
+      const path = String(els.favPath ? els.favPath.value : "").trim();
+      const err = favValidate ? favValidate(alias, path) : null;
+      if (err) {
+        if (els.favError) { els.favError.textContent = err; els.favError.hidden = false; }
+        return;
+      }
+      els.favModal.classList.add("hidden");
+      const fn = favResolve;
+      favResolve = null; favValidate = null;
+      if (fn) fn({ alias, path });
+      return;
+    }
+    els.favModal.classList.add("hidden");
+    const fn = favResolve;
+    favResolve = null; favValidate = null;
+    if (fn) fn(null);
+  }
+
+  function trapFavTab(e) {
+    if (!els.favModal || els.favModal.classList.contains("hidden")) return;
+    const items = [els.favAlias, els.favPath, els.favNo, els.favYes, els.favX]
       .filter((el) => el && !el.disabled);
     if (!items.length) return;
     e.preventDefault();
@@ -9266,6 +9349,21 @@
         });
       }
     }
+    /* 常用路径弹窗：两个输入框里回车都等于「保存」，与输入弹窗一致的手感。
+       出口同输入弹窗（取消 / × / 遮罩），校验不通过时弹窗不关。 */
+    if (els.favModal) {
+      if (els.favYes) els.favYes.addEventListener("click", () => settleFavPath(true));
+      if (els.favNo) els.favNo.addEventListener("click", () => settleFavPath(false));
+      if (els.favX) els.favX.addEventListener("click", () => settleFavPath(false));
+      els.favModal.addEventListener("click", (e) => {
+        if (e.target === els.favModal) settleFavPath(false);
+      });
+      [els.favAlias, els.favPath].forEach((f) => {
+        if (f) f.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") { e.preventDefault(); settleFavPath(true); }
+        });
+      });
+    }
     /* 关键告警弹窗：四个出口都只是「知道了」，不做任何动作 —— 它只负责让用户
        真的看见一次。唯一有副作用的是「查看状态信息」：先把弹窗关掉再开状态
        面板，两层弹窗叠着会让人以为面板被弹窗盖住了（它确实会被盖住）。 */
@@ -9295,6 +9393,12 @@
         settleInput(false);
         return;
       }
+      // 常用路径弹窗：与输入弹窗同级，开着时 Esc 只关它
+      if (els.favModal && !els.favModal.classList.contains("hidden")) {
+        e.preventDefault();
+        settleFavPath(false);
+        return;
+      }
       // 确认弹窗次之：它开着的时候，Esc 只回答这个弹窗（= 否）。
       // 不能顺带把背后的状态面板也关掉 —— 用户会以为「Esc 关掉了删除确认」，
       // 直到下次想看状态才发现那个窗口也没了。
@@ -9313,6 +9417,7 @@
       if (e.key !== "Tab") return;
       if (alertOpen()) { trapAlertTab(e); return; }
       if (els.inputModal && !els.inputModal.classList.contains("hidden")) { trapInputTab(e); return; }
+      if (els.favModal && !els.favModal.classList.contains("hidden")) { trapFavTab(e); return; }
       trapConfirmTab(e);
     });
     // 大文件「查看」：直接调系统默认程序打开已拉取到本地的临时文件

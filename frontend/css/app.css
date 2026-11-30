@@ -2313,6 +2313,28 @@ code { background: var(--surface-2); border: 1px solid var(--line); padding: 1px
   color: var(--muted); word-break: normal; overflow-wrap: break-word;
 }
 
+/* 常用路径编辑弹窗：别名 + 路径两个字段放同一面板，一次填完（见 askFavPath）。
+   复用确认框骨架，正文里纵向排两组「标签 + 输入框」；错误提示默认隐藏，
+   校验不通过时就地显示，不关弹窗、不清空已填内容。 */
+.fav-body .fav-fld {
+  display: flex; flex-direction: column; gap: 5px;
+  margin-bottom: 14px;
+}
+.fav-body .fav-fld:last-of-type { margin-bottom: 0; }
+.fav-fld-label {
+  font-size: var(--fs-sm); color: var(--text-2);
+  white-space: normal; word-break: normal; line-height: 1.5;
+}
+.fav-body .fav-fld .inp { width: 100%; box-sizing: border-box; }
+.fav-error {
+  margin-top: 12px; padding: 7px 10px;
+  font-size: var(--fs-sm); line-height: 1.5;
+  color: var(--err); background: var(--err-soft);
+  border: 1px solid var(--err); border-radius: var(--r-sm);
+  white-space: normal; word-break: normal; overflow-wrap: break-word;
+}
+.fav-error[hidden] { display: none; }
+
 /* ============ 关键告警弹窗（不点「我知道了」不消失） ============
    比确认弹窗（60）再高一层：它可能在确认弹窗之上被叫起来（例如删除途中设备
    掉线、日志被截断），压在下面等于没提示。比 toast（40）更高同理。

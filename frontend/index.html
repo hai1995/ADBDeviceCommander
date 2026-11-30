@@ -958,6 +958,38 @@
     </div>
   </div>
 
+  <!-- 常用路径编辑弹窗：别名 + 路径放在同一个面板里，一次填完、一次保存。
+       原来是「别名 → 下一步 → 路径 → 保存」两步两个框，中途取消还得走两遍；
+       这里合并成一个双字段弹窗（见 app.js 的 askFavPath），校验失败就地提示，
+       不用关掉重来。出口同输入弹窗：取消 / × / 遮罩 / Esc 一律 null。 -->
+  <div id="fav-modal" class="modal confirm-modal hidden" role="dialog" aria-modal="true"
+       aria-labelledby="fav-title">
+    <div class="modal-box confirm-box fav-box">
+      <div class="modal-head">
+        <span id="fav-title">编辑常用路径</span>
+        <div class="modal-actions">
+          <button id="fav-x" class="modal-x" type="button" title="关闭（等同「取消」）">×</button>
+        </div>
+      </div>
+      <div class="modal-body fav-body">
+        <label class="fav-fld" for="fav-alias">
+          <span class="fav-fld-label">显示别名（留空则用路径）：</span>
+          <input id="fav-alias" class="inp" type="text" autocomplete="off" spellcheck="false" placeholder="例如：相册">
+        </label>
+        <label class="fav-fld" for="fav-path">
+          <span class="fav-fld-label">设备绝对路径：</span>
+          <input id="fav-path" class="inp" type="text" autocomplete="off" spellcheck="false" placeholder="/sdcard/DCIM">
+        </label>
+        <div id="fav-error" class="fav-error" hidden></div>
+        <div id="fav-hint" class="input-hint dim"></div>
+      </div>
+      <div class="modal-foot">
+        <button id="fav-no" class="btn" type="button">取消</button>
+        <button id="fav-yes" class="btn accent" type="button">保存</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 关键告警弹窗（必须用户手动关闭）。
        为什么还需要它 —— toast 是「看一眼就没了」的：真实场景里用户录屏 20 分钟，
        中途 USB 带宽被占满把 logcat 挤断，收尾弹了一堆 toast（录屏已完成 / 已打包 /

@@ -3,10 +3,10 @@
    回归点：
    1) 默认值：无配置 / 手改损坏时落默认 [{path:"/sdcard"}]，界面有东西可点；
    2) 点击 chip = 填地址栏并触发 file_list 跳转；未勾选设备给守卫提示；
-   3) 添加：点「＋」两步（路径 → 别名可留空），确认后新增 chip 并落盘为
-      [{path, alias}] 对象数组；
-   4) 别名：chip 显示别名、title 带「别名 → 路径」；✎ 修改两步改路径+别名，
-      路径重复时拒绝；
+   3) 添加：点「＋」弹出双字段面板（别名 + 路径一次填完），保存后新增 chip 并
+      落盘为 [{path, alias}] 对象数组；
+   4) 别名：chip 显示别名、title 带「别名 → 路径」；✎ 修改在同一面板改路径+别名，
+      路径重复时就地校验提示、不关弹窗，chip 不变；
    5) 拖动排序：dragstart/drop 后顺序变化并落盘；
    6) 删除：× 移除并落盘；删光回退默认；启动从 settings 恢复；
       兼容旧格式（纯字符串数组）自动升级为 {path, alias:""}。
@@ -90,13 +90,14 @@ function savedFav(calls) {
   const hit = calls.filter((c) => c.fn === "save_settings" && c.args[0] && "file_fav_paths" in c.args[0]);
   return hit.length ? JSON.parse(hit[hit.length - 1].args[0].file_fav_paths) : null;
 }
-// 完成一次输入弹窗：设值 → 点确定
-function fillInput(window, doc, value) {
-  doc.getElementById("input-field").value = value;
-  click(window, doc.getElementById("input-yes"));
+// 常用路径编辑弹窗（别名 + 路径同一个面板，一次保存）
+function favOpen(doc) {
+  return !doc.getElementById("fav-modal").classList.contains("hidden");
 }
-function inputOpen(doc) {
-  return !doc.getElementById("input-modal").classList.contains("hidden");
+function fillFav(window, doc, alias, path) {
+  doc.getElementById("fav-alias").value = alias;
+  doc.getElementById("fav-path").value = path;
+  click(window, doc.getElementById("fav-yes"));
 }
 
 (async () => {
@@ -129,7 +130,7 @@ function inputOpen(doc) {
     ok(statusText(doc).includes("请先勾选设备"), "给出「请先勾选设备」反馈");
   }
 
-  console.log("\n[3] 添加：两步（路径 + 别名），落盘为对象数组");
+  console.log("\n[3] 添加：一个面板同时填别名 + 路径，一次保存落盘为对象数组");
   {
     const { window, calls, doc } = mkEnv([
       [{ kind: "booted", payload: { version: "v-test", warnings: [], commands: [] } },
@@ -138,17 +139,16 @@ function inputOpen(doc) {
     ]);
     await waitFor(() => doc.getElementById("file-path").value === "/sdcard/DCIM", 4000, "浏览目录");
     click(window, doc.querySelector("#file-fav-chips .fav-add"));
-    await waitFor(() => inputOpen(doc), 4000, "输入弹窗");
-    ok(inputOpen(doc), "「＋」弹出输入框");
-    ok(doc.getElementById("input-field").value === "/sdcard/DCIM",
-       "输入框默认带入当前浏览目录（实际：" + doc.getElementById("input-field").value + "）");
-    // 第一步：路径
-    fillInput(window, doc, "/data/local/tmp");
-    // 第二步：别名（留空测试 allowEmpty）
-    await waitFor(() => inputOpen(doc) && doc.getElementById("input-title").textContent.includes("别名"), 4000, "别名弹窗");
-    ok(inputOpen(doc), "路径确认后弹第二步别名输入框");
-    fillInput(window, doc, "");   // 别名留空
+    await waitFor(() => favOpen(doc), 4000, "双字段弹窗");
+    ok(favOpen(doc), "「＋」弹出双字段面板（别名 + 路径同屏）");
+    ok(doc.getElementById("fav-path").value === "/sdcard/DCIM" &&
+       doc.getElementById("fav-alias").value === "",
+       "路径格默认带入当前目录、别名格空（实际：" +
+       doc.getElementById("fav-path").value + " / " + doc.getElementById("fav-alias").value + "）");
+    // 一次填完：别名留空 + 新路径，点保存
+    fillFav(window, doc, "", "/data/local/tmp");
     await waitFor(() => favGos(doc).length === 2, 4000, "新 chip");
+    ok(!favOpen(doc), "保存后弹窗关闭，无需「下一步」二次确认");
     ok(favGos(doc).map((b) => b.textContent).join("|") === "/sdcard|/data/local/tmp",
        "别名留空时新增 chip 显示路径（实际：" + favGos(doc).map((b) => b.textContent).join(",") + "）");
     await waitFor(() => savedFav(calls) && savedFav(calls).length === 2, 4000, "落盘");
@@ -172,27 +172,33 @@ function inputOpen(doc) {
        "chip title 带「别名 → 路径」映射（实际：" + favChips(doc)[0].title + "）");
     ok(favChips(doc)[1].querySelector(".fav-edit") !== null, "每个 chip 有 ✎ 修改按钮");
 
-    // 修改第一个：别名 -> "我的相册"，路径 -> /sdcard/Pictures
+    // 修改第一个：在同一面板把别名 -> "我的相册"、路径 -> /sdcard/Pictures，一次保存
     click(window, favChips(doc)[0].querySelector(".fav-edit"));
-    await waitFor(() => inputOpen(doc) && doc.getElementById("input-title").textContent.includes("别名"), 4000, "改别名");
-    fillInput(window, doc, "我的相册");
-    await waitFor(() => inputOpen(doc) && doc.getElementById("input-title").textContent.includes("路径"), 4000, "改路径");
-    fillInput(window, doc, "/sdcard/Pictures");
+    await waitFor(() => favOpen(doc), 4000, "编辑弹窗");
+    ok(doc.getElementById("fav-alias").value === "相册" &&
+       doc.getElementById("fav-path").value === "/sdcard/DCIM",
+       "打开时回填当前别名与路径（实际：" +
+       doc.getElementById("fav-alias").value + " / " + doc.getElementById("fav-path").value + "）");
+    fillFav(window, doc, "我的相册", "/sdcard/Pictures");
     await waitFor(() => favGos(doc)[0].textContent === "我的相册", 4000, "改后渲染");
     await waitFor(() => savedFav(calls) && savedFav(calls)[0] &&
       savedFav(calls)[0].alias === "我的相册", 4000, "改后落盘");
+    ok(!favOpen(doc), "保存后弹窗关闭");
     ok(savedFav(calls)[0].path === "/sdcard/Pictures" && savedFav(calls)[0].alias === "我的相册",
-       "✎ 同时改路径与别名并落盘（实际：" + JSON.stringify(savedFav(calls)[0]) + "）");
+       "✎ 一次同时改路径与别名并落盘（实际：" + JSON.stringify(savedFav(calls)[0]) + "）");
 
-    // 改成已存在的路径应被拒绝
+    // 改成已存在的路径：就地校验提示、弹窗不关、chip 不变
     click(window, favChips(doc)[0].querySelector(".fav-edit"));
-    await waitFor(() => inputOpen(doc) && doc.getElementById("input-title").textContent.includes("别名"), 4000, "改别名2");
-    fillInput(window, doc, "重复");
-    await waitFor(() => inputOpen(doc) && doc.getElementById("input-title").textContent.includes("路径"), 4000, "改路径2");
-    fillInput(window, doc, "/data/local/tmp");
-    await sleep(300);
+    await waitFor(() => favOpen(doc), 4000, "编辑弹窗2");
+    fillFav(window, doc, "重复", "/data/local/tmp");
+    await waitFor(() => !doc.getElementById("fav-error").hidden, 4000, "重复提示");
+    ok(favOpen(doc), "重复路径：弹窗不关闭（不用重填两格）");
+    ok(doc.getElementById("fav-error").textContent.includes("已在常用路径里"), "重复路径就地提示");
     ok(favGos(doc)[0].textContent === "我的相册", "改成已存在路径被拒绝，chip 不变");
-    ok(statusText(doc).includes("已在常用路径里"), "重复路径给出提示");
+    // 非空 / 路径合法性校验也就地提示
+    doc.getElementById("fav-path").value = "relative/path";
+    click(window, doc.getElementById("fav-yes"));
+    ok(doc.getElementById("fav-error").textContent.includes("/ 开头"), "非绝对路径就地提示");
   }
 
   console.log("\n[5] 拖动排序：dragstart + drop 调整顺序并落盘");
