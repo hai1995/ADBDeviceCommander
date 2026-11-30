@@ -4,9 +4,10 @@
    1) 控件是按钮 + 弹层，默认显示「（全部）」、不高亮、弹层隐藏；
    2) 打开下拉按当前设备读全量包（含系统应用），third_party_only=false；
    3) 模糊搜索同时支持「子串 / 中间片段 / 按顺序凑字符」三种命中；
-   4) 点列表项 → 单进程写 pid:N、多进程写 pkg:name（过滤语义不变）；
+   4) 点列表项 → 作为独立筛选维度选中（按钮显示包名），**不写关键词框**；
+      直接在该 app 内可用关键词框继续筛词（复合 AND）；
    5) 回车：有匹配取第一条、无匹配当手动包名直接解析；
-   6) 「（全部）」精确清除上次写入的 term，不误删用户手写的其它条件；
+   6) 「（全部）」清掉按包维度，关键词框里的自由输入原样保留；
    7) 刷新重新拉列表；弹层点选项不被「点外部关闭」抢先吃掉。 */
 const fs = require("fs");
 const path = require("path");
@@ -177,7 +178,7 @@ const WATCHDOG_MS = 30000;
     window.close();
   }
 
-  console.log("\n[4] 点列表项：单进程写 pid:N");
+  console.log("\n[4] 点列表项：作为独立维度选中，不写关键词框");
   {
     const { window, doc } = mkEnv({ pids: { "com.example.demo": ["5417"] } });
     await ready(doc);
@@ -185,24 +186,31 @@ const WATCHDOG_MS = 30000;
     const target = items(doc).filter((el) => el.dataset.pkg === "com.example.demo")[0];
     ok(!!target, "列表里有目标包可点选");
     click(doc, target);
-    ok(await waitFor(() => filterVal(doc) === "pid:5417", 2800, "写入 pid"),
-       "单进程包写为 pid:5417：" + filterVal(doc));
-    ok(label(doc) === "com.example.demo", "按钮显示选中的包");
+    ok(await waitFor(() => label(doc) === "com.example.demo", 2800, "选中包"),
+       "按钮显示选中的包（独立维度）");
+    ok(filterVal(doc) === "", "关键词框保持为空（按包不再覆盖写入）");
     ok(doc.getElementById("lc-pkg").classList.contains("is-set"), "选中态高亮");
     ok(doc.getElementById("lc-pkg-pop").classList.contains("hidden"),
        "选完自动收起弹层");
     window.close();
   }
 
-  console.log("\n[5] 多进程包写 pkg:name（过滤语义不变）");
+  console.log("\n[5] 复合筛选：选中包后关键词框仍可自由填词");
   {
     const { window, doc } = mkEnv({ pids: { "com.example.demo": ["5417", "5518"] } });
     await ready(doc);
     click(doc, "lc-pkg");
     const target = items(doc).filter((el) => el.dataset.pkg === "com.example.demo")[0];
     click(doc, target);
-    ok(await waitFor(() => filterVal(doc) === "pkg:com.example.demo", 2800, "写入 pkg"),
-       "多进程包写为 pkg:com.example.demo：" + filterVal(doc));
+    await waitFor(() => label(doc) === "com.example.demo", 2800, "选中包");
+    // 多选进程包也不写过滤框；用户仍可在关键词框自由继续填词
+    ok(filterVal(doc) === "", "多进程包同样不写关键词框：" + filterVal(doc));
+    const f = doc.getElementById("lc-filter");
+    f.value = "VelocityTracker";
+    f.dispatchEvent(new window.Event("input", { bubbles: true }));
+    await sleep(380);
+    ok(filterVal(doc) === "VelocityTracker", "选中包后关键词框自由填写保留");
+    ok(label(doc) === "com.example.demo", "填关键词不影响按包选中态（复合 AND）");
     window.close();
   }
 
@@ -216,8 +224,9 @@ const WATCHDOG_MS = 30000;
     search.value = "chrome";
     search.dispatchEvent(new window.KeyboardEvent("keydown",
       { key: "Enter", bubbles: true }));
-    ok(await waitFor(() => filterVal(doc) === "pid:5417", 2800, "回车命中"),
-       "回车有匹配时取第一条包并写入过滤");
+    ok(await waitFor(() => label(doc) === "com.android.chrome", 2800, "回车命中"),
+       "回车有匹配时取第一条包（按钮显示包名）");
+    ok(filterVal(doc) === "", "回车选包不写关键词框");
     // 无匹配：当手动包名直接解析（com.manual.app 不在列表）
     click(doc, "lc-pkg");
     const search2 = doc.getElementById("lc-pkg-search");
@@ -229,23 +238,25 @@ const WATCHDOG_MS = 30000;
     window.close();
   }
 
-  console.log("\n[7] 「（全部）」精确清除，不误删其它条件");
+  console.log("\n[7] 「（全部）」清按包维度，不误删关键词");
   {
     const { window, doc } = mkEnv({ pids: { "com.example.demo": ["5417"] } });
     await ready(doc);
-    // 先手写一个其它条件，再选包（选包是覆盖式，故先选包再补其它条件）
+    // 先选包，再自由填关键词；清除按包时关键词应原样保留
     click(doc, "lc-pkg");
     const target = items(doc).filter((el) => el.dataset.pkg === "com.example.demo")[0];
     click(doc, target);
-    await waitFor(() => filterVal(doc) === "pid:5417", 2800, "选中包");
-    doc.getElementById("lc-filter").value = "pid:5417 -tag:Noise";
-    doc.getElementById("lc-filter").dispatchEvent(
-      new window.Event("input", { bubbles: true }));
+    await waitFor(() => label(doc) === "com.example.demo", 2800, "选中包");
+    const f = doc.getElementById("lc-filter");
+    f.value = "-tag:Noise";
+    f.dispatchEvent(new window.Event("input", { bubbles: true }));
+    await sleep(380);
     click(doc, "lc-pkg");
     click(doc, "lc-pkg-clear");
-    ok(await waitFor(() => filterVal(doc) === "-tag:Noise", 2800, "清除"),
-       "「（全部）」只移除 pid:5417，保留手写的 -tag:Noise：" + filterVal(doc));
-    ok(label(doc) === "（全部）", "按钮恢复「（全部）」");
+    ok(await waitFor(() => label(doc) === "（全部）", 2800, "清除"),
+       "「（全部）」清掉按包维度");
+    ok(filterVal(doc) === "-tag:Noise",
+       "关键词框里的自由输入原样保留：" + filterVal(doc));
     ok(!doc.getElementById("lc-pkg").classList.contains("is-set"),
        "清除后不高亮");
     window.close();

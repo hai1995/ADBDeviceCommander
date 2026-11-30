@@ -9389,3 +9389,40 @@ tag 后跟一个带空格的方括号子模块名，`\S+?` 匹配失败 → `cla
   跨项退回整项 / 右键不复制 / 高亮反馈 / ⓘ 默认色断言），全通过。
 - 全量回归：Python 1755 passed / 1 skipped，前端 107 文件 0 失败，
   pyflakes / ruff 0.17.4 / node --check 全通过。
+
+## 2026-11-30 Logcat 复合筛选 + 预设存全部条件（纯前端）
+
+需求：
+1) 实时监控各项筛选条件应复合联合：选中「按包」后，前方关键词框仍可自由填写，
+   形成「在固定 app 内再筛某个关键词」；
+2) 预设要将所有筛选条件都存下来：选中的包名、日志等级（含关键词、仅异常）。
+
+根因 / 设计：
+- 旧实现里「按包」是**覆盖式写入关键词框**（applyLcPkg 直接把 pid:N / pkg:name
+  写进 lcFilter.value），选包会冲掉用户关键词，二者无法共存；clearLcPkg 还靠
+  lcPkgAppliedTerm 精确删 term，耦合重。
+- 旧预设只存 {name, kw}，级别 / 仅异常是「全局视图偏好」不随预设切换，按包名更
+  是没进预设——显然不满足「存全部条件」。
+
+改动（全部在 frontend/js/app.js）：
+- 按包改为**独立筛选维度**：
+  · applyLcPkg 只设 lcPkgCurrent + 解析 pids 存 lcPkgPids，不再写关键词框；
+  · currentLcFilter 注入 pkgPids（由 lcPkgCurrent 派生），linePassesFilter 增加
+    按包 AND 判定（null=未按包，空数组=0 命中，与 pkg: term 语义一致）；
+  · clearLcPkg 只清包维度，关键词框自由输入原样保留；
+  · syncLcPkgTimer / lcRefreshPkgPids 覆盖 lcPkgCurrent，监控中 pid 变化会重解析；
+  · 仍兼容用户手写在关键词框里的 pkg: term（共用同一份 lcPkgPids 缓存）。
+- 预设升级为 {name, kw, pkg, levels, onlyExc}：
+  · _loadLcPresets 兼容旧 {name,kw}（缺失维度用 null 表示「不约束」）；
+  · presetSnapshot / presetMatches / syncPresetSelection：手改任一维度使预设失配
+    即把下拉置空（input 防抖、级别 change、仅异常 change、按包变化都接入）；
+  · saveLcPreset 收集全部条件，至少一项有效才允许保存，保存后回显；
+  · applyLcPreset 恢复关键词 + 级别 + 仅异常 + 按包（异步解析 pid）；
+  · 启动匹配改为全条件比较（按包不跨启动持久化，不参与启动匹配）。
+
+验证：
+- logcat_pkg_search.test.cjs 重写为独立维度语义（按包不写框、复合 AND、清除不误删
+  关键词），30 项全过；logcat_filter_syntax.test.cjs [6] 改为独立维度命中验证，26 项全过；
+  logcat_presets.test.cjs 新增 [9] 全条件存取 / [10] 按包恢复+复合筛选，46 项全过。
+- 全量回归：前端 107 文件 0 失败，Python 1755 passed / 1 skipped，
+  pyflakes / ruff 0.17.4 / node --check 全通过。

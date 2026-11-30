@@ -185,7 +185,7 @@ function switchTab(doc, key) {
     ok(hitCount(doc) === 2, "pkg:com.demo.app 命中该包的两个进程", counterOf(doc));
   }
 
-  console.log("\n[6] 「按包」下拉：全量包（含系统应用）+ 选中包 → 写入过滤表达式");
+  console.log("\n[6] 「按包」下拉：全量包（含系统应用）+ 选中包 → 独立维度过滤");
   {
     const lines = [line("I", "T", "main", 5417, 1)];
     let pkgArgs = null;
@@ -214,10 +214,16 @@ function switchTab(doc, key) {
     const target = items().find((o) => o.dataset.pkg === "com.demo.app");
     ok(!!target, "列表里有 com.demo.app 可点选");
     if (target) target.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    // 按包是独立维度：按钮高亮显示包名、关键词框不变，但过滤真的生效（命中 5417 那行）
     const applied = await waitFor(
-      () => doc.getElementById("lc-filter").value === "pid:5417", 4000, "写入 pid 过滤");
-    ok(applied, "单进程包被改写为可读可编辑的 pid:5417",
-       doc.getElementById("lc-filter").value);
+      () => doc.getElementById("lc-pkg-label").textContent === "com.demo.app"
+            && doc.getElementById("lc-pkg").classList.contains("is-set"),
+      4000, "按包选中");
+    ok(applied, "选中包后按钮显示包名并高亮（独立维度）");
+    ok(doc.getElementById("lc-filter").value === "", "按包不写关键词框");
+    await sleep(60);
+    ok(doc.querySelectorAll("#lc-view .lc-line").length === 1,
+       "按包过滤生效：5417 那行仍显示", counterOf(doc));
   }
 
   console.log("\n[7] 右键菜单：按 Tag / 排除 Tag / 按 PID / 排除 PID");

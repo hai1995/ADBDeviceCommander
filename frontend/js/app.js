@@ -3088,11 +3088,16 @@
     // 无前缀：整行原文（与旧行为一致，覆盖 tag/msg 之外的字段）
     return String(ln.raw || "").toLowerCase().indexOf(low) >= 0;
   }
-  // 单行是否通过当前过滤条件（与全量重建共用判定）
+  // 单行是否通过当前过滤条件（与全量重建共用判定）。
+  // 各维度是 AND 联合：级别 ∩ 仅异常 ∩ 按包(pid 集合) ∩ 关键词 terms。
+  // 按包是**独立维度**（f.pkgPids），不再占用关键词框——这样用户能在选定
+  // 某个 app 后，继续在关键词框自由填词，形成「固定 app 内再筛关键词」。
   function linePassesFilter(ln, f) {
     if (!ln.level) return true;                 // 非 threadtime 行始终保留（纯文本）
     if (!f.levels.includes(ln.level)) return false;
     if (f.onlyExc && !ln.exc) return false;
+    // 按包维度：null = 未按包；空数组 = 包没解析到 pid（0 命中，与 pkg: term 一致）
+    if (f.pkgPids && f.pkgPids.indexOf(String(ln.pid || "")) < 0) return false;
     for (let i = 0; i < f.terms.length; i++) {
       const t = f.terms[i];
       const ok = lcMatchTerm(ln, t.term);
@@ -3242,7 +3247,15 @@
     const levels = Array.from(els.lcLevels.querySelectorAll("input:checked"))
       .map((c) => c.value);
     const onlyExc = els.lcOnlyExc.checked;
-    return { kw: kw, terms: lcSplitTerms(kw), levels, onlyExc };
+    // 按包独立维度：从 lcPkgCurrent 派生 pid 集合。与关键词框里的 pkg: term
+    // 共用同一份 lcPkgPids 缓存，两者可同时存在并各自 AND。
+    let pkgPids = null;
+    if (lcPkgCurrent && lcSerial) {
+      const key = lcPkgPidKey(lcSerial, lcPkgCurrent.toLowerCase());
+      const cached = lcPkgPids[key];
+      pkgPids = Array.isArray(cached) ? cached : [];
+    }
+    return { kw: kw, terms: lcSplitTerms(kw), levels, onlyExc, pkgPids };
   }
   // 表达式里出现 pkg: 时，先把包名解析成 pid 再重渲染；已解析的直接复用缓存。
   // 只解析「尚未解析过」的包，避免每次击键都起一遍 adb 子进程。
@@ -3274,14 +3287,23 @@
   function lcRefreshPkgPids(force) {
     if (!lcSerial) return;
     const serial = lcSerial;          // 固定本次请求对应的设备，供迟到响应比对
+    // 待解析来源有两条：关键词框里的 pkg: term（用户手写）+ 独立的按包维度。
     const names = lcPkgNamesToResolve(lcSplitTerms(els.lcFilter.value));
+    if (lcPkgCurrent) {
+      const name = lcPkgCurrent.toLowerCase();
+      const key = lcPkgPidKey(serial, name);
+      if (name && lcPkgPids[key] === undefined && names.indexOf(name) < 0) {
+        names.push(name);
+      }
+    }
     if (force) {
       // 上次解析为空（包当时没跑）的也重来一次：重新启用过滤 / 切回这台设备 /
       // 开始监控时，包可能已经起来了，不能因为缓存里躺着一个空数组就一直 0 行。
-      lcSplitTerms(els.lcFilter.value).forEach((t) => {
-        const low = t.term.toLowerCase();
-        if (low.indexOf("pkg:") !== 0) return;
-        const name = low.slice(4).trim();
+      const pkgNames = lcSplitTerms(els.lcFilter.value)
+        .filter((t) => t.term.toLowerCase().indexOf("pkg:") === 0)
+        .map((t) => t.term.toLowerCase().slice(4).trim());
+      if (lcPkgCurrent) pkgNames.push(lcPkgCurrent.toLowerCase());
+      pkgNames.forEach((name) => {
         const key = lcPkgPidKey(serial, name);
         if (name && lcPkgPids[key] && !lcPkgPids[key].length
             && names.indexOf(name) < 0) {
@@ -3304,9 +3326,10 @@
       });
     });
   }
-  // 监控中且表达式含 pkg: 时，按固定间隔重解析 pid（应用重启后 pid 会变）
+  // 监控中且「按包维度选中了包」或「表达式含 pkg:」时，按固定间隔重解析 pid
+  // （应用重启后 pid 会变）。两条路径共用 lcPkgPids 缓存。
   function syncLcPkgTimer() {
-    const hasPkg = lcSplitTerms(els.lcFilter.value).some(
+    const hasPkg = !!lcPkgCurrent || lcSplitTerms(els.lcFilter.value).some(
       (t) => t.term.toLowerCase().indexOf("pkg:") === 0);
     if (!lcRunning || !hasPkg) {
       if (lcPkgTimer !== null) { clearInterval(lcPkgTimer); lcPkgTimer = null; }
@@ -3462,7 +3485,8 @@
     if (els.lcPkg) els.lcPkg.setAttribute("aria-expanded", "false");
   }
 
-  // 选中一个包：写 pid:/pkg: 到过滤框（覆盖式，与原 select change 完全一致）
+  // 选中一个包：作为**独立的筛选维度**记下包名 + 解析出的 pid 集合。
+  // 不再写关键词框——关键词框留给自由输入，与按包 AND 联合（固定 app 内再筛词）。
   function applyLcPkg(name) {
     name = (name || "").trim();
     if (!name) return;
@@ -3470,27 +3494,19 @@
     const serial = lcSerial;
     callApi(api.logcat_pidof(serial, name)).then((r) => {
       const pids = (r && Array.isArray(r.pids)) ? r.pids : [];
-      if (serial !== lcSerial) return;   // 迟到的解析结果不再改写当前过滤框
+      if (serial !== lcSerial) return;   // 迟到的解析结果不再覆盖当前选包
       if (!pids.length) {
         // 包没在跑：明确说出来，同时记下「已提示」，免得监控中的 5 秒重解析再补一句
         lcPkgEmptyWarned[lcPkgPidKey(serial, name.toLowerCase())] = true;
         pushStatus("warn", "⚠ 包 " + name + " 当前没有在运行（pid 为空），"
                   + "先把它启动起来再过滤");
-        return;
       }
-      let term;
-      if (pids.length === 1) {
-        term = "pid:" + pids[0];
-        els.lcFilter.value = term;
-      } else {
-        // 多进程包（含 :remote）用空格 AND 永远不成立，改用 pkg: 按集合匹配
-        lcApplyPkgPids(lcSerial, name.toLowerCase(), pids);
-        term = "pkg:" + name;
-        els.lcFilter.value = term;
-      }
+      // 单/多进程一律按「包名 -> pid 集合」缓存，过滤判定统一走集合匹配。
+      lcApplyPkgPids(serial, name.toLowerCase(), pids);
       lcPkgCurrent = name;
-      lcPkgAppliedTerm = term;
+      lcPkgAppliedTerm = "";             // 独立维度后不再有「写进过滤框的 term」
       syncLcPkgBtn();
+      syncPresetSelection();             // 按包变了：与已选预设不再一致就置空下拉
       triggerLcFilter();
     }).catch(() => {});
   }
@@ -3504,16 +3520,15 @@
     closeLcPkgPop();
   }
 
-  // 「（全部）」：精确移除上次由下拉写入的过滤项，不动用户手写的其它条件
+  // 「（全部）」：清掉按包维度即可，关键词框里的自由输入一律不动。
   function clearLcPkg() {
-    if (lcPkgAppliedTerm) {
-      const cur = (els.lcFilter.value || "").trim();
-      const parts = cur ? cur.split(/\s+/).filter((t) => t !== lcPkgAppliedTerm) : [];
-      els.lcFilter.value = parts.join(" ");
-      lcPkgAppliedTerm = "";
+    const had = !!lcPkgCurrent;
+    lcPkgCurrent = "";
+    lcPkgAppliedTerm = "";
+    if (had) {
+      syncPresetSelection();
       triggerLcFilter();
     }
-    lcPkgCurrent = "";
     syncLcPkgBtn();
     closeLcPkgPop();
   }
@@ -3558,13 +3573,15 @@
   }
 
   /* ---------------- 过滤预设 ----------------
-     常用的过滤表达式（例如「只看我的包 + 排除噪音」）每次手敲不现实。预设存的
-     就是**表达式文本**（kw），不存级别 / 仅异常 —— 那两项是全局视图偏好，切预设
-     时用户通常不想连带变化。落盘为 config.json 的 lc_presets（JSON 字符串，
-     与 cmd_history 同一套约定：后端按未知键原样保留，不需要改 prefs 白名单）。
+     预设存的是**一整套筛选条件**：关键词(kw) + 按包(pkg) + 级别(levels) +
+     仅异常(onlyExc)。这样选中一个预设就是「一键切换到那套组合」，各维度 AND 联合。
+     落盘为 config.json 的 lc_presets（JSON 字符串，与 cmd_history 同一套约定：
+     后端按未知键原样保留，不需要改 prefs 白名单）。
+     兼容旧版：老预设只有 {name, kw}，pkg/levels/onlyExc 缺省 → 应用时那几项
+     保持当前值不动（不会把用户的级别/按包清掉）。
      上限 30 条：防止误操作把配置文件撑大，也够覆盖日常场景。 */
   const LC_PRESET_MAX = 30;
-  let lcPresets = [];        // [{ name, kw }, ...]
+  let lcPresets = [];        // [{ name, kw, pkg, levels, onlyExc }, ...]
 
   function _loadLcPresets(raw) {
     let list = [];
@@ -3573,16 +3590,56 @@
       if (Array.isArray(v)) list = v;
     } catch (_) { list = []; }   // 手改坏了就当没有，不让启动报错
     lcPresets = list.filter((p) => p && typeof p.name === "string"
-      && p.name && typeof p.kw === "string").slice(0, LC_PRESET_MAX);
+      && p.name && typeof p.kw === "string").map((p) => ({
+        name: p.name,
+        kw: p.kw,
+        pkg: typeof p.pkg === "string" ? p.pkg : "",
+        levels: Array.isArray(p.levels) ? p.levels.slice() : null,
+        onlyExc: typeof p.onlyExc === "boolean" ? p.onlyExc : null,
+      })).slice(0, LC_PRESET_MAX);
     renderLcPresets();
-    // 上次的表达式若正好等于某个预设，启动时把它选上（免得多点一次）；
-    // 只做「展示」不做应用 —— 表达式本身（lc_keyword）已经恢复，无需重渲染。
+    // 启动恢复：若当前**全部条件**恰好等于某个预设，把它选上（仅展示，不应用——
+    // 各项条件本身已由 lc_keyword / lc_levels / lc_only_exc 分别恢复）。
+    // 按包不跨启动持久化，故 pkg 项不参与启动匹配。
     const kw = (els.lcFilter.value || "").trim();
-    const hit = lcPresets.findIndex((p) => p.kw.trim() === kw);
-    if (kw && hit >= 0) selectLcPreset(String(hit));
+    const lv = levelsOf(els.lcLevels);
+    const exc = !!els.lcOnlyExc.checked;
+    const hit = lcPresets.findIndex((p) => p.kw.trim() === kw
+      && (p.levels === null || p.levels.join(",") === lv.join(","))
+      && (p.onlyExc === null || p.onlyExc === exc));
+    if (hit >= 0) selectLcPreset(String(hit));
   }
   function _persistLcPresets() {
     persistPref("lc_presets", JSON.stringify(lcPresets));
+  }
+  // 当前全部筛选条件的快照（与预设结构一致）。按包不跨启动持久化，但运行中
+  // 以 lcPkgCurrent 为准；关键词取输入框，级别取勾选，仅异常取勾选。
+  function presetSnapshot() {
+    return {
+      kw: (els.lcFilter.value || "").trim(),
+      pkg: lcPkgCurrent || "",
+      levels: levelsOf(els.lcLevels),
+      onlyExc: !!els.lcOnlyExc.checked,
+    };
+  }
+  // 当前条件是否仍与某预设一致。旧预设缺省的维度（levels/onlyExc/pkg=null/"")
+  // 视为「不约束」，避免老预设一加载就被判失配。
+  function presetMatches(p) {
+    if (!p) return false;
+    const cur = presetSnapshot();
+    if (p.kw.trim() !== cur.kw) return false;
+    if ((p.pkg || "") !== cur.pkg) return false;
+    if (p.levels && p.levels.join(",") !== cur.levels.join(",")) return false;
+    if (p.onlyExc !== null && p.onlyExc !== cur.onlyExc) return false;
+    return true;
+  }
+  // 任一筛选维度被手工改动后调用：当前条件与已选预设不再一致就把下拉置空，
+  // 免得界面显示「当前是预设 A」而实际条件已变。
+  function syncPresetSelection() {
+    const idx = els.lcPreset ? els.lcPreset.value : "";
+    if (idx === "") return;
+    const p = lcPresets[Number(idx)];
+    if (p && !presetMatches(p)) selectLcPreset("");
   }
   function selectLcPreset(value) {
     if (!els.lcPreset) return;
@@ -3606,16 +3663,21 @@
     selectLcPreset(keep);
   }
   async function saveLcPreset() {
-    const kw = (els.lcFilter.value || "").trim();
-    if (!kw) {
-      pushStatus("warn", "过滤条件为空，先写一条表达式再保存为预设");
+    const snap = presetSnapshot();
+    // 至少要有一个有效条件：关键词 / 按包 / 非全选级别 / 仅异常，避免空预设。
+    const fullLevels = levelsOf(els.lcLevels);
+    const allLevels = Array.from(els.lcLevels.querySelectorAll("input[type=checkbox]"));
+    const hasCondition = !!snap.kw || !!snap.pkg || snap.onlyExc
+      || fullLevels.length !== allLevels.length;
+    if (!hasCondition) {
+      pushStatus("warn", "当前没有任何筛选条件，先设置关键词 / 按包 / 级别再保存");
       return;
     }
     const name = await askInput({
       title: "保存过滤预设",
       label: "预设名称",
       placeholder: "例如：我的应用 + 排除噪音",
-      hint: "保存后可在「预设」下拉里一键切换；同名会提示覆盖",
+      hint: "连同关键词、按包、级别、仅异常一起保存；同名会提示覆盖",
       maxLength: 40,
     });
     if (!name) return;
@@ -3623,12 +3685,13 @@
     if (dup >= 0) {
       const yes = await askConfirm({
         title: "覆盖预设",
-        text: "已存在同名预设「" + name + "」，用当前过滤条件覆盖它？",
+        text: "已存在同名预设「" + name + "」，用当前这套筛选条件覆盖它？",
         yes: "覆盖", danger: true,
       });
       if (!yes) return;
     }
-    const item = { name: name, kw: kw };
+    const item = { name: name, kw: snap.kw, pkg: snap.pkg,
+                   levels: snap.levels.slice(), onlyExc: snap.onlyExc };
     if (dup >= 0) lcPresets[dup] = item;
     else lcPresets.push(item);
     if (lcPresets.length > LC_PRESET_MAX) {
@@ -3637,13 +3700,11 @@
     _persistLcPresets();
     renderLcPresets();
     selectLcPreset(String(lcPresets.indexOf(item)));
-    // 过滤与预设都有值时，保存后把刚存的表达式回显到过滤框（确保框内就是
-    // 该预设的值），并同步清除按钮显隐。值虽未变，但要走一次统一的同步路径。
-    if (kw) {
-      els.lcFilter.value = item.kw;
-      syncLcFilterClear();
-    }
-    pushStatus("ok", "✓ 已保存过滤预设「" + name + "」");
+    // 保存后回显这套条件的关键词（其余维度本就是当前值），走统一同步路径。
+    els.lcFilter.value = item.kw;
+    syncLcFilterClear();
+    pushStatus("ok", "✓ 已保存筛选预设「" + name + "」"
+      + (item.pkg ? "（含按包 " + item.pkg + "）" : ""));
   }
   async function deleteLcPreset() {
     const idx = els.lcPreset ? els.lcPreset.value : "";
@@ -3666,9 +3727,23 @@
     // 统一走 selectLcPreset 同步「删除 / 清除」按钮状态，避免手动改 value 后状态漂移
     selectLcPreset(idx);
     if (!p) return;
-    els.lcFilter.value = p.kw;
+    // 1) 关键词
+    els.lcFilter.value = p.kw || "";
+    // 2) 级别：预设未记录(旧格式)则保持当前值，不动用户勾选
+    if (p.levels) {
+      const wanted = p.levels;
+      els.lcLevels.querySelectorAll("input[type=checkbox]").forEach((c) => {
+        c.checked = wanted.indexOf(c.value) >= 0;
+      });
+    }
+    // 3) 仅异常：同理，缺省保持当前
+    if (p.onlyExc !== null) els.lcOnlyExc.checked = p.onlyExc;
+    // 4) 按包：预设记录了包名则选中它（异步解析 pid），否则清掉当前按包维度
+    if ((p.pkg || "") && lcSerial) applyLcPkg(p.pkg);
+    else if (!p.pkg && lcPkgCurrent) clearLcPkg();
+    syncLcFilterClear();
     triggerLcFilter();
-    pushStatus("ok", "已应用预设「" + p.name + "」");
+    pushStatus("ok", "已应用筛选预设「" + p.name + "」");
   }
   function renderLogcat() {
     // 全量重建前丢弃待渲染队列，否则残留的行会在重建后插入，顺序错乱
@@ -8618,12 +8693,8 @@
         // 表达式里可能刚出现/改掉 pkg:（这是唯一需要异步解析的字段）
         lcRefreshPkgPids();
         syncLcPkgTimer();
-        // 手工改过条件：与已选预设不再一致时把下拉退回「（无）」
-        const idx = els.lcPreset ? els.lcPreset.value : "";
-        const preset = idx === "" ? null : lcPresets[Number(idx)];
-        if (preset && preset.kw.trim() !== els.lcFilter.value.trim()) {
-          selectLcPreset("");
-        }
+        // 手工改过关键词：与已选预设不再一致时把下拉置空（全维度比较）
+        syncPresetSelection();
         if (lcSerial) renderLogcat();
       }, LC_DEBOUNCE_MS);
     });
@@ -8645,10 +8716,12 @@
     });
     els.lcLevels.addEventListener("change", () => {
       persistPref("lc_levels", levelsOf(els.lcLevels));
+      syncPresetSelection();
       if (lcSerial) renderLogcat();
     });
     els.lcOnlyExc.addEventListener("change", () => {
       persistPref("lc_only_exc", !!els.lcOnlyExc.checked);
+      syncPresetSelection();
       if (lcSerial) renderLogcat();
     });
     // 「按包」可搜索下拉：交互同性能监控「应用包名」（搜索 / 点选 / 回车手输），

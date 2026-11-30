@@ -41,7 +41,7 @@ async function waitFor(fn, ms = 4000, label = "") {
 // 记录所有 save_settings 的 patch：预设必须真的落盘，否则重启就丢
 let savedPatches = [];
 
-function mkEnv(settings) {
+function mkEnv(settings, pidOfPids, withDevice) {
   const dom = new JSDOM(html, {
     runScripts: "outside-only", pretendToBeVisual: true, url: "http://localhost/",
   });
@@ -53,17 +53,32 @@ function mkEnv(settings) {
         if (k === "then") return undefined;
         return function () {
           if (k === "boot") return Promise.resolve({ ok: true });
+          if (k === "logcat_pidof") {
+            const nm = arguments[1];
+            return Promise.resolve({ ok: true,
+              pids: (pidOfPids && pidOfPids[nm]) || ["5417"] });
+          }
+          if (k === "logcat_packages") {
+            return Promise.resolve({ ok: true,
+              packages: ["com.demo.app", "com.other", "android"] });
+          }
           if (k === "save_settings") {
             savedPatches.push(arguments[0] || {});
             return Promise.resolve({ ok: true });
           }
           if (k === "take_events") {
-            const b = round++ === 0
-              ? [{ kind: "booted", payload: {
-                    version: "v-test", warnings: [], commands: [],
-                    settings: settings || {},
-                  } }]
-              : [];
+            let b = [];
+            if (round === 0) {
+              b = [{ kind: "booted", payload: {
+                version: "v-test", warnings: [], commands: [],
+                settings: settings || {},
+              } }];
+            } else if (round === 1 && withDevice) {
+              b = [{ kind: "devices", payload: { items: [
+                { serial: "A1", model: "Pixel", state: "device", ok: true, checked: true },
+              ] } }];
+            }
+            round++;
             return Promise.resolve(b);
           }
           return Promise.resolve({ ok: true });
@@ -76,9 +91,9 @@ function mkEnv(settings) {
   return { window, doc: window.document };
 }
 
-async function boot(settings) {
+async function boot(settings, pidOfPids, withDevice) {
   savedPatches = [];
-  const { window, doc } = mkEnv(settings);
+  const { window, doc } = mkEnv(settings, pidOfPids, withDevice);
   // 必须等 booted 事件真正被处理（顶部状态变成「已就绪」），否则断言会抢在
   // 配置恢复（含预设下拉分步加载）之前跑起来。
   await waitFor(() => doc.getElementById("pill").textContent === "已就绪",
@@ -276,6 +291,96 @@ const lastPresetPatch = () => {
        "保存后过滤框回显刚存预设的值", doc.getElementById("lc-filter").value);
     ok(sel.value === "1", "下拉选中刚保存的新预设");
     ok(doc.getElementById("lc-preset-clear").hidden === false, "回显后下拉 clear-x 显示");
+  }
+
+  // 设置级别：只保留 keep 数组里的值
+  function setLevels(doc, keep) {
+    doc.querySelectorAll("#lc-levels input[type=checkbox]").forEach((c) => {
+      c.checked = keep.indexOf(c.value) >= 0;
+    });
+  }
+  const checkedLevels = (doc) => Array.from(
+    doc.querySelectorAll("#lc-levels input[type=checkbox]:checked")).map((c) => c.value);
+
+  console.log("\n[9] 预设存储并恢复全部条件：级别 + 仅异常 + 关键词");
+  {
+    const { window, doc } = await boot({});
+    setLevels(doc, ["E", "W"]);
+    const exc = doc.getElementById("lc-only-exc");
+    exc.checked = true;
+    typeFilter(window, doc, "level:EF");
+    await sleep(420);
+    doc.getElementById("lc-preset-save").click();
+    await waitFor(() => !doc.getElementById("input-modal").classList.contains("hidden"), 2000, "名称弹窗");
+    doc.getElementById("input-field").value = "错误组合";
+    doc.getElementById("input-yes").click();
+    await waitFor(() => doc.getElementById("lc-preset").options.length === 1, 2000, "预设保存");
+    const saved = lastPresetPatch();
+    ok(saved && saved.length === 1, "预设已落盘");
+    ok(saved[0].kw === "level:EF", "存了关键词");
+    ok(saved[0].levels && saved[0].levels.slice().sort().join(",") === "E,W",
+       "存了日志等级：" + JSON.stringify(saved[0].levels));
+    ok(saved[0].onlyExc === true, "存了仅异常");
+
+    // 改动当前全部条件
+    setLevels(doc, ["V", "D", "I", "W", "E", "F"]);
+    exc.checked = false;
+    typeFilter(window, doc, "");
+    await sleep(420);
+    // 应用预设 → 全部恢复
+    const sel = doc.getElementById("lc-preset");
+    sel.value = "0";
+    sel.dispatchEvent(new window.Event("change", { bubbles: true }));
+    await sleep(80);
+    ok(doc.getElementById("lc-filter").value === "level:EF", "恢复关键词");
+    ok(checkedLevels(doc).slice().sort().join(",") === "E,W",
+       "恢复日志等级：" + JSON.stringify(checkedLevels(doc)));
+    ok(exc.checked === true, "恢复仅异常");
+  }
+
+  console.log("\n[10] 预设恢复按包 + 复合筛选（按包 AND 关键词）");
+  {
+    const { window, doc } = await boot({}, { "com.demo.app": ["5417"] }, true);
+    const pkgItems = () => Array.from(doc.querySelectorAll("#lc-pkg-list .pkg-item"));
+    const pkgLabel = () => doc.getElementById("lc-pkg-label").textContent;
+    // 等设备事件被处理（lc-dev 显示序列号），再打开下拉触发按当前设备拉包列表
+    await waitFor(() => doc.getElementById("lc-dev").textContent.indexOf("A1") >= 0,
+                  3000, "设备就绪");
+    click(window, doc.getElementById("lc-pkg"));
+    await waitFor(() => pkgItems().length >= 1, 3000, "包列表填充");
+    const target = pkgItems().find((o) => o.dataset.pkg === "com.demo.app");
+    ok(!!target, "包列表含 com.demo.app");
+    if (target) click(window, target);
+    await waitFor(() => pkgLabel() === "com.demo.app", 3000, "选中包");
+    // 填关键词
+    typeFilter(window, doc, "VelocityTracker");
+    await sleep(420);
+    // 存为预设
+    doc.getElementById("lc-preset-save").click();
+    await waitFor(() => !doc.getElementById("input-modal").classList.contains("hidden"), 2000, "名称弹窗");
+    doc.getElementById("input-field").value = "埋点+ velocity";
+    doc.getElementById("input-yes").click();
+    await waitFor(() => doc.getElementById("lc-preset").options.length === 1, 2000, "预设保存");
+    const saved = lastPresetPatch();
+    ok(saved[0].pkg === "com.demo.app", "预设存了选中的包名：" + saved[0].pkg);
+    ok(saved[0].kw === "VelocityTracker", "预设同时存了关键词");
+
+    // 清掉当前条件
+    click(window, doc.getElementById("lc-pkg-clear"));
+    typeFilter(window, doc, "");
+    await sleep(420);
+    ok(pkgLabel() === "（全部）" && doc.getElementById("lc-filter").value === "",
+       "当前条件已清空");
+
+    // 应用预设 → 按包 + 关键词都恢复，形成复合筛选
+    const sel = doc.getElementById("lc-preset");
+    sel.value = "0";
+    sel.dispatchEvent(new window.Event("change", { bubbles: true }));
+    await waitFor(() => pkgLabel() === "com.demo.app", 3000, "恢复按包");
+    ok(doc.getElementById("lc-filter").value === "VelocityTracker",
+       "恢复关键词，按包仍选中（复合 AND）：" + doc.getElementById("lc-filter").value);
+    ok(pkgLabel() === "com.demo.app" && doc.getElementById("lc-pkg").classList.contains("is-set"),
+       "按包维度随预设恢复");
   }
 
   console.log("\n" + "=".repeat(46));
