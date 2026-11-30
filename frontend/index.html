@@ -260,12 +260,12 @@
           <div class="lc-ctrls">
             <label class="lbl">级别</label>
             <span id="lc-cap-levels" class="levels" title="只有勾选级别的日志行会写入 txt（默认全选 = 全量抓取；全部取消 = 不写入任何日志行）">
-              <label><input type="checkbox" value="V" checked>V</label>
-              <label><input type="checkbox" value="D" checked>D</label>
-              <label><input type="checkbox" value="I" checked>I</label>
-              <label><input type="checkbox" value="W" checked>W</label>
-              <label><input type="checkbox" value="E" checked>E</label>
-              <label><input type="checkbox" value="F" checked>F</label>
+              <label title="V · Verbose（详细）：最啰嗦的调试信息，优先级最低、输出最多"><input type="checkbox" value="V" checked>V</label>
+              <label title="D · Debug（调试）：开发调试信息，排查问题时用"><input type="checkbox" value="D" checked>D</label>
+              <label title="I · Info（信息）：常规运行信息，如启动、状态变化"><input type="checkbox" value="I" checked>I</label>
+              <label title="W · Warn（警告）：可能出现问题但未出错，需要留意"><input type="checkbox" value="W" checked>W</label>
+              <label title="E · Error（错误）：已发生的错误事件，功能可能受影响"><input type="checkbox" value="E" checked>E</label>
+              <label title="F · Fatal（致命）：最严重的致命错误，通常导致崩溃，优先级最高"><input type="checkbox" value="F" checked>F</label>
             </span>
           </div>
         </div>
@@ -322,12 +322,12 @@
             </div>
             <label class="lbl">级别</label>
             <span id="lc-levels" class="levels">
-              <label><input type="checkbox" value="V" checked>V</label>
-              <label><input type="checkbox" value="D" checked>D</label>
-              <label><input type="checkbox" value="I" checked>I</label>
-              <label><input type="checkbox" value="W" checked>W</label>
-              <label><input type="checkbox" value="E" checked>E</label>
-              <label><input type="checkbox" value="F" checked>F</label>
+              <label title="V · Verbose（详细）：最啰嗦的调试信息，优先级最低、输出最多"><input type="checkbox" value="V" checked>V</label>
+              <label title="D · Debug（调试）：开发调试信息，排查问题时用"><input type="checkbox" value="D" checked>D</label>
+              <label title="I · Info（信息）：常规运行信息，如启动、状态变化"><input type="checkbox" value="I" checked>I</label>
+              <label title="W · Warn（警告）：可能出现问题但未出错，需要留意"><input type="checkbox" value="W" checked>W</label>
+              <label title="E · Error（错误）：已发生的错误事件，功能可能受影响"><input type="checkbox" value="E" checked>E</label>
+              <label title="F · Fatal（致命）：最严重的致命错误，通常导致崩溃，优先级最高"><input type="checkbox" value="F" checked>F</label>
             </span>
             <label class="chk"><input type="checkbox" id="lc-only-exc">仅异常</label>
             <label class="chk"><input type="checkbox" id="lc-autoscroll" checked>自动滚动</label>

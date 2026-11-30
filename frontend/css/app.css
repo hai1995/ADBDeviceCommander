@@ -486,42 +486,48 @@ html { scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent; 
 }
 .btn.file-upload { display: inline-flex; align-items: center; }
 
-/* ---------------- 复选框 → iOS 风格开关（纯 CSS，无 DOM 改动） ----------------
-   全局默认把 checkbox 渲染成暗色开关；:checked 切到磷光青渐变 + 光晕。
-   密集场景（Logcat 级别 / 文件表格行 / 全选）用小尺寸变体，避免挤爆行高。 */
+/* ---------------- 复选框 → 方块 + 对勾（纯 CSS，无 DOM 改动） ----------------
+   系统里所有开关本质上都是「功能项」——勾上就启用、去掉就停用，并不是真正
+   即时生效的物理开关。iOS 拨动开关会把「V/D/I/W/E/F 级别」「同步录制 logcat」
+   这类勾选项伪装成开关，语义夸大、一排排看着也像设置项。统一改为方块复选框：
+     · 未选：深色面板底 + 发丝描边 + 轻微内阴影，和界面融为一体；
+     · 选中：磷光青渐变填充 + 深色对勾 + 微光晕（与 .btn.accent 同一强调色）；
+   对勾用 ::after 画「右 + 下」两条边再旋转 45°（纯 CSS，无需额外 DOM）。
+   文件区多选、设备卡片、性能设置各自有局部方块样式，视觉语言自此一致。 */
 input[type="checkbox"] {
   appearance: none; -webkit-appearance: none;
   position: relative; flex: none; vertical-align: middle; margin: 0;
-  width: 36px; height: 20px; border-radius: 999px;
-  background: var(--surface-3); border: 1px solid var(--line-strong);
-  box-shadow: inset 0 1px 3px rgba(0, 0, 0, .45);
+  width: 16px; height: 16px; border-radius: 4px;
+  background: var(--surface-2); border: 1px solid var(--line-strong);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, .35);
   cursor: pointer;
-  transition: background .18s ease, border-color .18s ease, box-shadow .18s ease;
+  transition: background .15s ease, border-color .15s ease, box-shadow .15s ease;
 }
+input[type="checkbox"]:hover { border-color: rgba(52, 224, 234, .55); }
 input[type="checkbox"]::after {
-  content: ""; position: absolute; top: 2px; left: 2px;
-  width: 14px; height: 14px; border-radius: 50%;
-  background: linear-gradient(180deg, #ffffff, #d8d8dc);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .4);
-  transition: left .18s ease;
+  content: ""; position: absolute; top: 50%; left: 50%;
+  width: 4px; height: 8px; border-radius: 0;
+  border: solid var(--accent-ink); border-width: 0 2px 2px 0;
+  background: none; box-shadow: none;
+  transform: translate(-50%, -50%) rotate(45deg);
+  transform-origin: 50% 50%;
+  opacity: 0; transition: opacity .12s ease;
 }
 input[type="checkbox"]:checked {
-  background: linear-gradient(180deg, var(--accent), var(--accent-deep));
-  border-color: var(--accent);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, .25), 0 0 8px rgba(52, 224, 234, .45);
+  background: linear-gradient(180deg, #46e6ef 0%, var(--accent-deep) 100%);
+  border-color: #6ef0f7;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .4), 0 0 8px rgba(52, 224, 234, .4);
 }
-input[type="checkbox"]:checked::after { left: 18px; }
+/* 方块复选框不是滑块：对勾始终居中，没有 18px 位移 */
+input[type="checkbox"]:checked::after { left: 50%; opacity: 1; }
 input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 input[type="checkbox"]:disabled { opacity: .45; cursor: not-allowed; }
-/* 小尺寸变体：轨道 28×16、滑块 10px（checked 右端 left = 26-10-2 = 14px）
-   仅用于 Logcat 级别这种「开关」语义的密集场景；文件区多选已改为方框复选框
-   （见下方「文件区多选」专段），不再走开关变体。 */
+/* 小尺寸变体：Logcat 级别这类密集场景用 14×14 小方框（checked 对勾同比缩小），
+   避免挤爆行高。文件区多选另走下方「文件区多选」专段，设备卡片走其绿色印章。 */
 #lc-levels input[type="checkbox"],
-#lc-cap-levels input[type="checkbox"] { width: 28px; height: 16px; }
+#lc-cap-levels input[type="checkbox"] { width: 14px; height: 14px; }
 #lc-levels input[type="checkbox"]::after,
-#lc-cap-levels input[type="checkbox"]::after { width: 10px; height: 10px; }
-#lc-levels input[type="checkbox"]:checked::after,
-#lc-cap-levels input[type="checkbox"]:checked::after { left: 14px; }
+#lc-cap-levels input[type="checkbox"]::after { width: 3px; height: 6px; border-width: 0 1.5px 1.5px 0; }
 
 /* ---------------- 文件区多选：方块复选框（与主题协调，区别于全局 iOS 开关） ----------------
    文件表格是「逐行勾选」的场景，滑动开关的语义不直观（截图里一排开关像设置项）。
@@ -2512,11 +2518,10 @@ body.tool-sorting, body.tool-sorting * {
   font: 400 var(--fs-xs)/1 var(--font-body); color: var(--muted);
 }
 .pkg-pick .pkg-ops .pkg-sys { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
-/* 「含系统应用」用全局开关的**小号变体**（28×16 / 滑块 10px）：
-   弹层本来就窄，标准 36×20 的开关会把「刷新 + 计数」挤到换行。 */
-.pkg-pick .pkg-ops .pkg-sys input[type="checkbox"] { width: 28px; height: 16px; }
-.pkg-pick .pkg-ops .pkg-sys input[type="checkbox"]::after { width: 10px; height: 10px; }
-.pkg-pick .pkg-ops .pkg-sys input[type="checkbox"]:checked::after { left: 14px; }
+/* 「含系统应用」用全局复选框的**小号变体**（14×14 方框）：
+   弹层本来就窄，标准 16×16 会把「刷新 + 计数」挤到换行。 */
+.pkg-pick .pkg-ops .pkg-sys input[type="checkbox"] { width: 14px; height: 14px; }
+.pkg-pick .pkg-ops .pkg-sys input[type="checkbox"]::after { width: 3px; height: 6px; border-width: 0 1.5px 1.5px 0; }
 .pkg-pick .pkg-refresh {
   margin-left: auto; padding: 3px 8px; cursor: pointer;
   background: var(--surface-2); border: 1px solid var(--line);
