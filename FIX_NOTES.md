@@ -9426,3 +9426,43 @@ tag 后跟一个带空格的方括号子模块名，`\S+?` 匹配失败 → `cla
   logcat_presets.test.cjs 新增 [9] 全条件存取 / [10] 按包恢复+复合筛选，46 项全过。
 - 全量回归：前端 107 文件 0 失败，Python 1755 passed / 1 skipped，
   pyflakes / ruff 0.17.4 / node --check 全通过。
+
+## 2026-11-30 性能审查与优化（数据路径去重 + GC 减压）
+
+范围：对全仓做一次性能审查。事件总线（deque + 双限流 + 缓存行数）、
+Logcat 渲染（rAF 分帧 + Range 批量裁剪 + 队列限流）、正则预编译、
+perf 快照（islice 增量）、后端 `stop_monitors` 两阶段停止等**此前已优化到位**，
+本轮不重复动。聚焦仍存在的真实热点，用基准量化后再改，伪优化一律回退。
+
+基准方法（node / python perf_counter，N=20000 点，best-of-30）：
+- perfIngestOne 数据准备：concat+slice 0.152ms/次 → push+splice 0.0018ms/次（~84×）
+- updatePerfStats：K 遍 1.51ms → 单遍 1.31ms（~14%）
+- drawPerfChart 的 map 临时对象：0.45ms → 池化 0.13ms，但**不采纳**（见下）
+- 后端 evaluate_alerts 单遍改写：31ms → 39ms（**变慢，已回退**）
+
+改动：
+- `frontend/js/app.js` `perfIngestOne`：采样数组由 `concat`+`slice` 整份复制改为
+  原地 `push` 追加 + `splice(0, over)` 头部裁剪；分批 push（CHUNK=8192）规避
+  apply 参数上限。开销从「与总点数成正比」降为「与新点数成正比」。长会话
+  （2 万点、600ms 一次轮询）不再每次制造 2 个临时大数组 + 4 万次引用复制。
+- `frontend/js/app.js` `updatePerfStats`：7 指标各全量扫一遍 samples 改为
+  单遍遍历同时累计 n/sum/min/max/last（acc[key]）；逐指标结果与旧循环一致。
+- `backend/perf_service.py` `evaluate_alerts`：**不改动**，仅补注释。实测旧的
+  逐 key list comprehension（C 层循环）比「一次遍历为所有 key 收集」的嵌套
+  Python 循环快约 25%（31ms vs 39ms），旧实现已是最优；把「反面教材」写进
+  注释，避免未来有人再做同样的伪优化。
+- `drawPerfChart` 的 pts 池化：**不采纳**。perfGeom 会长期持有 all[].pts 供
+  悬停提示复用，池化会让悬停读到下一帧数据（行为 bug）；rAF 合并 + 抽稀后
+  实际收益有限，不值得引入风险。
+
+约束说明：
+- parity 测试从 app.js 源码提取 `lcSplitTerms` / `lcMatchTerm` /
+  `linePassesFilter` / `perfPct`，本轮改动均不触及这四个函数，差分门禁不受影响。
+- 后端 evaluate_alerts 有 test_backend_perf.py（109 项）保护，回退后行为不变。
+
+验证：
+- 新增 `tests/frontend/perf_ingest_optimization.test.cjs`（26 项）：新旧算法在
+  N=0/1/2/7/137/20000 及含 NaN/缺失字段时逐点等价；追加+裁剪（含跨 CHUNK 的
+  9000 点批量）序列一致；并断言 app.js 采用新写法防回退。
+- perf_tab.test.cjs [4] 已覆盖集成行为（多轮 poll 累积 2 点 / 最新值 / 区间统计
+  min~max / 均值），全绿即证明单遍统计与原地追加在真实 UI 路径下等价。

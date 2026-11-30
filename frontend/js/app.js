@@ -5534,15 +5534,26 @@
     const keys = Array.from(perfEnabled);
     const samples = perfFocusSamples();
     const label = perfLabelOf(perfFocus || perfPrimarySerial());
-    for (const key of keys) {
-      let n = 0, sum = 0, min = Infinity, max = -Infinity, last = null;
-      for (const s of samples) {
+    // 单遍累计所有启用指标：旧写法对每个 key 都完整扫一遍 samples（7 指标 ×
+    // 2 万点），这里一次遍历同时算出每个指标的 n/sum/min/max/last（O(N) 次
+    // 取值而非 O(K·N) 次）。逐指标结果与旧循环完全一致，见下方 acc[key]。
+    const acc = {};
+    for (const key of keys) acc[key] = { n: 0, sum: 0, min: Infinity, max: -Infinity, last: null };
+    for (let si = 0; si < samples.length; si++) {
+      const s = samples[si];
+      for (let ki = 0; ki < keys.length; ki++) {
+        const key = keys[ki];
         const v = s[key];
         if (typeof v !== "number" || !isFinite(v)) continue;
-        n++; sum += v; last = v;
-        if (v < min) min = v;
-        if (v > max) max = v;
+        const a = acc[key];
+        a.n++; a.sum += v; a.last = v;
+        if (v < a.min) a.min = v;
+        if (v > a.max) a.max = v;
       }
+    }
+    for (const key of keys) {
+      const st = acc[key];
+      const n = st.n, sum = st.sum, min = st.min, max = st.max, last = st.last;
       const vEl = $("perf-v-" + key), sEl = $("perf-s-" + key);
       if (vEl) vEl.textContent = last === null ? "--" : fmtNum(last);
       if (sEl) {
@@ -6234,10 +6245,22 @@
     if (snap.info) sess.info = Object.assign({}, sess.info, snap.info);
     const before = sess.samples.length;
     if (Array.isArray(snap.samples) && snap.samples.length) {
-      sess.samples = sess.samples.concat(snap.samples);
-      if (sess.samples.length > PERF_KEEP_MAX) {
-        sess.samples = sess.samples.slice(sess.samples.length - PERF_KEEP_MAX);
+      // 原地追加 + 头部裁剪，避免 concat/slice 每次都整份复制采样数组。
+      // 后端 perf_poll 每轮只带回几个新点（1Hz 采样 / 600ms 轮询），但长会话
+      // 本地已攒到 PERF_KEEP_MAX（2 万）个点：旧写法每次都要先复制一份 2 万
+      // 元素数组、再 slice 复制一份 2 万元素数组（共 4 万次引用拷贝 + 2 个
+      // 临时数组），每 600ms 一次，白白制造 GC 压力。push.apply 分批追加、
+      // splice 只搬走超出的那一小段，开销与新点数成正比而非与总点数成正比。
+      const add = snap.samples;
+      // apply 的参数个数有引擎上限（通常 ~6 万），单批新点远小于此；仍分批
+      // 以策万全，避免极端批量回包时抛 RangeError 打断轮询链。
+      const CHUNK = 8192;
+      for (let i = 0; i < add.length; i += CHUNK) {
+        const end = Math.min(i + CHUNK, add.length);
+        for (let j = i; j < end; j++) sess.samples.push(add[j]);
       }
+      const over = sess.samples.length - PERF_KEEP_MAX;
+      if (over > 0) sess.samples.splice(0, over);
     }
     if (typeof snap.seq === "number" && snap.seq > sess.seq) sess.seq = snap.seq;
     if (typeof snap.running === "boolean") sess.running = snap.running;
