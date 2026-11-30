@@ -664,6 +664,36 @@ def test_ensure_prefs_file_is_silent_when_dir_not_writable(monkeypatch, tmp_path
     assert not os.path.exists(p)
     assert not os.path.exists(p + ".tmp")
 
+def test_ensure_prefs_file_removes_legacy_lock_file(monkeypatch, tmp_path):
+    """启动时清掉旧版本遗留的 config.json.lock（新锁已迁到系统临时目录）。"""
+    p = _patch_path(monkeypatch, tmp_path)
+    legacy = p + ".lock"
+    with open(legacy, "wb") as f:
+        f.write(b"\0")                       # 旧哨兵文件（1 字节）
+    prefs.ensure_prefs_file()
+    assert not os.path.exists(legacy), "旧的 config.json.lock 应在启动时被清理"
+    assert os.path.exists(p), "清理垃圾锁文件不能影响配置补建"
+
+
+def test_ensure_prefs_file_survives_unremovable_legacy_lock(monkeypatch, tmp_path):
+    """旧锁文件删不掉（被占用 / 权限）时静默跳过，绝不打断启动。"""
+    p = _patch_path(monkeypatch, tmp_path)
+    legacy = p + ".lock"
+    with open(legacy, "wb") as f:
+        f.write(b"\0")
+    real_remove = os.remove
+
+    def boom(path, *a, **kw):
+        if str(path).endswith(".lock"):
+            raise OSError("文件被占用")
+        return real_remove(path, *a, **kw)
+
+    monkeypatch.setattr(prefs.os, "remove", boom)
+    assert prefs.ensure_prefs_file() == p      # 不抛异常
+    monkeypatch.undo()
+    assert os.path.exists(legacy), "删不掉就留在那儿，不影响任何东西"
+
+
 def test_mirror_view_size_persists_and_clamps(monkeypatch, tmp_path):
     """备用投屏预览区大小：0 = 自适应，非 0 按像素记住，且夹在 0~2400。"""
     p = _patch_path(monkeypatch, tmp_path)

@@ -426,6 +426,27 @@ def legacy_prefs_path() -> str:
     return resource_path(LEGACY_PREFS_FILE)
 
 
+def cleanup_legacy_lock_file():
+    """删除旧版本遗留在配置目录旁的 `config.json.lock` 哨兵文件（best-effort）。
+
+    早期实现把跨进程文件锁的哨兵文件放在被保护文件同目录（`prefs_path() +
+    ".lock"`），于是程序每跑一次就在 exe 旁留下一个 `config.json.lock`。新实现
+    已把哨兵迁到系统临时目录（见 core.filelock.lock_path_for），这里在启动时
+    顺手清掉历史遗留的那个文件，让程序目录恢复干净。
+
+    只删这一个确切路径、且仅当它是文件：
+      · 找不到 / 删不掉（被旧版本进程占用、只读目录等）一律静默跳过，绝不影响
+        启动——这本来就是清理垃圾文件，失败没有任何后果；
+      · POSIX 上 unlink 一个已被别的进程打开的文件不影响对方继续持锁；Windows
+        上被占用的文件删除失败被吞掉，更安全。
+    """
+    legacy = prefs_path() + ".lock"
+    with contextlib.suppress(Exception):
+        lp = long_path(legacy)
+        if os.path.isfile(lp):
+            os.remove(lp)
+
+
 def ensure_prefs_file() -> str:
     """config.json 缺失时按默认值补建一份（已存在则原样不动），返回其路径。
 
@@ -442,6 +463,9 @@ def ensure_prefs_file() -> str:
     注意：只写「同目录 / 工程根」这一份，绝不解包临时目录（_MEIPASS）——
     写进去重启即丢，详见 prefs_path() 的说明。
     """
+    # 顺手清掉旧版本遗留的 config.json.lock（新锁已迁到系统临时目录）。
+    # 放在最前、best-effort：清理失败也照常补建配置、照常启动。
+    cleanup_legacy_lock_file()
     p = prefs_path()
     # 长路径（>260 字符）：本进程自己做 I/O，可以放心用 \\?\ 前缀；
     # 但**返回给调用方的仍是原始路径**（界面要显示它，见 core/longpath 的说明）。

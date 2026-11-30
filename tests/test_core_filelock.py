@@ -6,6 +6,7 @@ flock(POSIX) / msvcrt.locking(Windows) 在**同一进程内的不同 fd** 之间
 跨进程不丢更新的端到端验证见 tests/test_core_prefs.py 的并发写用例。
 """
 import os
+import tempfile
 import threading
 import time
 
@@ -15,12 +16,21 @@ import core.filelock as fl
 
 
 def test_lock_path_derived_from_target(tmp_path):
-    """锁文件路径 = 被保护文件路径 + .lock（同目录，不同安装位置互不干扰）。"""
+    """锁文件路径 = 系统临时目录 + 目标绝对路径的哈希（不再污染配置目录）。
+
+    同一目标派生同一路径（跨进程互斥）；不同安装位置的同名文件哈希不同（互不
+    干扰）；锁文件不再落在被保护文件旁边（用户目录不出现 config.json.lock）。
+    """
     target = str(tmp_path / "config.json")
     lp = fl.lock_path_for(target)
-    assert lp == target + ".lock"
-    assert os.path.dirname(lp) == os.path.dirname(target)
-    assert fl.lock_path_for(str(tmp_path / "other" / "config.json")) != fl.lock_path_for(target)
+    # 落在系统临时目录，且不是 target + ".lock"
+    assert os.path.dirname(lp) == os.path.abspath(tempfile.gettempdir())
+    assert lp != target + ".lock"
+    assert os.path.basename(lp).startswith("adc-lock-") and lp.endswith(".lock")
+    # 同一目标（即使大小写/写法不同）派生同一路径
+    assert fl.lock_path_for(target) == lp
+    # 不同安装位置的同名 config.json → 不同锁
+    assert fl.lock_path_for(str(tmp_path / "other" / "config.json")) != lp
 
 
 def test_exclusive_lock_blocks_second_holder(tmp_path):

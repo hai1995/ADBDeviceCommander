@@ -9314,3 +9314,34 @@ tag 后跟一个带空格的方括号子模块名，`\S+?` 匹配失败 → `cla
   动效、录屏布局、顶栏，全通过。
 - 全量回归：Python 1753 passed / 1 skipped，前端 107 个测试文件 0 失败，
   pyflakes / node --check 全通过。
+
+## 2026-11-30 修复程序目录多出 config.json.lock（纯 Python，core 层）
+
+你反馈：程序运行起来后，exe 同目录多出一个 `config.json.lock` 文件，问为何。
+
+成因：这是 `core/filelock.py` 的**跨进程文件锁哨兵文件**。本机可同时开多个
+实例，各自「读 config → 合并 → 写回」会互相覆盖（表现是刚改的开关自己弹回
+去），故启动时 `save_prefs` 触发 `exclusive_file_lock(lock_path_for(...))`，用
+`os.O_CREAT` 在 config.json 同目录建 `config.json.lock` 作内核锁的载体；释放时
+刻意保留（供下次复用、避免删除竞态）。所以只要回写过配置就会留下它——功能
+文件，不是垃圾，但放在程序目录旁确实碍眼。
+
+修复（不改锁语义，只换哨兵位置）：
+- `core/filelock.py`：`lock_path_for` 由 `target + ".lock"`（同目录）改为
+  **系统临时目录 + `adc-lock-<目标绝对路径 sha256 前16位>.lock`**。同一目标在
+  任何进程派生同一路径（跨进程互斥成立）；不同安装位置绝对路径不同 → 哈希
+  不同（互不干扰，替代旧实现"靠同目录隔离"的作用）；临时目录必定可写，顺带
+  解决装在 Program Files 只读目录建不了锁而降级的问题。用 `normcase + abspath`
+  再哈希，Windows 大小写/写法差异不会派生出两把锁。
+- `core/prefs.py`：新增 `cleanup_legacy_lock_file()`，在启动补建 `ensure_prefs_file`
+  时 best-effort 删除历史遗留的 `config.json.lock`（只删这一个确切文件、失败
+  静默跳过），让已经生成过该文件的用户升级后目录自动恢复干净。POSIX 上 unlink
+  已打开的文件不影响旧进程持锁；Windows 上被占用的文件删不掉被吞掉，均安全。
+
+验证：
+- 实测新锁路径为 `/tmp/adc-lock-<hash>.lock`，落在临时目录、不在配置目录，
+  加/解锁正常。
+- 更新 `tests/test_core_filelock.py` 的路径派生断言（临时目录 / 哈希 / 隔离 /
+  不再 `target+".lock"`）；`tests/test_core_prefs.py` 新增 2 项启动清理测试
+  （正常删除、删不掉时静默跳过），共 1755 passed / 1 skipped。
+- 前端 107 文件 0 失败；pyflakes / ruff 0.17.4（`ruff check .`）/ node --check 全通过。
