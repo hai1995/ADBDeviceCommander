@@ -1912,12 +1912,26 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .fav-chip .fav-go:hover { color: var(--accent); }
+/* 有别名时：显示名走正文色、等宽字体，和路径原文本身区分开 */
+.fav-chip .fav-go.has-alias { color: var(--text); font-family: var(--font-display); }
+/* ✎ 修改按钮 */
+.fav-chip .fav-edit {
+  appearance: none; background: none; border: 0; cursor: pointer;
+  color: var(--muted); font-size: var(--fs-sm); line-height: 1;
+  padding: 5px 2px;
+}
+.fav-chip .fav-edit:hover { color: var(--accent); }
 .fav-chip .fav-del {
   appearance: none; background: none; border: 0; cursor: pointer;
   color: var(--muted); font-size: var(--fs-md); line-height: 1;
   padding: 5px 4px;
 }
 .fav-chip .fav-del:hover { color: #ff7a7a; }
+/* 拖动排序：源 chip 半透明，目标 chip 左侧高亮提示插入位置 */
+.fav-chip[draggable="true"] { cursor: grab; }
+.fav-chip[draggable="true"]:active { cursor: grabbing; }
+.fav-chip.dragging { opacity: .4; }
+.fav-chip.drag-over { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
 .fav-chip.fav-add {
   padding: 0; cursor: pointer; color: var(--muted);
   font: 600 var(--fs-sm)/1 var(--font-display);

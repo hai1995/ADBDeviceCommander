@@ -223,6 +223,12 @@
   let shotInFlight = false;      // 截图是否在途（后端 shot_state 驱动，锁「立即截图」）
   let lcFilterTimer = null;      // 关键字过滤防抖定时器
   let lcFilterHits = null;       // 当前关键字在缓冲里命中的行数（null = 未过滤/未知）
+  // 上一条 threadtime 主行是否通过过滤。多行日志的续行（空行 / JSON 折行 /
+  // 堆栈片段）没有 level 字段、无法独立判断是否匹配关键字，必须跟随它前面
+  // 最近一条主行的结果：主行通过 → 续行一起显示（保持日志完整）；主行被
+  // 过滤 → 续行一并隐藏。否则按关键字过滤时，所有续行无条件放行，把真正
+  // 的匹配行淹没在一堆空行里（实报：过滤 sendB 却只见满屏空行）。
+  let lcLastMainKept = true;
   let lcCapSerial = null;        // 正在抓取的设备（与 lcSerial 解耦：抓取期间
                                  // 改勾选不会停错设备，也不会停不下来）
   let fileSerial = null;            // 当前文件浏览设备
@@ -268,13 +274,26 @@
   }
 
   /* 文件区「常用路径」（地址栏下方的快速跳转条）。
-     点击 chip = 把路径填进地址栏并跳转；chip 上的 × 删除；末尾「＋」添加
-     （默认带入当前浏览目录）。持久化键 file_fav_paths，与 cmd_history 同一
-     约定：后端 sanitize_prefs 按未知键原样保留，前端只管读写。
-     默认值 ["/sdcard"]——第一次用就有东西可点，删光后下次启动也回到默认。 */
-  const FILE_FAV_DEFAULT = ["/sdcard"];
+     点击 chip = 把路径填进地址栏并跳转；chip 旁的 ✎ 修改（路径 + 别名）、
+     × 删除；按住 chip 拖动排序；末尾「＋」添加（默认带入当前浏览目录）。
+     持久化键 file_fav_paths，与 cmd_history 同一约定：后端 sanitize_prefs 按
+     未知键原样保留，前端只管读写。
+
+     数据形态：{path, alias}[]。alias 可空（空则用 path 当显示名）。
+     兼容旧格式：早期存的是纯字符串数组 ["/sdcard", ...]，加载时统一升级成
+     {path, alias:""}，避免老用户升级后常用路径全丢。
+     默认值 [{path:"/sdcard", alias:""}]——第一次用就有东西可点。 */
+  const FILE_FAV_DEFAULT = [{ path: "/sdcard", alias: "" }];
   const FILE_FAV_MAX = 24;            // 上限防失控：chip 一行排不下会折行撑高文件区
   let fileFavPaths = null;            // null = 尚未从 config.json 恢复（渲染前先落默认）
+  function _normFavItem(x) {
+    // 字符串 -> {path, alias:""}（旧格式兼容）；对象 -> 取 path/alias 字段
+    const pathV = typeof x === "string" ? x : (x && x.path);
+    const alias = (x && typeof x === "object" && typeof x.alias === "string")
+      ? x.alias.trim() : "";
+    const p = String(pathV || "").trim();
+    return p ? { path: p, alias: alias } : null;
+  }
   function _loadFileFavPaths(s) {
     let arr = null;
     try {
@@ -282,43 +301,111 @@
       else if (typeof s === "string" && s.trim()) arr = JSON.parse(s);
     } catch (e) { /* 手改坏了就当没配过，落默认值 */ }
     fileFavPaths = (Array.isArray(arr) ? arr : FILE_FAV_DEFAULT)
-      .map((x) => String(x || "").trim())
+      .map(_normFavItem)
       .filter(Boolean)
       .slice(0, FILE_FAV_MAX);
-    if (!fileFavPaths.length) fileFavPaths = FILE_FAV_DEFAULT.slice();
+    if (!fileFavPaths.length) fileFavPaths = FILE_FAV_DEFAULT.map((x) => ({ ...x }));
     renderFileFavChips();
   }
   function _persistFileFavPaths() {
     try { persistPref("file_fav_paths", JSON.stringify(fileFavPaths)); } catch (e) {}
   }
+  // 拖动排序中的源 chip（仅本次拖拽内有效）。用 data-idx 定位而不是持有对象
+  // 引用——渲染会重建 DOM，索引才是与 fileFavPaths 对齐的稳定身份。
+  let fileFavDragIdx = null;
   function renderFileFavChips() {
     const box = els.fileFavChips;
     if (!box || !Array.isArray(fileFavPaths)) return;
     box.innerHTML = "";
-    fileFavPaths.forEach((p) => {
+    fileFavPaths.forEach((item, idx) => {
+      const p = item.path;
+      const label = item.alias || p;        // 有别名显示别名，否则显示路径原文
       const chip = document.createElement("span");
       chip.className = "fav-chip";
-      chip.title = "跳转到 " + p;
+      chip.draggable = true;                // HTML5 拖动排序
+      chip.dataset.idx = String(idx);
+      chip.title = item.alias
+        ? (item.alias + " → " + p + "（拖动可排序）")
+        : (p + "（拖动可排序）");
+
+      // 拖拽事件：源记索引，目标高亮，drop 时把源项移到目标位置
+      chip.addEventListener("dragstart", (e) => {
+        fileFavDragIdx = idx;
+        chip.classList.add("dragging");
+        try {
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", String(idx));
+        } catch (_) {}
+      });
+      chip.addEventListener("dragend", () => {
+        chip.classList.remove("dragging");
+        box.querySelectorAll(".drag-over").forEach((el) => el.classList.remove("drag-over"));
+        fileFavDragIdx = null;
+      });
+      chip.addEventListener("dragover", (e) => {
+        if (fileFavDragIdx === null || fileFavDragIdx === idx) return;
+        e.preventDefault();
+        try { e.dataTransfer.dropEffect = "move"; } catch (_) {}
+        chip.classList.add("drag-over");
+      });
+      chip.addEventListener("dragleave", () => chip.classList.remove("drag-over"));
+      chip.addEventListener("drop", (e) => {
+        e.preventDefault();
+        chip.classList.remove("drag-over");
+        if (fileFavDragIdx === null || fileFavDragIdx === idx) return;
+        const moved = fileFavPaths.splice(fileFavDragIdx, 1)[0];
+        fileFavPaths.splice(idx, 0, moved);
+        fileFavDragIdx = null;
+        renderFileFavChips(); _persistFileFavPaths();
+      });
+
       const go = document.createElement("button");
       go.type = "button";
-      go.className = "fav-go";
-      go.textContent = p;
+      go.className = "fav-go" + (item.alias ? " has-alias" : "");
+      go.textContent = label;
+      go.draggable = false;                 // 让按钮不抢 chip 的拖拽
       go.addEventListener("click", () => {
         if (!fileSerial) return pushStatus("warn", "请先勾选设备");
         els.filePath.value = p; gotoPath();
+      });
+      // ✎ 修改：两步输入（别名 + 路径），复用现有单字段弹窗，零新增 UI 风险
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "fav-edit";
+      edit.textContent = "✎";
+      edit.title = "修改「" + label + "」的别名和路径";
+      edit.draggable = false;
+      edit.addEventListener("click", (e) => {
+        e.stopPropagation();
+        askInput({ title: "修改常用路径 · 别名", label: "显示别名（留空则用路径）：",
+                   ok: "下一步", value: item.alias, placeholder: "例如：相册",
+                   allowEmpty: true, hint: "别名只是显示名，不改变跳转路径" }).then((alias) => {
+          if (alias === null) return;
+          askInput({ title: "修改常用路径 · 路径", label: "设备绝对路径：",
+                     ok: "保存", value: p, placeholder: "/sdcard/DCIM" }).then((np) => {
+            if (np === null) return;
+            const v = String(np || "").trim();
+            if (!v.startsWith("/")) return pushStatus("err", "⚠ 常用路径须以 / 开头（设备绝对路径）");
+            const dup = fileFavPaths.findIndex((x, i) => i !== idx && x.path === v);
+            if (dup >= 0) return pushStatus("warn", "⚠ 该路径已在常用路径里");
+            fileFavPaths[idx] = { path: v, alias: String(alias || "").trim() };
+            renderFileFavChips(); _persistFileFavPaths();
+          });
+        });
       });
       const del = document.createElement("button");
       del.type = "button";
       del.className = "fav-del";
       del.textContent = "×";
-      del.title = "从常用路径移除 " + p;
+      del.title = "从常用路径移除 " + label;
+      del.draggable = false;
       del.addEventListener("click", (e) => {
         e.stopPropagation();
-        fileFavPaths = fileFavPaths.filter((x) => x !== p);
-        if (!fileFavPaths.length) fileFavPaths = FILE_FAV_DEFAULT.slice();
+        fileFavPaths = fileFavPaths.filter((x, i) => i !== idx);
+        if (!fileFavPaths.length) fileFavPaths = FILE_FAV_DEFAULT.map((x) => ({ ...x }));
         renderFileFavChips(); _persistFileFavPaths();
       });
-      chip.appendChild(go); chip.appendChild(del);
+      chip.appendChild(go); chip.appendChild(edit); chip.appendChild(del);
       box.appendChild(chip);
     });
     // 「＋」添加：默认带入当前浏览目录，用户可改成任意路径。
@@ -328,17 +415,22 @@
     add.textContent = "＋";
     add.title = "添加常用路径（默认带入当前浏览目录）";
     add.addEventListener("click", () => {
-      askInput({ title: "添加常用路径", label: "设备路径：", ok: "添加",
-                 value: filePath || "/", placeholder: "/sdcard/DCIM",
-                 hint: "点击常用路径 chip 即可快速填入地址栏并跳转" }).then((n) => {
+      askInput({ title: "添加常用路径", label: "设备路径：", ok: "下一步",
+                 value: filePath || "/", placeholder: "/sdcard/DCIM" }).then((n) => {
         if (n === null) return;
         const v = String(n || "").trim();
         if (!v) return;
         if (!v.startsWith("/")) return pushStatus("err", "⚠ 常用路径须以 / 开头（设备绝对路径）");
-        if (fileFavPaths.includes(v)) return pushStatus("warn", "⚠ 该路径已在常用路径里");
-        fileFavPaths.push(v);
-        if (fileFavPaths.length > FILE_FAV_MAX) fileFavPaths.shift();
-        renderFileFavChips(); _persistFileFavPaths();
+        if (fileFavPaths.some((x) => x.path === v)) return pushStatus("warn", "⚠ 该路径已在常用路径里");
+        // 第二步：别名（可留空）
+        askInput({ title: "添加常用路径 · 别名", label: "显示别名（可留空）：",
+                   ok: "添加", placeholder: "例如：相册", allowEmpty: true,
+                   hint: "点击 chip 即可快速填入地址栏并跳转" }).then((alias) => {
+          if (alias === null) return;
+          fileFavPaths.push({ path: v, alias: String(alias || "").trim() });
+          if (fileFavPaths.length > FILE_FAV_MAX) fileFavPaths.shift();
+          renderFileFavChips(); _persistFileFavPaths();
+        });
       });
     });
     box.appendChild(add);
@@ -902,6 +994,7 @@
      有。askInput(opts) → Promise<string|null>：只有用户明确点「确定」且内容非空才给
      字符串，其余出口（取消 / × / 遮罩 / Esc / 界面里没有这个弹窗）一律 null。 */
   let inputResolve = null;      // 当前等待中的那次输入（同一时刻只允许一个）
+  let inputAllowEmpty = false;  // 本次输入是否允许空串作为有效答案（别名可留空）
   const INPUT_MAX = 120;        // 输入长度上限（挡住误粘贴整段文本，不是业务限制）
 
   function askInput(opts) {
@@ -927,6 +1020,9 @@
       els.inputField.value = o.value || "";
       els.inputField.placeholder = o.placeholder || "";
       els.inputField.maxLength = o.maxLength || INPUT_MAX;
+      // 默认「空白 = 取消」（见 settleInput）。个别场景（如别名可留空）需要
+      // 区分「用户清空后确定」与「取消」，置 allowEmpty 后空值回传 ""。
+      inputAllowEmpty = !!o.allowEmpty;
 
       inputResolve = resolve;
       els.inputModal.classList.remove("hidden");
@@ -945,7 +1041,8 @@
     inputResolve = null;
     if (!fn) return;
     const text = String(raw == null ? "" : raw).trim();
-    fn(ok && text ? text : null);   // 空白名等同于取消，不让调用方去拼一个空路径
+    // 默认空白 = 取消；allowEmpty 时「确定 + 空」回传 ""（别名留空场景）
+    fn(ok ? (text || (inputAllowEmpty ? "" : null)) : null);
   }
 
   function trapInputTab(e) {
@@ -2972,16 +3069,36 @@
     lcFrameId = null;
   }
 
+  // 续行是否应随当前过滤保留：非 threadtime 行（无 level）跟随最近一条主行的
+  // 判定；adb banner（"--------- beginning of xxx"）是元信息，不是任何日志的
+  // 续行，始终保留。主行本身则正常走 linePassesFilter。
+  // f.lastKept 在遍历中更新，跨批次由 lcLastMainKept 承接（见下）。
+  function lcLineVisible(ln, f) {
+    if (!ln.level) {
+      const raw = String(ln.raw || "");
+      // adb 自己的分隔/标题行：始终透传，不参与过滤也不影响主行状态
+      if (/^\s*-{5,}\s+beginning of\s/.test(raw)) return true;
+      // 过滤视图里，纯空行是纯粹的噪音（多行日志折行 / 消息里的空串），
+      // 不含任何可搜信息却把真正的匹配行冲散。有过滤词时一律隐藏。
+      if (f.kw && !raw.trim()) return false;
+      return f.lastKept;
+    }
+    const pass = linePassesFilter(ln, f);
+    f.lastKept = pass;
+    return pass;
+  }
   // 增量渲染：把新行（已按当前过滤）追加到视图末尾，超出上限从头部裁剪
   function appendLogcatLines(lines) {
     const f = currentLcFilter();
+    f.lastKept = lcLastMainKept;   // 承接上一批最后一条主行的过滤结果
     const frag = document.createDocumentFragment();
     let added = 0;
     for (const ln of lines) {
-      if (!linePassesFilter(ln, f)) continue;
+      if (!lcLineVisible(ln, f)) continue;
       frag.appendChild(makeLineNode(ln));
       added++;
     }
+    lcLastMainKept = f.lastKept;   // 留给下一批续行判定
     if (added === 0) return;
     const view = els.lcView;
     view.appendChild(frag);
@@ -3474,12 +3591,14 @@
     // 命中数也一并统计，给出可解释的反馈（见 updateLcCounter）。
     let hits = 0;
     const matches = [];          // 命中行（按原顺序）
+    f.lastKept = true;           // 全量重建从缓冲头开始，续行跟随其前面的主行
     for (let i = 0; i < buf.lines.length; i++) {
       const ln = buf.lines[i];
-      if (!linePassesFilter(ln, f)) continue;
+      if (!lcLineVisible(ln, f)) continue;
       hits += 1;
       matches.push(ln);
     }
+    lcLastMainKept = f.lastKept; // 供后续增量批次接续行判定
     if (f.kw) {
       lcFilterHits = hits;
     } else {
