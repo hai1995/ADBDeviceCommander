@@ -9485,3 +9485,33 @@ perf 快照（islice 增量）、后端 `stop_monitors` 两阶段停止等**此�
 验证：
 - `logcat_presets.test.cjs` 新增 [11]：直接输入后 clear-x 立即出现 / 删空后立即
   隐藏（均不等防抖）、且防抖末尾仍正常落盘，4 项断言全过；该文件共 50 项全过。
+
+## 2026-12-01 实时监控：按包过滤 pid 变化导致长时间后台后历史日志被清空
+
+现象：选中「按包」过滤某应用后长时间把程序置于后台，回来再看，视图只剩
+新 pid 刚产生的少数几行，之前的日志全部消失；但计数仍是几万行（截图：视图
+2 行 / 计数 35844），自相矛盾。
+
+根因：按包 pid 刷新定时器（app.js syncLcPkgTimer 的 setInterval）每 5 秒先
+`delete` 当前设备的全部 pid 缓存再重解析。重解析只拿到「当前运行」的新 pid；
+应用被系统回收重启后 pid 变化，旧 pid 从缓存中彻底消失。随后 pidof 返回的
+.then 里调 renderLogcat() 全量重建，用新 pid 过滤**整个历史缓冲**——旧 pid
+的历史行全被 `linePassesFilter` 拒掉，只剩新 pid 的几行。计数走后端会话累计
+值、未按包过滤，所以仍显示很大，形成「数据被清空但计数还在」的矛盾。长时间
+后台时应用更易被回收重启，pid 更易变，故用户归因于「后台」。
+
+修复：
+- `lcApplyPkgPids`：解析结果由「覆盖」改为「合并（并集）」——按「本次会话内
+  该包用过的所有 pid」保留，旧 pid 历史行不再被新 pid 挤掉；设
+  `LC_PKG_PID_KEEP_MAX=64` 上限防止 pid 无限累积拖慢每行匹配。
+- `lcRefreshPkgPids(force, forceAll)`：新增 forceAll 参数，定时器重解析**所有**
+  生效包名（含已有 pid 的），以发现重启后的新 pid；原 force 语义（只重试解析
+  为空的）保持不变。
+- 定时器：去掉 delete 缓存，改为 `lcRefreshPkgPids(false, true)` 重解析合并。
+
+验证：
+- 新增 `tests/frontend/logcat_pkg_pid_persist.test.cjs`（4 项）：模拟 pid 由 100
+  变 200，断言历史行保留、新 pid 新行也能显示、后续增量追加不丢历史。用旧代码
+  跑该测试 2 项失败、修复版 4 项全过，确认是有效回归门禁。
+- logcat 相关回归全过：pkg_search 30 / presets 50 / filter_syntax 26 /
+  bg_event_and_clear_counter 15，node --check 通过。

@@ -208,6 +208,7 @@
   const LC_VIEW_MAX = 3000;         // 视图内最多保留的 DOM 行节点数（超出从头部裁剪）
   const LC_PER_FRAME = 300;         // 分帧渲染：每帧最多插入的 DOM 行数
   const LC_QUEUE_MAX = 20000;       // 待渲染队列上限（超出丢弃最旧，防积压爆炸）
+  const LC_PKG_PID_KEEP_MAX = 64;   // 按包过滤：每包在会话内累积的 pid 上限（应用重启会换 pid）
   const LC_DEBOUNCE_MS = 250;       // 关键字过滤防抖（与 core/constants 同值）
 
   let api = null;
@@ -3272,19 +3273,33 @@
     });
     return out;
   }
-  // 解析结果落缓存；解析为空（包没在跑 / 设备读不到进程）时在状态栏说明一次。
-  // 否则界面上只有「命中 0 行」，用户会以为过滤表达式写坏了。
+  // 解析结果**合并**进缓存（并集），不覆盖。应用重启后 pid 会变：旧 pid 的
+  // 历史行仍属于这个包，若被新 pid 覆盖，renderLogcat 全量重建时会用新 pid
+  // 过滤整个缓冲、把这些历史行全部抹掉——用户长时间后台回来就看到「日志被
+  // 清空、计数却很大」的矛盾。故按「本次会话内该包用过的所有 pid」保留。
+  // 解析为空（包没在跑 / 设备读不到进程）时在状态栏说明一次，否则界面上只有
+  // 「命中 0 行」，用户会以为过滤表达式写坏了。
   function lcApplyPkgPids(serial, name, pids) {
     const key = lcPkgPidKey(serial, name);
-    lcPkgPids[key] = pids;
-    if (pids.length) { delete lcPkgEmptyWarned[key]; return; }
+    let merged = Array.from(new Set(
+      (Array.isArray(lcPkgPids[key]) ? lcPkgPids[key] : [])
+        .concat(pids || []).map(String)));
+    // 上限保护：应用反复重启时 pid 可能累积很多，保留最近若干个即可（更早的
+    // 历史行本就会被 LC_MAX_LINES 环形缓冲裁掉，留着只会拖慢每行匹配）。
+    if (merged.length > LC_PKG_PID_KEEP_MAX)
+      merged = merged.slice(merged.length - LC_PKG_PID_KEEP_MAX);
+    lcPkgPids[key] = merged;
+    if (merged.length) { delete lcPkgEmptyWarned[key]; return; }
     // 已切到别的设备：先不提示，等切回来那一轮再提示（否则提示与界面上的设备不符）
     if (serial !== lcSerial || lcPkgEmptyWarned[key]) return;
     lcPkgEmptyWarned[key] = true;
     pushStatus("warn", "⚠ 没找到包 " + name + " 的运行中进程"
               + "（按包过滤将显示 0 行）");
   }
-  function lcRefreshPkgPids(force) {
+  // forceAll：定时刷新专用——重解析**所有**生效包名（不只是缓存为空的）。
+  // 应用重启后 pid 会变，必须周期性重新 pidof 才能发现新 pid；结果由
+  // lcApplyPkgPids 合并进缓存，旧 pid 的历史行不丢、新 pid 的新行也能进来。
+  function lcRefreshPkgPids(force, forceAll) {
     if (!lcSerial) return;
     const serial = lcSerial;          // 固定本次请求对应的设备，供迟到响应比对
     // 待解析来源有两条：关键词框里的 pkg: term（用户手写）+ 独立的按包维度。
@@ -3296,19 +3311,20 @@
         names.push(name);
       }
     }
-    if (force) {
-      // 上次解析为空（包当时没跑）的也重来一次：重新启用过滤 / 切回这台设备 /
-      // 开始监控时，包可能已经起来了，不能因为缓存里躺着一个空数组就一直 0 行。
+    if (force || forceAll) {
+      // force：上次解析为空（包当时没跑）的也重来一次——重新启用过滤 / 切回
+      // 这台设备 / 开始监控时，包可能已经起来了，不能因为缓存里躺着一个空
+      // 数组就一直 0 行。
+      // forceAll：连已有 pid 的也重解析（定时刷新发现重启后的新 pid）。
       const pkgNames = lcSplitTerms(els.lcFilter.value)
         .filter((t) => t.term.toLowerCase().indexOf("pkg:") === 0)
         .map((t) => t.term.toLowerCase().slice(4).trim());
       if (lcPkgCurrent) pkgNames.push(lcPkgCurrent.toLowerCase());
       pkgNames.forEach((name) => {
         const key = lcPkgPidKey(serial, name);
-        if (name && lcPkgPids[key] && !lcPkgPids[key].length
-            && names.indexOf(name) < 0) {
-          names.push(name);
-        }
+        const need = forceAll
+          || (name && lcPkgPids[key] && !lcPkgPids[key].length);
+        if (need && name && names.indexOf(name) < 0) names.push(name);
       });
     }
     if (!names.length) return;
@@ -3337,12 +3353,11 @@
     }
     if (lcPkgTimer === null) {
       lcPkgTimer = setInterval(() => {
-        // 强制重解析：只清当前设备的缓存，别的设备的缓存留着（切回去还能用）
-        const prefix = (lcSerial || "") + "\n";
-        Object.keys(lcPkgPids).forEach((k) => {
-          if (k.indexOf(prefix) === 0) delete lcPkgPids[k];
-        });
-        lcRefreshPkgPids();
+        // 强制重解析所有生效包，结果**合并**进缓存。旧实现在这里 delete 当前
+        // 设备的 pid 缓存，应用重启 pid 变化后旧 pid 全部丢失，renderLogcat 用
+        // 新 pid 过滤整个历史缓冲 → 用户长时间后台回来看到「历史日志被清空」。
+        // 合并语义（lcApplyPkgPids）保证旧 pid 历史 + 新 pid 新行都在。
+        lcRefreshPkgPids(false, true);
       }, PKG_PID_REFRESH_MS);
     }
   }
