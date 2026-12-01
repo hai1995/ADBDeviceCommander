@@ -9466,3 +9466,22 @@ perf 快照（islice 增量）、后端 `stop_monitors` 两阶段停止等**此�
   9000 点批量）序列一致；并断言 app.js 采用新写法防回退。
 - perf_tab.test.cjs [4] 已覆盖集成行为（多轮 poll 累积 2 点 / 最新值 / 区间统计
   min~max / 均值），全绿即证明单遍统计与原地追加在真实 UI 路径下等价。
+
+## 2026-11-30 实时监控过滤框 clear-x 缺失修复
+
+现象：实时监控的「过滤」框内已有内容（截图输入 `data`），但尾部清除 × 图标不出现。
+
+根因：clear-x 的显隐由 `syncLcFilterClear()` 统一控制，但该函数只在
+`triggerLcFilter()`（右键填入 / 预设应用 / 点 × 清空）与启动恢复路径被调用；
+用户**直接敲键盘**走的是 `els.lcFilter` 的 `input` 防抖处理器，这条路径漏了同步，
+所以输入后 × 一直隐藏。原注释声称「所有值变化路径都收敛到 triggerLcFilter」，
+与实现不符，一并修正。
+
+改动：
+- `frontend/js/app.js` `input` 处理器开头直接调用 `syncLcFilterClear()`，
+  放在防抖**之外**——若塞进防抖里，删空后 × 要等 250ms 才消失，手感发粘；
+- 同步订正 `syncLcFilterClear()` 上方注释，列清三条值变化路径。
+
+验证：
+- `logcat_presets.test.cjs` 新增 [11]：直接输入后 clear-x 立即出现 / 删空后立即
+  隐藏（均不等防抖）、且防抖末尾仍正常落盘，4 项断言全过；该文件共 50 项全过。

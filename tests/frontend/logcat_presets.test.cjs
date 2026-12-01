@@ -383,6 +383,26 @@ const lastPresetPatch = () => {
        "按包维度随预设恢复");
   }
 
+  console.log("\n[11] 直接敲键盘时过滤框 clear-x 即时显隐（不依赖预设/右键/防抖）");
+  {
+    const { window, doc } = await boot({});
+    const filter = doc.getElementById("lc-filter");
+    const fClear = doc.getElementById("lc-filter-clear");
+    ok(fClear.hidden === true, "空表达式时 clear-x 隐藏");
+    // 直接输入后立刻检查（不等防抖、不点任何按钮）——这条路径此前漏了同步，
+    // 正是「过滤框有内容却看不到 ×」的根因
+    typeFilter(window, doc, "data");
+    ok(fClear.hidden === false, "直接输入后 clear-x 立即出现（不等防抖）");
+    // 直接删空后立刻检查：× 要马上消失，不能拖到防抖末尾
+    typeFilter(window, doc, "");
+    ok(fClear.hidden === true, "删空后 clear-x 立即隐藏（不等防抖）");
+    // 回归：input handler 其余逻辑（防抖末尾落盘）未被破坏
+    typeFilter(window, doc, "abc");
+    await sleep(420);
+    const kwPatch = savedPatches.filter((p) => Object.prototype.hasOwnProperty.call(p, "lc_keyword"));
+    ok(kwPatch.length && kwPatch[kwPatch.length - 1].lc_keyword === "abc", "输入仍按防抖落盘");
+  }
+
   console.log("\n" + "=".repeat(46));
   console.log(`结果：${pass} 通过 / ${fail} 失败`);
   process.exit(fail ? 1 : 0);

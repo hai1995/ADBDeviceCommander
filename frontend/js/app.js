@@ -3347,8 +3347,9 @@
     }
   }
   // 全量重建：仅用于过滤条件变更 / 切换设备 / 清空 / 初始化（增量追加以外的情形）
-  // 过滤框尾部 clear-x：有内容才显示。所有「值变化后应用」的路径都收敛到
-  // triggerLcFilter，这里统一同步；纯赋值恢复（boot / 切 tab）另行调用。
+  // 过滤框尾部 clear-x：有内容才显示。所有值变化路径都要同步：
+  // triggerLcFilter（右键填入 / 预设应用 / 点 × 清空）、input 事件（用户直接打字，
+  // 立即同步、不等防抖）、以及纯赋值恢复（boot / 切 tab）。
   function syncLcFilterClear() {
     if (els.lcFilterClear) els.lcFilterClear.hidden = !(els.lcFilter && els.lcFilter.value);
   }
@@ -8709,6 +8710,8 @@
     // core/constants.LOGCAT_RERENDER_DEBOUNCE_MS 同值）。级别/仅异常是离散操作，
     // 立即生效，不防抖。关键字同时落盘（防抖末尾存一次，别每敲一个字写盘）。
     els.lcFilter.addEventListener("input", () => {
+      // clear-x 随输入即时显隐（不塞进防抖里，否则删空后 × 要等 250ms 才消失）
+      syncLcFilterClear();
       if (lcFilterTimer !== null) clearTimeout(lcFilterTimer);
       lcFilterTimer = setTimeout(() => {
         lcFilterTimer = null;
