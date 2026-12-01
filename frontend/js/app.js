@@ -241,6 +241,11 @@
   let fileSerial = null;            // 当前文件浏览设备
   let filePath = "/";
   let fileAnchor = null;            // 批量选择的锚点（Shift 区间选择的起点，值为复选框 value）
+  // 文件表格列排序：key=null 保持后端默认序（目录优先、名称升序）；dir=1 升 / -1 降。
+  // fileEntriesRaw 保存当前目录的原始条目（含 ..），点表头时据此重排现有 DOM 行，
+  // 不重新请求后端、也不重建行 —— 这样批量勾选状态在排序后仍然保留。
+  let fileEntriesRaw = [];
+  let fileSort = { key: null, dir: 1 };
   let modalLocalPath = null;        // 查看弹窗里已拉取到本地的文件路径（「查看」按钮用）
   let allCommands = [];             // 全量快捷命令（供筛选/标签过滤使用）
   let mirrorFrameUrl = "";          // 低帧率预览的帧地址（非空 = 预览在跑）
@@ -6790,10 +6795,13 @@
          操作按钮 click），2000 行就是上万个闭包常驻内存。改为在 #file-body 上
          各挂一个（见 bindFileBodyEvents），按行上的 data-* 定位。 */
   function renderFileEntries(entries) {
+    // 缓存原始条目并应用当前列排序；onFile 拿到的 entries 是后端的默认序
+    // （目录在前、名称升序），排序是纯前端视图操作，不动数据本身。
+    fileEntriesRaw = entries || [];
     const body = els.fileBody;
     body.textContent = "";
     const frag = document.createDocumentFragment();
-    entries.forEach((e) => {
+    sortedEntries(fileEntriesRaw).forEach((e) => {
       const tr = document.createElement("tr");
       if (e.is_dir) tr.className = "dir";
       tr.dataset.name = e.name;
@@ -6831,6 +6839,65 @@
       frag.appendChild(tr);
     });
     body.appendChild(frag);
+  }
+
+  /* 文件表格列排序（纯前端视图，不动后端数据）。
+     约定：
+       · 无排序（key=null）→ 保持后端原序（目录在前、名称升序）；
+       · 「..」父目录恒在顶部、目录恒排在文件之前（Windows / Finder 惯例），
+         这两条不受升/降序影响，避免「返回上级」被翻到列表底部；
+       · 组内按所选列比较，同值时回退名称升序保证结果稳定；
+       · 日期是 YYYY-MM-DD[ HH:MM] 定宽格式，字典序即时序，无需解析。 */
+  function fileSortCompare(a, b) {
+    if (a.name === "..") return b.name === ".." ? 0 : -1;
+    if (b.name === "..") return 1;
+    const ad = a.is_dir ? 1 : 0, bd = b.is_dir ? 1 : 0;
+    if (ad !== bd) return bd - ad;
+    const byName = (x, y) => String(x.name || "").localeCompare(String(y.name || ""), undefined, { numeric: true, sensitivity: "base" });
+    let c = 0;
+    if (fileSort.key === "size") {
+      c = (Number(a.size) || 0) - (Number(b.size) || 0);
+    } else if (fileSort.key === "date") {
+      const da = String(a.date || ""), db = String(b.date || "");
+      c = da < db ? -1 : da > db ? 1 : 0;
+    } else if (fileSort.key === "perm") {
+      const pa = String(a.perm || ""), pb = String(b.perm || "");
+      c = pa < pb ? -1 : pa > pb ? 1 : 0;
+    } else {
+      c = byName(a, b);
+    }
+    if (c === 0) c = byName(a, b);
+    return c * fileSort.dir;
+  }
+  function sortedEntries(entries) {
+    const arr = Array.isArray(entries) ? entries.slice() : [];
+    if (!fileSort.key) return arr;               // 默认序：原样返回
+    return arr.sort(fileSortCompare);
+  }
+  function syncSortIndicators() {
+    document.querySelectorAll(".file-table th.sortable").forEach((th) => {
+      const active = th.dataset.sort === fileSort.key;
+      th.setAttribute("aria-sort", active ? (fileSort.dir > 0 ? "ascending" : "descending") : "none");
+      th.classList.toggle("sorted", active);
+      const ind = th.querySelector(".sort-ind");
+      if (ind) ind.textContent = active ? (fileSort.dir > 0 ? "▲" : "▼") : "";
+    });
+  }
+  // 点表头：同列切升/降，换列默认升序。用 appendChild 把现有行按新序重新挂载，
+  // 移动 DOM 节点而非重建 —— 批量勾选状态因此得以保留。
+  function applyFileSort(key) {
+    if (!key) return;
+    if (fileSort.key === key) fileSort.dir = -fileSort.dir;
+    else fileSort = { key, dir: 1 };
+    syncSortIndicators();
+    const body = els.fileBody;
+    if (!body) return;
+    const byName = new Map();
+    Array.from(body.querySelectorAll("tr")).forEach((tr) => byName.set(tr.dataset.name, tr));
+    sortedEntries(fileEntriesRaw).forEach((e) => {
+      const tr = byName.get(e.name);
+      if (tr) body.appendChild(tr);              // appendChild 移动已有节点，不销毁
+    });
   }
 
   /* #file-body 的事件委托：一次绑定，服务所有行（行内容随刷新整体重建）。 */
@@ -9444,6 +9511,24 @@
     // 行级交互（进目录 / 切换选中 / 行内按钮）全部委托在 #file-body 上，
     // 一次绑定服务所有行 —— 见 renderFileEntries 的说明。
     bindFileBodyEvents();
+    // 表头列排序：点击 th.sortable 切换排序；排序是纯前端视图，不重新列目录。
+    const fileHead = document.querySelector(".file-table thead");
+    if (fileHead) {
+      fileHead.addEventListener("click", (ev) => {
+        const th = ev.target && ev.target.closest ? ev.target.closest("th.sortable") : null;
+        if (!th || !th.dataset.sort) return;
+        applyFileSort(th.dataset.sort);
+      });
+      // 键盘可达：th 带 role=button/tabindex，回车或空格同样触发排序
+      fileHead.addEventListener("keydown", (ev) => {
+        if (ev.key !== "Enter" && ev.key !== " ") return;
+        const th = ev.target && ev.target.closest ? ev.target.closest("th.sortable") : null;
+        if (!th || !th.dataset.sort) return;
+        ev.preventDefault();
+        applyFileSort(th.dataset.sort);
+      });
+      syncSortIndicators();
+    }
     // 上传队列的「重试 / 移除 / 清除已完成」也用事件委托一次绑定。
     bindUploadQueueEvents();
     // 文件区拖拽上传：拖入显示遮罩，松手把文件上传到当前目录（与「上传」按钮共用 uploadFiles）

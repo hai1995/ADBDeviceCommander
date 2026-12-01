@@ -1958,6 +1958,13 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
   padding: 9px 12px; position: sticky; top: 0; z-index: 1;
   background: var(--surface-2); border-bottom: 1px solid var(--line-strong);
 }
+/* 可排序列：可点击光标 + 悬停高亮 + 当前排序列强调；.sort-ind 显示 ▲/▼。 */
+.file-table th.sortable { cursor: pointer; user-select: none; }
+.file-table th.sortable:hover { color: var(--accent); }
+.file-table th.sortable:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.file-table th.sorted { color: var(--accent); }
+.file-table th .sort-ind { display: inline-block; width: 1.1em; margin-left: 3px; font-size: .82em; }
+.file-table th .sort-ind:empty { width: 0; margin-left: 0; }
 .file-table td { padding: 7px 12px; border-bottom: 1px solid var(--line); color: var(--text-2); }
 .file-table tbody tr { transition: background var(--dur-fast) ease; }
 .file-table tr:hover td { background: rgba(52, 224, 234, .05); }

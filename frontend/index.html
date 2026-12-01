@@ -762,7 +762,14 @@
             </div>
             <table class="file-table">
               <thead>
-                <tr><th class="col-sel"></th><th>名称</th><th>大小</th><th>日期</th><th>权限</th><th>操作</th></tr>
+                <tr>
+                  <th class="col-sel"></th>
+                  <th class="sortable" data-sort="name" role="button" tabindex="0" aria-sort="none" title="点击按名称排序">名称<span class="sort-ind" aria-hidden="true"></span></th>
+                  <th class="sortable" data-sort="size" role="button" tabindex="0" aria-sort="none" title="点击按大小排序">大小<span class="sort-ind" aria-hidden="true"></span></th>
+                  <th class="sortable" data-sort="date" role="button" tabindex="0" aria-sort="none" title="点击按日期排序">日期<span class="sort-ind" aria-hidden="true"></span></th>
+                  <th class="sortable" data-sort="perm" role="button" tabindex="0" aria-sort="none" title="点击按权限排序">权限<span class="sort-ind" aria-hidden="true"></span></th>
+                  <th>操作</th>
+                </tr>
               </thead>
               <tbody id="file-body"></tbody>
             </table>
