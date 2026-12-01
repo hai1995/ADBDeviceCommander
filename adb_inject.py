@@ -254,6 +254,37 @@ _ONESHOT_FLAGS = {
     "zsh": ("-c",),
 }
 
+# PowerShell 的完整一次性开关名（无短横线前缀）。PowerShell / pwsh 接受
+# **无歧义的参数名前缀缩写**：`-enc`、`-en`、`-e` 都解析成 `-EncodedCommand`
+# （微软 Learn 与实战解析一致：`-e` 虽与 `-ExecutionPolicy` 同前缀，但优先
+# 匹配 `-EncodedCommand`）。这是网上 copy-paste 最常见的写法之一——
+# `powershell -nop -w hidden -enc <base64>`。旧实现只对 `-encodedcommand` /
+# `-e` / `-ec` 做**精确**匹配，`-enc` 认不出来 → 被误判成「进入交互子 shell」，
+# 于是命令走直通（不写结束标记、不等）、会话被标记交互态，其后的每条命令都
+# 变成盲写、拿不到输出边界与成败反馈，等于把整个会话悄悄降级。
+_PS_ONESHOT_LONGS = ("command", "file", "encodedcommand")
+
+
+def _is_oneshot_arg(base: str, arg: str) -> bool:
+    """`arg` 是否是 `base` 这个 shell 的「跑完即退」开关。
+
+    在精确匹配（含 `-c:value` 形式）之外，额外识别 PowerShell / pwsh 的
+    参数名前缀缩写：`-enc`/`-en`/`-co`/`-fi` 分别命中 `-EncodedCommand` /
+    `-Command` / `-File`。只认单横线开头的参数（`--%`、`/c` 等保持原语义），
+    且缩写必须是某个完整一次性开关名的前缀，避免把 `-ExecutionPolicy`、
+    `-NoProfile` 这类交互参数误判成一次性。
+    """
+    low = (arg or "").lower()
+    for flag in _ONESHOT_FLAGS.get(base, ()):
+        if low == flag or low.startswith(flag + ":"):
+            return True
+    if base in ("powershell", "pwsh") and low.startswith("-") \
+            and not low.startswith("--"):
+        body = low[1:]
+        if body and any(full.startswith(body) for full in _PS_ONESHOT_LONGS):
+            return True
+    return False
+
 
 def _base_name(token: str) -> str:
     """从可执行文件路径里取小写程序名：`C:\\Windows\\powershell.exe` -> powershell。"""
@@ -308,11 +339,9 @@ def is_subshell_command(cmd: str) -> bool:
     if base not in _SUBSHELL_BASE:
         return False
     rest = [p.strip('"\'') for p in tail.split()]
-    # 一次性执行开关 -> 跑完就退，不是交互会话
-    for flag in _ONESHOT_FLAGS.get(base, ()):
-        for arg in rest:
-            low = arg.lower()
-            if low == flag or low.startswith(flag + ":"):
-                return False
+    # 一次性执行开关 -> 跑完就退，不是交互会话（含 PowerShell 前缀缩写 -enc）
+    for arg in rest:
+        if _is_oneshot_arg(base, arg):
+            return False
     # 后面跟的是脚本文件（`sh build.sh`、`powershell setup.ps1`）：同样跑完就退
     return not (rest and not rest[0].startswith(("-", "/")))

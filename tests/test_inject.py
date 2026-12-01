@@ -176,6 +176,46 @@ def test_oneshot_forms_are_not_subshell():
         assert is_subshell_command(cmd) is False, cmd
 
 
+def test_powershell_abbreviated_oneshot_flags_are_not_subshell():
+    """PowerShell 接受无歧义的参数名前缀缩写，这些都是「跑完即退」的一次性命令。
+
+    尤其是 `-enc`（`-EncodedCommand` 的缩写）——网上最常见的 PowerShell
+    一行流写法。旧实现对开关名只做精确匹配，`-enc` 认不出来，被误判成交互
+    子 shell 走直通（不写结束标记、不等），把整个会话降级成盲写：其后的命令
+    全部拿不到输出边界与成败反馈。这里锁定修复。
+    """
+    for cmd in (
+        "powershell -enc SQBFAFgA",
+        "powershell -en SQBFAFgA",
+        "powershell -e SQBFAFgA",
+        "powershell -enco SQBFAFgA",
+        "pwsh -enc SQBFAFgA",
+        "powershell -nop -w hidden -enc SQBFAFgA",
+        'powershell -co "Get-Date"',
+        "powershell -com Get-Date",
+        "powershell -fi setup.ps1",
+        "powershell -fil setup.ps1",
+    ):
+        assert is_subshell_command(cmd) is False, cmd
+
+
+def test_powershell_abbrev_does_not_hide_interactive_shells():
+    """前缀匹配只针对一次性开关名，不能把交互参数误判成一次性。
+
+    `-ExecutionPolicy` / `-NoProfile` / `-NoExit` 与一次性开关名无前缀关系，
+    仍是交互式子 shell；否则直通判断会反过来失效、命令再无结束标记。
+    """
+    for cmd in (
+        "powershell -NoProfile -NoLogo",
+        "powershell -ExecutionPolicy Bypass",
+        "powershell -ex Bypass",
+        "powershell -NoExit",
+        "powershell -nop",
+        "pwsh -NoProfile -NoLogo -ExecutionPolicy Bypass",
+    ):
+        assert is_subshell_command(cmd) is True, cmd
+
+
 def test_non_shell_commands_are_not_subshell():
     for cmd in ("adb root", "adb shell", "echo hi", "python a.py",
                 "git status", "", "   "):
