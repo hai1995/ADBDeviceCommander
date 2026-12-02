@@ -2470,7 +2470,9 @@ code { background: var(--surface-2); border: 1px solid var(--line); padding: 1px
 .cmd-chip .chip-kebab-dot { display: inline-flex; align-items: center; justify-content: center; }
 .cmd-chip .chip-kebab-dot svg { width: 13px; height: 13px; display: block; }
 
-/* hover / 键盘聚焦时弹出的功能菜单（由 JS 切 .is-open 或键盘聚焦触发） */
+/* 功能菜单：点击才显示。显示完全由 JS 切换的 .is-open 控制 —— 刻意不再用
+   :focus-within：否则点击关闭后焦点仍留在 ⋯ 上，菜单会借 :focus-within
+   继续显示，而整卡抬层已撤，就成了「显示着却被兄弟卡片压住」的僵尸菜单。 */
 .cmd-chip .chip-popup {
   position: absolute; right: -4px; top: calc(100% - 2px);
   min-width: 96px; display: none; flex-direction: column; gap: 1px;
@@ -2479,8 +2481,7 @@ code { background: var(--surface-2); border: 1px solid var(--line); padding: 1px
   border: 1px solid var(--line-strong);
   border-radius: 8px; padding: 4px; box-shadow: 0 10px 28px rgba(0, 0, 0, .55); z-index: 20;
 }
-.cmd-chip .chip-kebab.is-open .chip-popup,
-.cmd-chip .chip-kebab:focus-within .chip-popup { display: flex; }
+.cmd-chip .chip-kebab.is-open .chip-popup { display: flex; }
 .cmd-chip .chip-popup-item {
   display: flex; align-items: center; gap: 7px; padding: 6px 9px;
   border-radius: 6px; color: var(--text-2); font-size: var(--fs-sm); cursor: pointer; white-space: nowrap;

@@ -2272,11 +2272,9 @@
     chip.classList.toggle("chip-menu-open", open);
     if (!open) {
       chip.classList.remove("chip-menu-up");
-      // 焦点若还留在 kebab 上，CSS 的 :focus-within 会把 popup 继续显示着，
-      // 而整卡的抬层刚刚已经撤了 —— 菜单就成了「显示着却被兄弟卡片压住」的
-      // 僵尸态（点一下 ⋯ 后层级骤降正是这条路径：hover 先开 → 点击 toggle
-      // 关闭 → 焦点留在 kebab 上维持显示）。收起时把焦点一并交还，让「显示」
-      // 与「抬层」同进同退。
+      // 收起时把焦点一并交还（键盘 Enter 展开后焦点会留在 kebab）。虽然显示
+      // 已完全由 .is-open 控制、不再有 :focus-within 僵尸态，清掉焦点仍能让
+      // 下一次 Tab 从干净位置开始，也让「显示」与「抬层」同进同退。
       if (menu.contains(document.activeElement)) menu.blur();
       return;
     }
@@ -2380,19 +2378,29 @@
       menu.setAttribute("role", "button");
       menu.setAttribute("aria-label", "更多操作");
       menu.title = "更多操作（复制 / 修改 / 删除）";
-      // 点击 kebab：阻止冒泡（不触发整张卡片的「执行」命令）。
-      // 这里只负责「打开」，不再 toggle：悬停先开的菜单被点击 toggle 关掉后，
-      // 焦点留在 kebab 上、:focus-within 继续显示 popup，而抬层已撤 —— 就是
-      // 用户报的「点一下 ⋯ 后菜单层级变低」。收起交给移开 / 点别处 / 失焦。
+      // 点击 kebab：toggle 开合，并阻止冒泡（不触发整张卡片的「执行」命令）。
+      // 菜单改为「点击才显示」后不再有 hover 预开，点击 toggle 不会踩到
+      // 「hover 已开→点击关→焦点留着显示」的旧坑；显示统一由 .is-open 控制，
+      // CSS 的 :focus-within 显示规则已移除，故关闭时焦点留在 kebab 也不会
+      // 留下「显示着却被压住」的僵尸菜单。
       menu.addEventListener("click", (ev) => {
         ev.stopPropagation();
+        const willOpen = !chip.classList.contains("chip-menu-open");
         closeOpenChipMenus(chip);   // 别家的先收，同一时刻只开一张
-        openMenu(true);
+        openMenu(willOpen);
       });
-      // 键盘 Tab 聚焦 / 失焦同样走 setChipMenu：:focus-within 只负责显示、
-      // 不会抬整卡，不走这里就会复现「显示着却被压住」的同一坑。
-      menu.addEventListener("focus", () => openMenu(true));
-      menu.addEventListener("blur", () => openMenu(false));
+      // 键盘可达：Tab 聚焦 ⋯ 后回车 / 空格开合、Esc 关闭。
+      // （role=button 的 span 不会像真 <button> 那样自动把 Enter/Space 变成
+      //  click，这里显式补上；focus 本身不再自动展开，符合「点击才显示」。）
+      menu.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          menu.click();
+        } else if (ev.key === "Escape") {
+          openMenu(false);
+        }
+      });
 
       // 纵向三点（kebab）SVG 图标：比字符 ⋮ 更均匀、清晰
       const dots = document.createElement("span");
@@ -2426,19 +2434,10 @@
       menu.appendChild(popup);
       // 展开状态统一走 setChipMenu：除了切 kebab 自身的 is-open，还要把**整张卡片**
       // 抬到兄弟之上（原因见 setChipMenu 注释），并按剩余空间决定向上还是向下弹。
+      // 交互改为「点击才显示」：不再绑定 mouseenter/mouseleave，鼠标移过 ⋯ 不会
+      // 弹菜单，只有点击（或键盘 Enter/Space）才开合。
       const openMenu = (open) => setChipMenu(chip, menu, open);
-      // 鼠标移入显示、移出延迟隐藏：覆盖 kebab↔popup 之间的斜向死区。
-      // popup 是 kebab 的子节点，指针从 kebab 移到 popup 不会触发 mouseleave，
-      // 因此斜向下移动时菜单不会误关闭；延迟 160ms 也给快速穿过死区留出缓冲。
-      let hideTimer = null;
-      menu.addEventListener("mouseenter", () => {
-        if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
-        openMenu(true);
-      });
-      menu.addEventListener("mouseleave", () => {
-        hideTimer = setTimeout(() => openMenu(false), 160);
-      });
-      menu._openMenu = openMenu;   // click 分支复用同一套抬层逻辑
+      menu._openMenu = openMenu;   // 保留给测试 / 外部复用同一套抬层逻辑
       chip.appendChild(menu);
     }
     // 长按拖动松手后浏览器还会补一个 click：这段时间内把 click 吃掉，

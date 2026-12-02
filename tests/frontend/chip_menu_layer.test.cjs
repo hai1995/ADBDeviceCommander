@@ -1,13 +1,14 @@
-/* jsdom 前端测试：快捷命令卡的 ⋯ 菜单层叠 / 弹出方向
+/* jsdom 前端测试：快捷命令卡的 ⋯ 菜单层叠 / 弹出方向 / 点击式交互
  *
  * 现场问题是「点了 ⋯ 之后菜单被下面的按钮压住」。根因不是 popup 的 z-index
  * 太小，而是它被困在 kebab 自己的层叠上下文里（kebab 一带 z-index 就自成一层，
  * popup 的 20 只在这一小层里比较）。所以修复要点落在「整张卡片抬层」上，
- * 这个文件把三件事钉住：
- *   1) CSS：卡片级 chip-menu-open / chip-menu-up 两条规则存在且数值正确；
- *   2) 行为：点 ⋯ 只负责打开（toggle 关闭会留下「焦点维持显示、抬层已撤」
- *      的僵尸菜单，层级骤降），收起靠点空白 / 点菜单项 / 移开 / 失焦；
- *   3) 方向：下方空间不足时加 chip-menu-up（否则最后一行的菜单被滚动容器裁掉）。
+ * 这个文件把四件事钉住：
+ *   1) CSS：卡片级 chip-menu-open / chip-menu-up 两条规则存在且数值正确，
+ *      且**没有** :focus-within 显示规则（否则点击关闭后焦点维持显示的僵尸菜单）；
+ *   2) 交互：点击 ⋯ 开合（toggle），不再 hover 弹出；点别处 / 点菜单项收起；
+ *   3) 键盘：Tab 聚焦后 Enter/Space 开合、Esc 收起，且同样走抬层；
+ *   4) 方向：下方空间不足时加 chip-menu-up（否则最后一行的菜单被滚动容器裁掉）。
  */
 const fs = require("fs");
 const path = require("path");
@@ -36,6 +37,8 @@ async function waitFor(fn, ms = 4000, label = "") {
   return false;
 }
 const click = (win, el) => el.dispatchEvent(new win.Event("click", { bubbles: true }));
+const keydown = (win, el, key) => el.dispatchEvent(
+  new win.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
 
 // 三条用户自定义命令（非 builtin 才有 ⋯ 菜单）
 const COMMANDS = [
@@ -84,7 +87,7 @@ const watchdog = setTimeout(() => {
 }, 60000);
 
 (async () => {
-  console.log("[A] CSS：抬层与弹出方向两条规则");
+  console.log("[A] CSS：抬层与弹出方向规则；且无 :focus-within 显示规则");
   {
     ok(/\.cmd-chip\.chip-menu-open\s*\{[^}]*z-index\s*:\s*30/.test(css),
       "菜单展开时整张卡片抬到 z-index:30（不只抬 kebab）");
@@ -92,6 +95,10 @@ const watchdog = setTimeout(() => {
       "空间不足时菜单改为贴卡片上沿弹出");
     const kebab = css.match(/\.cmd-chip \.chip-kebab \{[^}]*\}/);
     ok(kebab && !/z-index\s*:/.test(kebab[0]), "kebab 本体仍不设 z-index（不破坏原有修复）");
+    ok(!/\.chip-kebab:focus-within\s+\.chip-popup/.test(css),
+      "无 :focus-within 显示规则（否则点击关闭后焦点维持显示、抬层已撤 → 僵尸菜单）");
+    ok(/\.cmd-chip \.chip-kebab\.is-open \.chip-popup\s*\{\s*display:\s*flex/.test(css),
+      "显示完全由 .is-open 控制");
   }
 
   const env = mkEnv();
@@ -106,20 +113,20 @@ const watchdog = setTimeout(() => {
   const popup = chip && chip.querySelector(".chip-popup");
   ok(!!kebab && !!popup, "卡片上有 ⋯ 与菜单节点");
 
-  console.log("\n[B] 点 ⋯ → 抬层且只开不关；点别处 / 点菜单项 → 撤销");
+  console.log("\n[B] 点击 ⋯ → 展开并抬层；再点 → 收起；点别处 / 点菜单项 → 撤销");
   {
     click(window, kebab);
     ok(kebab.classList.contains("is-open"), "点一下菜单展开");
     ok(chip.classList.contains("chip-menu-open"),
       "同时给**整张卡片**加 chip-menu-open（只抬 kebab 时 popup 出不了层叠上下文）");
 
-    // 现场回归：「悬停已开 → 再点一下 ⋯」旧实现 toggle 成关闭，抬层被撤，
-    // 但焦点留在 kebab 上、:focus-within 继续显示 popup → 显示着却被
-    // 兄弟卡片压住（层级骤降）。现在 ⋯ 只负责打开，点已开的 ⋯ 不许关。
+    // 交互改为点击式：⋯ 自己 toggle。再点一次收起（与 hover 时代「只开不关」相反）。
     click(window, kebab);
-    ok(kebab.classList.contains("is-open"), "悬停已开时再点 ⋯ 仍展开（toggle 关闭会留下僵尸菜单）");
-    ok(chip.classList.contains("chip-menu-open"), "展开期间整卡抬层始终在");
+    ok(!kebab.classList.contains("is-open"), "再点一次 ⋯ 收起菜单（点击式 toggle）");
+    ok(!chip.classList.contains("chip-menu-open"), "收起时卡片撤掉抬层");
 
+    click(window, kebab);
+    ok(chip.classList.contains("chip-menu-open"), "第三次点击再次展开");
     click(window, doc.body);
     ok(!kebab.classList.contains("is-open"), "点空白处收起菜单");
     ok(!chip.classList.contains("chip-menu-open"), "收起时卡片撤掉抬层");
@@ -145,33 +152,37 @@ const watchdog = setTimeout(() => {
     ok(!chip2.classList.contains("chip-menu-open"), "点空白处同样收起卡 2");
   }
 
-  console.log("\n[B3] 键盘 Tab 聚焦 ⋯ 也要抬层（:focus-within 只显示不抬层的坑）");
+  console.log("\n[B3] 键盘：聚焦本身不展开；Enter 展开、Esc 收起，且同样抬层");
   {
     kebab.focus();
-    ok(kebab.classList.contains("is-open"), "聚焦 ⋯ 菜单展开");
-    ok(chip.classList.contains("chip-menu-open"), "聚焦展开同样抬整卡（否则焦点维持显示、层级却跌回去）");
-    kebab.blur();
-    ok(!kebab.classList.contains("is-open"), "失焦收起");
-    ok(!chip.classList.contains("chip-menu-open"), "失焦后撤掉抬层");
+    ok(!kebab.classList.contains("is-open"), "仅聚焦 ⋯ 不展开（点击/按键才显示）");
+    keydown(window, kebab, "Enter");
+    ok(kebab.classList.contains("is-open"), "Enter 展开菜单");
+    ok(chip.classList.contains("chip-menu-open"), "键盘展开同样抬整卡");
+    keydown(window, kebab, "Escape");
+    ok(!kebab.classList.contains("is-open"), "Esc 收起菜单");
+    ok(!chip.classList.contains("chip-menu-open"), "Esc 后撤掉抬层");
+    keydown(window, kebab, " ");
+    ok(kebab.classList.contains("is-open"), "空格同样展开");
+    keydown(window, kebab, " ");
+    ok(!kebab.classList.contains("is-open"), "再按空格收起（键盘 toggle）");
   }
 
-  console.log("\n[C] 悬停展开同样抬层");
+  console.log("\n[C] 取消 hover：鼠标移入 / 移出都不改变菜单状态");
   {
     kebab.classList.remove("is-open");
-    chip.classList.remove("chip-menu-open");
+    chip.classList.remove("chip-menu-open", "chip-menu-up");
     kebab.dispatchEvent(new window.Event("mouseenter", { bubbles: false }));
     await sleep(30);
-    ok(kebab.classList.contains("is-open"), "鼠标移入菜单展开");
-    ok(chip.classList.contains("chip-menu-open"), "悬停展开也走同一套抬层逻辑");
-
+    ok(!kebab.classList.contains("is-open"), "鼠标移入 ⋯ 不再展开（取消 hover）");
+    ok(!chip.classList.contains("chip-menu-open"), "悬停不触发抬层");
     kebab.dispatchEvent(new window.Event("mouseleave", { bubbles: false }));
-    await sleep(260);        // 代码里留了 160ms 的隐藏延迟
-    ok(!chip.classList.contains("chip-menu-open"), "移出后延迟收起并撤掉抬层");
+    await sleep(200);
+    ok(!chip.classList.contains("chip-menu-open"), "鼠标移出也不影响（本就没开）");
   }
 
   console.log("\n[D] 弹出方向：下方放不下就向上弹");
   {
-    // 默认（jsdom 里几何全 0）：下方空间充足，不加 chip-menu-up
     kebab.classList.remove("is-open");
     chip.classList.remove("chip-menu-open", "chip-menu-up");
     click(window, kebab);
@@ -182,14 +193,13 @@ const watchdog = setTimeout(() => {
     chip.getBoundingClientRect = () => ({
       top: 740, bottom: 760, left: 0, right: 120, width: 120, height: 20,
     });
-    kebab.classList.remove("is-open");
-    chip.classList.remove("chip-menu-open", "chip-menu-up");
-    click(window, kebab);
+    click(window, kebab);   // 先关
+    click(window, kebab);   // 再开，重新量方向
     ok(chip.classList.contains("chip-menu-up"),
       "卡片贴底时改为向上弹（否则菜单被 #cmd-groups 底边裁掉）");
 
     chip.getBoundingClientRect = saved;
-    click(window, doc.body);       // 点空白收起，恢复干净状态（⋯ 本身只开不关）
+    click(window, doc.body);
   }
 
   clearTimeout(watchdog);
