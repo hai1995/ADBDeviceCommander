@@ -42,6 +42,7 @@ EXEMPT = {
     "perf_list_packages": "前端把失败原因显示在包名计数处",
     "refresh_devices": "前端检查 res.running / adbRes.ok",
     "screenshot_data": "前端显示「预览生成失败」并可重试",
+    "ui_dump": "前端 captureUi 检查 !res.ok，把 res.error 用 pushStatus(err) 显示并写回状态栏",
     "wifi_state": "仅在关窗时失败，无需打扰",
     "ws_open": "前端检查 res.ok === false 并弹警告",
     "ws_close": "前端 closeWorkspace 检查返回并提示（关窗中除外）",

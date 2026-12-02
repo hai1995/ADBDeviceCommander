@@ -30,7 +30,7 @@ import pytest
 import backend.controller as ctrl
 from backend.controllers import (
     base, device, commands, autorefresh, logcat, settings, apk, deviceinfo,
-    update, screenshot, record, perf, file,
+    update, screenshot, record, perf, file, uielements,
 )
 
 
@@ -49,7 +49,7 @@ def _stub_logcat_uptime_probe(monkeypatch):
 
 # 所有承载 WebApi 方法的子模块（顺序即 WebApi 的 MRO 逆序，仅用于遍历）
 _MIXIN_MODS = [base, device, commands, autorefresh, logcat, settings, apk,
-               deviceinfo, update, screenshot, record, perf, file]
+               deviceinfo, update, screenshot, record, perf, file, uielements]
 
 
 def patch_ctrl(monkeypatch, name, val):

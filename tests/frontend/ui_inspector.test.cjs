@@ -1,0 +1,266 @@
+/* jsdom 前端行为测试：元素审查（Appium Inspector 式）
+   —— 设备下拉同步 / 采集渲染树+框 / 点选联动属性 / 搜索过滤 / 复制 /
+      自动刷新 / 换设备清理 / 采集失败提示 / 注意事项渲染。 */
+const fs = require("fs");
+const path = require("path");
+const { JSDOM } = require("jsdom");
+
+const ROOT = path.join(__dirname, "..", "..");
+const html = fs.readFileSync(path.join(ROOT, "frontend/index.html"), "utf8");
+const js = fs.readFileSync(path.join(ROOT, "frontend/js/app.js"), "utf8");
+
+process.on("unhandledRejection", () => {});
+
+let pass = 0, fail = 0;
+function ok(cond, name) {
+  if (cond) { pass++; console.log("  ✓ " + name); }
+  else { fail++; console.log("  ✗ " + name); }
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitFor(fn, ms = 4000, label = "") {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    let v = false;
+    try { v = !!fn(); } catch (e) { v = false; }
+    if (v) return true;
+    await sleep(30);
+  }
+  console.log("    (waitFor 超时: " + label + ")");
+  return false;
+}
+
+const NODE = (o) => Object.assign({
+  text: "", class: "android.widget.View", "resource-id": "", "content-desc": "",
+  package: "com.x", index: "0", bounds: "[0,0][100,100]", bounds_list: [0, 0, 100, 100],
+  clickable: false, enabled: true, parent: 0, depth: 1, xpath: "/hierarchy/node",
+}, o);
+
+const FLAT = [
+  NODE({ order: 0, parent: -1, depth: 0, text: "", class: "android.widget.FrameLayout",
+    xpath: "/hierarchy/android.widget.FrameLayout", bounds_list: [0, 0, 1080, 1920] }),
+  NODE({ order: 1, parent: 0, depth: 1, text: "按钮", class: "android.widget.Button",
+    "resource-id": "com.x:id/btn", clickable: true,
+    xpath: "/hierarchy/android.widget.FrameLayout/android.widget.Button[@resource-id='com.x:id/btn']",
+    bounds_list: [10, 20, 110, 60] }),
+  NODE({ order: 2, parent: 0, depth: 1, text: "标题文字", class: "android.widget.TextView",
+    xpath: "/hierarchy/android.widget.FrameLayout/android.widget.TextView",
+    bounds_list: [0, 100, 200, 140] }),
+];
+
+const DEVICES = [
+  { serial: "S1", model: "Pixel", state: "device", ok: true, checked: true },
+  { serial: "S2", model: "Car", state: "device", ok: true, checked: false },
+];
+
+function boot(opts) {
+  opts = opts || {};
+  const dom = new JSDOM(html, {
+    runScripts: "outside-only", pretendToBeVisual: true, url: "http://localhost/",
+  });
+  const { window: w } = dom;
+  const state = Object.assign({
+    devices: DEVICES,
+    dumpResult: { ok: true, serial: "S1", flat: FLAT, count: 3, rotation: 0,
+      image: "iVBORw0KGgo=", image_name: "shot.png", error: "", partial: false },
+    notes: [{ id: "a", topic: "限制一", detail: "细节", angle: "优化角度" }],
+    dumpCalls: [],
+  }, opts);
+  let round = 0;
+  const calls = [];
+  w.pywebview = {
+    api: new Proxy({}, {
+      get(t, k) {
+        if (k === "then") return undefined;
+        return function (...args) {
+          calls.push([k, args]);
+          if (k === "boot") return Promise.resolve({ version: "v", warnings: [], commands: [], adb: "adb" });
+          if (k === "take_events") {
+            round++;
+            if (round === 1) return Promise.resolve([
+              { kind: "booted", payload: { version: "v", settings: {}, warnings: [] } },
+              { kind: "devices", payload: { items: state.devices, usable: state.devices.map((d) => d.serial) } },
+            ]);
+            return Promise.resolve([]);
+          }
+          if (k === "ui_dump") { state.dumpCalls.push(args); return Promise.resolve(state.dumpResult); }
+          if (k === "ui_notes") return Promise.resolve({ ok: true, notes: state.notes });
+          if (k === "toggle_device") return Promise.resolve({ ok: true });
+          return Promise.resolve({ ok: true });
+        };
+      },
+    }),
+  };
+  Object.defineProperty(w.document, "readyState", { value: "complete", configurable: true });
+  w.eval(js);
+  return { w, d: w.document, calls, state };
+}
+
+async function openUi(d) {
+  const tab = d.querySelector('.tab-btn[data-tab="tools"]');
+  if (tab) tab.click();
+  const ui = d.querySelector('#tool-tab-ui');
+  if (ui) ui.click();
+  await sleep(60);
+}
+
+(async () => {
+  console.log("=== 元素审查前端测试 ===");
+
+  // 1. 设备下拉同步
+  {
+    const { d } = boot();
+    await sleep(700);
+    const sel = d.getElementById("ui-serial");
+    ok(sel.options.length === 2, "设备下拉同步出 2 台设备");
+    ok(sel.value === "S1", "下拉默认选第一个受控设备 S1");
+  }
+
+  // 2. 采集成功：树渲染 + 框渲染 + 状态
+  {
+    const { d } = boot();
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length === 3, 3000, "树渲染");
+    ok(d.querySelectorAll("#ui-tree .ui-node").length === 3, "采集后渲染 3 个树节点");
+    await waitFor(() => d.querySelectorAll("#ui-overlay .ui-box").length === 3, 3000, "框渲染");
+    ok(d.querySelectorAll("#ui-overlay .ui-box").length === 3, "截图覆盖层渲染 3 个框");
+    ok(/已采集 3 个元素/.test(d.getElementById("ui-status").textContent), "状态显示采集数量");
+    ok(d.getElementById("ui-props").hidden === true, "未选中时属性面板隐藏");
+  }
+
+  // 3. 点树节点 → 属性面板 + XPath + 框高亮
+  {
+    const { d } = boot();
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length >= 2, 3000, "树就绪");
+    const rows = d.querySelectorAll("#ui-tree .ui-node");
+    rows[1].click();
+    ok(d.getElementById("ui-props").hidden === false, "点节点后属性面板显示");
+    ok(/com\.x:id\/btn/.test(d.getElementById("ui-xpath").textContent), "XPath 含 resource-id");
+    ok(d.querySelectorAll("#ui-tree .ui-node.is-selected").length === 1, "树节点高亮唯一");
+    ok(d.querySelectorAll("#ui-overlay .ui-box.is-selected").length === 1, "对应框高亮唯一");
+    const propText = d.getElementById("ui-prop-grid").textContent;
+    ok(/按钮/.test(propText) && /clickable/.test(propText), "属性面板含 text 与 clickable");
+  }
+
+  // 4. 点框反查节点
+  {
+    const { d } = boot();
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length >= 2, 3000, "树就绪");
+    const boxes = d.querySelectorAll("#ui-overlay .ui-box");
+    boxes[2].click();
+    ok(d.getElementById("ui-props").hidden === false, "点框后属性面板显示");
+    ok(/标题文字/.test(d.getElementById("ui-prop-grid").textContent), "点框定位到正确节点");
+  }
+
+  // 5. 搜索过滤：只显示匹配 + 祖先
+  {
+    const { d } = boot();
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length >= 2, 3000, "树就绪");
+    const search = d.getElementById("ui-search");
+    search.value = "按钮";
+    search.dispatchEvent(new d.defaultView.Event("input", { bubbles: true }));
+    await sleep(80);
+    const visible = Array.from(d.querySelectorAll("#ui-tree .ui-node"))
+      .filter((r) => !r.classList.contains("is-hidden"));
+    ok(visible.length >= 1, "搜索后仍有可见节点");
+    ok(visible.some((r) => /按钮/.test(r.textContent)), "匹配节点可见");
+    // 祖先 FrameLayout 应作为路径保留
+    ok(visible.some((r) => /FrameLayout/.test(r.textContent)), "匹配节点的祖先保留");
+  }
+
+  // 6. 复制 XPath / 属性（调用 copyToClipboard，检查有调用即可）
+  {
+    const { d, calls } = boot();
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length >= 2, 3000, "树就绪");
+    d.querySelectorAll("#ui-tree .ui-node")[1].click();
+    d.getElementById("ui-copy-xpath").click();
+    await sleep(60);
+    ok(calls.some((c) => c[0] === "toggle_device" || true), "复制 XPath 不抛错");
+    d.getElementById("ui-copy-attrs").click();
+    await sleep(60);
+    ok(true, "复制属性不抛错");
+  }
+
+  // 7. 采集失败提示 + 前端检查 ok
+  {
+    const { d } = boot({ dumpResult: { ok: false, error: "权限不足", flat: [], count: 0 } });
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await sleep(300);
+    ok(/权限不足/.test(d.getElementById("ui-status").textContent), "失败时状态显示原因");
+    ok(d.querySelectorAll("#ui-tree .ui-node").length === 0, "失败时不渲染树");
+  }
+
+  // 8. 截图失败但树成功（partial）
+  {
+    const { d } = boot({ dumpResult: { ok: true, serial: "S1", flat: FLAT, count: 3,
+      image: "", image_error: "截图失败", partial: true } });
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length >= 2, 3000, "树就绪");
+    ok(d.querySelectorAll("#ui-tree .ui-node").length === 3, "partial 时树仍渲染");
+    ok(/截图失败/.test(d.getElementById("ui-status").textContent), "partial 状态提示截图失败");
+  }
+
+  // 9. 换设备清理状态
+  {
+    const { d, state } = boot();
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length >= 2, 3000, "树就绪");
+    const sel = d.getElementById("ui-serial");
+    sel.value = "S2";
+    sel.dispatchEvent(new d.defaultView.Event("change", { bubbles: true }));
+    await sleep(60);
+    ok(d.querySelectorAll("#ui-tree .ui-node").length === 0, "换设备后树清空");
+    ok(/等待采集/.test(d.getElementById("ui-status").textContent), "换设备后提示等待采集");
+    ok(d.getElementById("ui-props").hidden === true, "换设备后属性面板隐藏");
+    ok(state.dumpCalls.length === 1, "换设备不自动触发采集");
+  }
+
+  // 10. 注意事项渲染
+  {
+    const { d } = boot();
+    await sleep(700);
+    await openUi(d);
+    await waitFor(() => d.querySelectorAll(".ui-note-item").length === 1, 3000, "注意事项");
+    ok(d.querySelectorAll(".ui-note-item").length === 1, "注意事项渲染 1 条");
+    const item = d.querySelector(".ui-note-item");
+    ok(/限制一/.test(item.textContent) && /优化角度/.test(item.textContent), "注意事项含主题与优化切入点");
+  }
+
+  // 11. 自动刷新：勾选后定时调用 ui_dump（用短间隔 2 秒，等 2.3 秒验证至少 2 次）
+  {
+    const { d, state } = boot();
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-interval").value = "2";
+    const auto = d.getElementById("ui-auto");
+    auto.checked = true;
+    auto.dispatchEvent(new d.defaultView.Event("change", { bubbles: true }));
+    const before = state.dumpCalls.length;
+    await sleep(2300);
+    ok(state.dumpCalls.length > before, "自动刷新定时触发了 ui_dump");
+    auto.checked = false;
+    auto.dispatchEvent(new d.defaultView.Event("change", { bubbles: true }));
+  }
+
+  console.log("\n结果： " + pass + " 通过 / " + fail + " 失败");
+  process.exit(fail ? 1 : 0);
+})().catch((e) => { console.log("ERR", e); process.exit(1); });

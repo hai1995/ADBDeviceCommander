@@ -231,10 +231,10 @@ from backend.controllers import (
     WebApiBase, DeviceMixin, CommandMixin, AutoRefreshMixin,
     LogcatMixin, SettingsMixin, ApkMixin, DeviceInfoMixin,
     UpdateMixin, ScreenshotMixin, RecordMixin, PerfMixin,
-    FileMixin,
+    FileMixin, UiElementsMixin,
 )
 
-class WebApi(WebApiBase, DeviceMixin, CommandMixin, AutoRefreshMixin, LogcatMixin, SettingsMixin, ApkMixin, DeviceInfoMixin, UpdateMixin, ScreenshotMixin, RecordMixin, PerfMixin, FileMixin):
+class WebApi(WebApiBase, DeviceMixin, CommandMixin, AutoRefreshMixin, LogcatMixin, SettingsMixin, ApkMixin, DeviceInfoMixin, UpdateMixin, ScreenshotMixin, RecordMixin, PerfMixin, FileMixin, UiElementsMixin):
     """pywebview js_api：前端 window.pywebview.api.<method> 的调用面。
 
     方法按领域拆分到上方各 mixin 类，由本类统一继承；

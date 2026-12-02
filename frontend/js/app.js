@@ -67,6 +67,16 @@
     // 诊断包（设备信息 / 日志尾部 / 进程 / 应用 / ANR 一次收齐）
     diagCollect: $("diag-collect"), diagLogcat: $("diag-logcat"),
     diagLines: $("diag-lines"), diagResult: $("diag-result"),
+    // 元素审查（Appium Inspector 式）
+    uiCapture: $("ui-capture"), uiAuto: $("ui-auto"), uiInterval: $("ui-interval"),
+    uiStatus: $("ui-status"), uiSerial: $("ui-serial"), uiSearch: $("ui-search"),
+    uiTree: $("ui-tree"), uiEmpty: $("ui-empty"), uiScreen: $("ui-screen"),
+    uiScreenInner: $("ui-screen-inner"), uiScreenImg: $("ui-screen-img"),
+    uiOverlay: $("ui-overlay"), uiScreenEmpty: $("ui-screen-empty"),
+    uiScreenMeta: $("ui-screen-meta"), uiProps: $("ui-props"),
+    uiPropGrid: $("ui-prop-grid"), uiXpath: $("ui-xpath"),
+    uiCopyXpath: $("ui-copy-xpath"), uiCopyAttrs: $("ui-copy-attrs"),
+    uiNotesBody: $("ui-notes-body"),
     // 无线调试（Wi-Fi ADB）
     btnWifi: $("btn-wifi"), wifiModal: $("wifi-modal"),
     wifiAddr: $("wifi-addr"), wifiConnect: $("wifi-connect"),
@@ -2045,6 +2055,8 @@
       }
     }
     syncToolButtons();
+    // 元素审查设备下拉：跟随受控设备变化，保持当前选择（若仍有效）
+    syncUiSerial();
     // 抓取开始按钮：不在抓取中且至少有一个受控设备时可点（与监控按钮解耦）
     els.lcCapStart.disabled = lcCapRunning || !checkedDevices().length;
   }
@@ -7746,6 +7758,420 @@
     if (els.aboutAdbRemove) els.aboutAdbRemove.disabled = !sel.value;
   }
 
+  /* ================= 元素审查（Appium Inspector 式） =================
+     数据来自后端单次 ui_dump：一次取界面 hierarchy 树 + 当前截图。
+     前端负责：树渲染 / 折叠 / 搜索过滤 / 点选联动截图框 / 属性与 XPath 复制 /
+     自动刷新轮询。所有状态集中在 uiState，切设备 / 重采都会整体替换。 */
+  const uiState = {
+    serial: "",          // 当前审查的设备序列号
+    flat: [],            // 深度优先扁平节点列表（含 order / bounds_list / xpath）
+    byOrder: new Map(),  // order -> node
+    selected: -1,        // 当前选中节点 order
+    collapsed: new Set(),// 折叠的节点 order
+    search: "",
+    busy: false,
+    timer: null,
+    shotSeq: 0,          // 采集序号：丢弃迟到的旧结果
+  };
+
+  function syncUiSerial() {
+    if (!els.uiSerial) return;
+    const usable = devices.filter((d) => d.ok);
+    const cur = els.uiSerial.value;
+    // 用 DOM 重建下拉（设备少，开销可忽略）；option 文本用序列号 + 型号
+    els.uiSerial.innerHTML = "";
+    if (!usable.length) {
+      const o = document.createElement("option");
+      o.value = ""; o.textContent = "（无已连接设备）";
+      els.uiSerial.appendChild(o);
+      return;
+    }
+    usable.forEach((d) => {
+      const o = document.createElement("option");
+      o.value = d.serial;
+      o.textContent = d.serial + (d.model ? " · " + d.model : "");
+      els.uiSerial.appendChild(o);
+    });
+    // 保留当前选择（若仍有效），否则跟随第一个受控设备
+    const first = firstChecked() || (usable[0] && usable[0].serial) || "";
+    const keep = cur && usable.some((d) => d.serial === cur) ? cur : first;
+    if (keep && Array.from(els.uiSerial.options).some((o) => o.value === keep)) {
+      els.uiSerial.value = keep;
+    }
+  }
+
+  function uiSetStatus(text, kind) {
+    if (!els.uiStatus) return;
+    els.uiStatus.textContent = text;
+    els.uiStatus.classList.toggle("err", kind === "err");
+    els.uiStatus.classList.toggle("ok", kind === "ok");
+    els.uiStatus.classList.toggle("warn", kind === "warn");
+  }
+
+  /* 采集：调用后端 ui_dump，成功后整体刷新树 / 图 / 属性。 */
+  async function captureUi() {
+    if (uiState.busy) return;
+    if (!els.uiSerial || !els.uiSerial.value) {
+      uiSetStatus("请先连接并选择设备", "warn");
+      return;
+    }
+    const serial = els.uiSerial.value;
+    const seq = ++uiState.shotSeq;
+    uiState.busy = true;
+    if (els.uiCapture) els.uiCapture.disabled = true;
+    uiSetStatus("正在采集…", "warn");
+    const res = await callApi(api.ui_dump(serial, true));
+    if (seq !== uiState.shotSeq) return;   // 已有更新的采集，丢弃旧结果
+    uiState.busy = false;
+    if (els.uiCapture) els.uiCapture.disabled = false;
+    if (!res || !res.ok) {
+      const why = res && res.error ? res.error : "采集失败";
+      uiSetStatus("采集失败：" + why, "err");
+      pushStatus("err", "⚠ 元素审查失败：" + why);
+      return;
+    }
+    uiState.serial = serial;
+    uiState.flat = Array.isArray(res.flat) ? res.flat : [];
+    uiState.byOrder = new Map();
+    // 后端字段名带连字符（resource-id / content-desc），JS 点号访问不到；
+    // 补一份下划线别名供渲染/过滤用，原字段保留给属性面板展示。
+    uiState.flat.forEach((n) => {
+      n.resource_id = n["resource-id"] || "";
+      n.content_desc = n["content-desc"] || "";
+      uiState.byOrder.set(n.order, n);
+    });
+    uiState.selected = -1;
+    uiState.collapsed = new Set();
+    renderUiTree();
+    renderUiImage(res);
+    const n = res.count || uiState.flat.length;
+    let msg = "✓ 已采集 " + n + " 个元素";
+    if (res.partial) msg += "（截图失败，仅树可用）";
+    uiSetStatus(msg, res.partial ? "warn" : "ok");
+    if (els.uiProps) els.uiProps.hidden = true;
+  }
+
+  /* 渲染截图 + 框选覆盖层。框按 bounds_list 相对图片自然尺寸定位：
+     图片用 width:100% 自适应，覆盖层 inset:0 与图片同盒，故百分比可直接换算。 */
+  function renderUiImage(res) {
+    if (!els.uiScreenImg || !els.uiOverlay || !els.uiScreenInner) return;
+    const img = els.uiScreenImg;
+    els.uiOverlay.innerHTML = "";
+    if (!res.image) {
+      img.removeAttribute("src");
+      els.uiScreenInner.classList.add("ui-empty-mode");
+      if (els.uiScreenEmpty) els.uiScreenEmpty.hidden = false;
+      if (els.uiScreenMeta) els.uiScreenMeta.textContent = res.image_error ? "截图失败" : "";
+      return;
+    }
+    img.src = "data:image/png;base64," + res.image;
+    els.uiScreenInner.classList.remove("ui-empty-mode");
+    if (els.uiScreenEmpty) els.uiScreenEmpty.hidden = true;
+    if (els.uiScreenMeta) {
+      els.uiScreenMeta.textContent = (res.image_name || "截图") +
+        " · " + uiState.flat.length + " 框";
+    }
+    // 需要图片自然宽高来把像素 bounds 转成百分比。图片可能还没 load 完，
+    // 用 onload 回调里再画；缓存命中时 complete=true 立即画。
+    const draw = () => {
+      let w = img.naturalWidth || 0, h = img.naturalHeight || 0;
+      // 无解码环境（jsdom / 图片未就绪）降级：用 bounds 最大值当画布尺寸，
+      // 保证框仍能按比例画出（真实浏览器加载后会以 naturalWidth 重画一次）。
+      if (!w || !h) {
+        w = 1; h = 1;
+        uiState.flat.forEach((n) => {
+          const b = n.bounds_list;
+          if (b && b.length === 4) { w = Math.max(w, b[2]); h = Math.max(h, b[3]); }
+        });
+      }
+      uiState.flat.forEach((node) => {
+        const b = node.bounds_list;
+        if (!b || b.length !== 4) return;
+        const box = document.createElement("div");
+        box.className = "ui-box";
+        box.dataset.order = String(node.order);
+        box.style.left = (b[0] / w * 100) + "%";
+        box.style.top = (b[1] / h * 100) + "%";
+        box.style.width = ((b[2] - b[0]) / w * 100) + "%";
+        box.style.height = ((b[3] - b[1]) / h * 100) + "%";
+        const tag = document.createElement("span");
+        tag.className = "ui-box-tag";
+        tag.textContent = node.text || (node.resource_id || "").split("/").pop()
+          || (node.class || "").split(".").pop() || ("#" + node.order);
+        box.appendChild(tag);
+        box.addEventListener("click", (e) => {
+          e.stopPropagation();
+          selectUiNode(node.order, true);
+        });
+        els.uiOverlay.appendChild(box);
+      });
+    };
+    if (img.complete) draw();
+    else img.onload = draw;
+    // 兜底：某些内核对 dataURL 不触发 load/complete（或解码失败），
+    // 用微任务强制画一次，避免「树有了、框一个都不出现」。
+    setTimeout(() => { if (!els.uiOverlay.querySelector(".ui-box")) draw(); }, 0);
+  }
+
+  /* 渲染元素树：按 flat 的父子关系递归生成。每个可见节点一行 + 子节点容器。 */
+  function nodeMatches(node, q) {
+    if (!q) return true;
+    const hay = [node.text, node.resource_id, node.class, node.content_desc,
+                 node.package].join(" ").toLowerCase();
+    return hay.indexOf(q) >= 0;
+  }
+
+  function renderUiTree() {
+    if (!els.uiTree) return;
+    els.uiTree.innerHTML = "";
+    if (!uiState.flat.length) {
+      const e = document.createElement("div");
+      e.className = "ui-empty";
+      e.textContent = "树为空（界面无可识别元素）";
+      els.uiTree.appendChild(e);
+      return;
+    }
+    const q = uiState.search.trim().toLowerCase();
+    const childrenOf = new Map();
+    const byOrder0 = new Map(uiState.flat.map((n) => [n.order, n]));
+    // 父子关系用后端给的 parent 字段（稳定）——不再靠拆 xpath，
+    // resource-id 里的斜杠（com.x:id/btn）会让 split('/') 拆错层级。
+    // 兼容旧 payload（无 parent）：fallback 到 byOrder 推断（同批相邻为子）。
+    const hasParent = uiState.flat.some((n) => typeof n.parent === "number");
+    uiState.flat.forEach((n) => {
+      let p;
+      if (hasParent) {
+        p = n.parent >= 0 ? byOrder0.get(n.parent) : null;
+        n._depth = Math.max(0, Number(n.depth) || 0);
+      } else {
+        p = n.order > 0 ? byOrder0.get(n.order - 1) : null;
+        n._depth = 0;
+      }
+      if (p) {
+        if (!childrenOf.has(p.order)) childrenOf.set(p.order, []);
+        childrenOf.get(p.order).push(n);
+      }
+    });
+    const roots = uiState.flat.filter((n) => {
+      if (hasParent) return !(n.parent >= 0 && byOrder0.has(n.parent));
+      return n.order === 0;
+    });
+
+    const build = (node) => {
+      // 搜索时不过滤构建：父不匹配但子匹配时仍要显示父作为路径，
+      // 真正的显隐由下方 matchedOrders 统一决定。
+      const row = document.createElement("div");
+      row.className = "ui-node";
+      row.dataset.order = String(node.order);
+      row.setAttribute("role", "treeitem");
+      const kids = childrenOf.get(node.order) || [];
+      const collapsed = uiState.collapsed.has(node.order);
+      const caret = document.createElement("span");
+      caret.className = "ui-node-caret" + (kids.length ? (collapsed ? " is-collapsed" : "") : " is-leaf");
+      caret.textContent = "▾";
+      caret.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (!kids.length) return;
+        if (uiState.collapsed.has(node.order)) uiState.collapsed.delete(node.order);
+        else uiState.collapsed.add(node.order);
+        renderUiTree();
+      });
+      row.appendChild(caret);
+      const label = document.createElement("span");
+      label.className = "ui-node-label";
+      // class 末段 + 可选 id/文字
+      const cls = (node.class || "node").split(".").pop();
+      const c = document.createElement("span");
+      c.className = "ui-node-class"; c.textContent = "<" + cls + ">";
+      label.appendChild(c);
+      if (node.resource_id) {
+        const id = document.createElement("span");
+        id.className = "ui-node-id";
+        id.textContent = " #" + (node.resource_id.split("/").pop() || node.resource_id);
+        label.appendChild(id);
+      }
+      if (node.text) {
+        const t = document.createElement("span");
+        t.className = "ui-node-text";
+        t.textContent = ' "' + (node.text.length > 24 ? node.text.slice(0, 24) + "…" : node.text) + '"';
+        label.appendChild(t);
+      }
+      if (node.content_desc && !node.text) {
+        const d = document.createElement("span");
+        d.className = "ui-node-text";
+        d.textContent = ' @' + (node.content_desc.length > 20 ? node.content_desc.slice(0, 20) + "…" : node.content_desc);
+        label.appendChild(d);
+      }
+      if (q && nodeMatches(node, q)) row.classList.add("is-match");
+      row.appendChild(label);
+      if (node.clickable) {
+        const badge = document.createElement("span");
+        badge.className = "ui-node-badge"; badge.textContent = "可点";
+        row.appendChild(badge);
+      }
+      if (uiState.selected === node.order) row.classList.add("is-selected");
+      row.addEventListener("click", () => selectUiNode(node.order, false));
+      els.uiTree.appendChild(row);
+
+      if (kids.length) {
+        const box = document.createElement("div");
+        box.className = "ui-node-children" + (collapsed ? " is-collapsed" : "");
+        box.style.paddingLeft = "14px";
+        kids.forEach(build);
+        els.uiTree.appendChild(box);
+      }
+    };
+    roots.forEach(build);
+
+    // 搜索过滤：隐藏所有「自身不匹配且后代无匹配」的行。简单做法：按行匹配 +
+    // 保留匹配行的祖先。这里用 xpath 前缀判断祖先是否该留。
+    if (q) {
+      const matchedOrders = new Set(
+        uiState.flat.filter((n) => nodeMatches(n, q)).map((n) => n.order));
+      // 祖先链也保留（匹配节点可见需要它的父节点作为路径）
+      uiState.flat.forEach((n) => {
+        if (!matchedOrders.has(n.order)) return;
+        let cur = n;
+        while (cur && hasParent && cur.parent >= 0) {
+          const p = byOrder0.get(cur.parent);
+          if (!p) break;
+          matchedOrders.add(p.order);
+          cur = p;
+        }
+      });
+      // 只显示「匹配节点 + 其祖先」的行；其余整行隐藏。
+      // 搜索时临时展开所有折叠，确保深层匹配项不被折叠容器藏住。
+      Array.from(els.uiTree.querySelectorAll(".ui-node-children")).forEach((box) => {
+        box.classList.remove("is-collapsed");
+      });
+      Array.from(els.uiTree.querySelectorAll(".ui-node")).forEach((row) => {
+        const ord = Number(row.dataset.order);
+        row.classList.toggle("is-hidden", !matchedOrders.has(ord));
+      });
+    }
+  }
+
+  function selectUiNode(order, fromBox) {
+    uiState.selected = order;
+    const node = uiState.byOrder.get(order);
+    // 属性面板
+    if (node && els.uiProps) {
+      els.uiProps.hidden = false;
+      if (els.uiPropGrid) {
+        els.uiPropGrid.innerHTML = "";
+        const fields = ["class", "resource-id", "text", "content-desc", "package",
+          "index", "bounds", "clickable", "checkable", "checked", "enabled",
+          "focusable", "focused", "scrollable", "long-clickable", "password", "selected"];
+        fields.forEach((k) => {
+          const item = document.createElement("div");
+          item.className = "ui-prop-item";
+          const key = document.createElement("span");
+          key.className = "ui-prop-key"; key.textContent = k;
+          const val = document.createElement("span");
+          val.className = "ui-prop-val"; val.textContent = String(node[k] == null ? "" : node[k]);
+          item.appendChild(key); item.appendChild(val);
+          els.uiPropGrid.appendChild(item);
+        });
+      }
+      if (els.uiXpath) els.uiXpath.textContent = node.xpath || "";
+    }
+    // 行高亮
+    if (els.uiTree) {
+      Array.from(els.uiTree.querySelectorAll(".ui-node")).forEach((row) => {
+        row.classList.toggle("is-selected", Number(row.dataset.order) === order);
+      });
+    }
+    // 框高亮
+    if (els.uiOverlay) {
+      Array.from(els.uiOverlay.querySelectorAll(".ui-box")).forEach((box) => {
+        box.classList.toggle("is-selected", Number(box.dataset.order) === order);
+      });
+    }
+    // 从树点选时，把对应框滚动到可视（若有）
+    if (!fromBox && els.uiScreen) {
+      const box = els.uiOverlay && els.uiOverlay.querySelector('.ui-box[data-order="' + order + '"]');
+      if (box && box.scrollIntoView) { try { box.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch (e) {} }
+    }
+  }
+
+  function copyUiText(text, okMsg) {
+    if (!text) { pushStatus("warn", "⚠ 没有可复制的内容"); return; }
+    copyToClipboard(text);
+    if (okMsg) pushStatus("ok", okMsg);
+  }
+
+  function bindUiInspector() {
+    if (els.uiCapture) els.uiCapture.addEventListener("click", captureUi);
+    if (els.uiSerial) els.uiSerial.addEventListener("change", () => {
+      // 换设备不自动采（避免误触发 adb），只清状态提示
+      uiState.flat = []; uiState.byOrder = new Map(); uiState.selected = -1;
+      if (els.uiTree) els.uiTree.innerHTML = '<div class="ui-empty">设备已切换，点「获取当前界面」开始审查</div>';
+      if (els.uiOverlay) els.uiOverlay.innerHTML = "";
+      if (els.uiProps) els.uiProps.hidden = true;
+      uiSetStatus("已选设备，等待采集", "warn");
+    });
+    if (els.uiSearch) els.uiSearch.addEventListener("input", () => {
+      uiState.search = els.uiSearch.value || "";
+      renderUiTree();
+    });
+    if (els.uiCopyXpath) els.uiCopyXpath.addEventListener("click", () => {
+      const node = uiState.byOrder.get(uiState.selected);
+      copyUiText(node && node.xpath, "✓ 已复制 XPath");
+    });
+    if (els.uiCopyAttrs) els.uiCopyAttrs.addEventListener("click", () => {
+      const node = uiState.byOrder.get(uiState.selected);
+      if (!node) { pushStatus("warn", "⚠ 请先选中一个元素"); return; }
+      const fields = ["class", "resource-id", "text", "content-desc", "package",
+        "index", "bounds", "clickable", "checkable", "checked", "enabled",
+        "focusable", "focused", "scrollable", "long-clickable", "password", "selected"];
+      copyUiText(fields.map((k) => k + "=" + String(node[k] == null ? "" : node[k])).join("\n"),
+        "✓ 已复制元素属性");
+    });
+    if (els.uiAuto) els.uiAuto.addEventListener("change", syncUiAutoTimer);
+    if (els.uiInterval) els.uiInterval.addEventListener("change", syncUiAutoTimer);
+    // 注意事项：首次进入该 tab 时拉一次（缓存到 dataset，避免重复往返）
+    if (els.uiNotesBody) loadUiNotes();
+  }
+
+  function loadUiNotes() {
+    if (!els.uiNotesBody || els.uiNotesBody.dataset.loaded === "1") return;
+    const p = api.ui_notes ? api.ui_notes() : Promise.resolve({ ok: false });
+    callApi(p).then((res) => {
+      if (!res || !res.ok || !Array.isArray(res.notes)) {
+        els.uiNotesBody.innerHTML = '<div class="dim">注意事项加载失败，稍后可重试。</div>';
+        return;
+      }
+      els.uiNotesBody.dataset.loaded = "1";
+      els.uiNotesBody.innerHTML = "";
+      res.notes.forEach((n) => {
+        const item = document.createElement("div");
+        item.className = "ui-note-item";
+        const topic = document.createElement("div");
+        topic.className = "ui-note-topic"; topic.textContent = n.topic || n.id;
+        const detail = document.createElement("div");
+        detail.className = "ui-note-detail"; detail.textContent = n.detail || "";
+        const angle = document.createElement("div");
+        angle.className = "ui-note-angle";
+        const b = document.createElement("b"); b.textContent = "优化切入点：";
+        angle.appendChild(b);
+        angle.appendChild(document.createTextNode(n.angle || ""));
+        item.appendChild(topic); item.appendChild(detail); item.appendChild(angle);
+        els.uiNotesBody.appendChild(item);
+      });
+    });
+  }
+
+  function syncUiAutoTimer() {
+    if (uiState.timer) { clearInterval(uiState.timer); uiState.timer = null; }
+    if (els.uiAuto && els.uiAuto.checked) {
+      const sec = Math.max(1, Number(els.uiInterval && els.uiInterval.value) || 3);
+      uiState.timer = setInterval(() => {
+        // 只在工具页「元素审查」子 tab 可见时自动采，避免后台空转打设备
+        if (toolActiveTab === "ui") captureUi();
+      }, sec * 1000);
+    }
+  }
+
   function onAbout(p) {
     if (p && p.version) els.aboutVer.textContent = p.version;
     if (p && p.adb) els.aboutAdb.textContent = p.adb;
@@ -9137,6 +9563,8 @@
         if (n > 0) persistPref("diag_logcat_lines", n);
       });
     }
+    // ---- 元素审查 ----
+    bindUiInspector();
     // ---- 无线调试（Wi-Fi ADB）----
     if (els.btnWifi) els.btnWifi.addEventListener("click", wifiOpen);
     if (els.wifiClose) els.wifiClose.addEventListener("click", wifiClose);

@@ -1,10 +1,10 @@
 /* jsdom 前端行为测试：工具页「子 tab」结构（设备截图 / 设备录屏 / 投屏 /
    应用安装 / 诊断包）。
 
-   原先是五张卡竖排、各自可收起；现改成同层级的五个子 tab，点哪个就整页显示
+   原先是五张卡竖排、各自可收起；现改成同层级的六个子 tab，点哪个就整页显示
    那一项功能，互不挤压。这里锁四件事：
-   1) 结构：#tool-subtabs 下 5 个 .tool-subtab 按钮（data-tool-tab=
-      shot/rec/scrcpy/apk/diag），#tool-panes 下 5 个对应的
+   1) 结构：#tool-subtabs 下 6 个 .tool-subtab 按钮（data-tool-tab=
+      shot/rec/scrcpy/apk/diag/ui），#tool-panes 下 6 个对应的
       .tool-pane[data-tool-pane=...]；每张卡仍是 .tool-card（.tool-h + .tool-body），
       但标题栏不再可折叠（无 .tool-h--toggle / .collapsed / .tool-chevron）；
    2) 样式：没有两列网格（退回并排会在这里失败）；未激活的面板真的被
@@ -52,7 +52,7 @@ function block(selector) {
   return css.slice(i, end + 1);
 }
 
-const TABS = ["shot", "rec", "scrcpy", "apk", "diag"];
+const TABS = ["shot", "rec", "scrcpy", "apk", "diag", "ui"];
 const PANE_OF = {
   shot: ["tool-shot"],
   rec: ["tool-rec"],
@@ -108,21 +108,21 @@ const pane = (doc, key) => doc.querySelector('.tool-pane[data-tool-pane="' + key
     process.exit(fail ? 1 : 0);
   }, 60000);
 
-  console.log("[1] 结构：5 个子 tab + 5 个面板，顺序一致、控件都在面板内");
+  console.log("[1] 结构：6 个子 tab + 6 个面板，顺序一致、控件都在面板内");
   {
     const doc = new JSDOM(html).window.document;
     const tools = doc.querySelector('section.tab[data-tab="tools"]');
     ok(!!tools, "工具页 section 存在");
 
     const subtabs = Array.from(doc.querySelectorAll("#tool-subtabs .tool-subtab"));
-    ok(subtabs.length === 5, "5 个子 tab 都在 #tool-subtabs 内（实际 " + subtabs.length + "）");
+    ok(subtabs.length === 6, "6 个子 tab 都在 #tool-subtabs 内（实际 " + subtabs.length + "）");
     ok(subtabs.map((b) => b.dataset.toolTab).join(",") === TABS.join(","),
-       "自上而下：截图 → 录屏 → 投屏 → 应用安装 → 诊断（实际 " +
+       "自上而下：截图 → 录屏 → 投屏 → 应用安装 → 诊断 → 元素审查（实际 " +
        subtabs.map((b) => b.dataset.toolTab).join(",") + "）");
     ok(!tools.querySelector(".tool-pair"), "没有并排用的 .tool-pair 容器");
 
     const panes = Array.from(doc.querySelectorAll("#tool-panes .tool-pane"));
-    ok(panes.length === 5, "5 个面板都在 #tool-panes 内（实际 " + panes.length + "）");
+    ok(panes.length === 6, "6 个面板都在 #tool-panes 内（实际 " + panes.length + "）");
     ok(panes.map((p) => p.dataset.toolPane).join(",") === TABS.join(","),
        "面板顺序与子 tab 顺序对齐（实际 " +
        panes.map((p) => p.dataset.toolPane).join(",") + "）");
@@ -199,7 +199,7 @@ const pane = (doc, key) => doc.querySelector('.tool-pane[data-tool-pane="' + key
     ok(subBtn(doc, "shot").classList.contains("active"), "默认 shot 子 tab active");
     ok(pane(doc, "shot").hidden === false, "shot 面板可见");
     ok(TABS.slice(1).every((k) => pane(doc, k).hidden === true),
-       "其余 4 个面板初始化为 hidden");
+       "其余 5 个面板初始化为 hidden");
     window.close();
   }
 

@@ -1,0 +1,104 @@
+"""backend.controllers.uielements —— 界面元素审查（uiautomator dump）。
+
+对单台设备取一次「界面 hierarchy 树 + 当前截图」，供前端像 Appium Inspector
+那样审查 / 识别当前界面元素。采集是同步请求-响应（一次 dump + 一次截图通常
+1~3 秒），前端用 callApi 等待即可，不走 Worker/事件总线 —— 这样树与图属于同
+一次点击，语义清晰，也免去处理迟到事件覆盖。
+
+设备端 dump 与截图各自都有双通道降级；本模块只负责编排与回传，真正的解析在
+core/ui_dump.py（纯函数，便于单测）。
+"""
+import base64
+import threading
+
+from backend.controller import ScreenCapturer, os
+from core.longpath import long_path, path_isfile
+from core.ui_dump import build_tree, dump_hierarchy, notes_payload
+
+# 同一进程内并发 dump 会争抢设备端 uiautomator 进程；用模块级锁串行化。
+# 单实例 WebApi 下等价于实例锁；多实例（测试）下也安全。
+_UI_DUMP_LOCK = threading.Lock()
+
+
+class UiElementsMixin:
+    """界面元素审查：采集 hierarchy 树 + 截图。"""
+
+    def ui_notes(self):
+        """返回结构化「已知限制 / 优化切入点」清单，供界面展示。"""
+        return {"ok": True, "notes": notes_payload()}
+
+    def ui_dump(self, serial=None, with_image=True):
+        """采集指定设备的界面元素树（含截图 base64）。
+
+        :param serial: 设备序列号；留空时取当前勾选的第一台（前端一般显式传）。
+        :param with_image: 是否同时抓当前截图用于框选；默认 True。
+        :return: dict::
+
+            {
+              "ok": bool,
+              "serial": str,
+              "tree": [...], "flat": [...], "count": int, "rotation": int,
+              "image": base64-png（无图时空串）, "image_name": str,
+              "error": str,            # 采集失败原因
+              "partial": bool,         # 树成功但截图失败（或反之）
+            }
+        """
+        if getattr(self.state, "shutting_down", False):
+            return {"ok": False, "reason": "shutting_down", "error": "程序正在退出"}
+        s = (serial or "").strip()
+        if not s:
+            serials = self._target_serials(None)
+            s = serials[0] if serials else ""
+        if not s:
+            return {"ok": False, "reason": "no_device", "error": "请先勾选一台设备"}
+
+        adb = self._adb_argv()
+        # 串行化：两台设备连点也逐个采，避免争抢设备端 uiautomator
+        with _UI_DUMP_LOCK:
+            xml, dump_err = dump_hierarchy(adb, s)
+            if not xml:
+                return {"ok": False, "serial": s, "reason": "dump_failed",
+                        "error": dump_err, "partial": False,
+                        "tree": [], "flat": [], "count": 0, "rotation": 0,
+                        "image": "", "image_name": ""}
+
+            parsed = build_tree(xml)
+            image, image_name, image_err = "", "", ""
+            if with_image:
+                image, image_name, image_err = self._ui_capture_image(adb, s)
+
+            result = {
+                "ok": True,
+                "serial": s,
+                "tree": parsed["tree"],
+                "flat": parsed["flat"],
+                "count": parsed["count"],
+                "rotation": parsed.get("rotation", 0),
+                "image": image,
+                "image_name": image_name,
+                "error": "",
+                "partial": bool(image_err),
+            }
+            # 树拿到了但截图失败：仍返回树（可看属性），把原因放进 note 让前端提示。
+            if image_err:
+                result["image_error"] = image_err
+            return result
+
+    def _ui_capture_image(self, adb, serial):
+        """抓当前帧截图并读成 base64（复用 ScreenCapturer 的双通道取图）。
+
+        截图写到系统临时目录（save_file=False），不污染用户保存目录。
+        :return: (base64 文本, 文件名, 错误文本)；失败时前两项为空。
+        """
+        save_dir = self._default_save_dir()
+        path, err = ScreenCapturer.screenshot(adb, serial, save_dir, save_file=False)
+        if not path or err or not path_isfile(path):
+            return "", "", err or "截图失败（未生成文件）"
+        try:
+            with open(long_path(path), "rb") as f:
+                data = f.read()
+        except Exception as e:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
+            return "", "", f"读取截图失败：{e}"
+        if not data:
+            return "", "", "截图文件为空"
+        return base64.b64encode(data).decode("ascii"), os.path.basename(path), ""

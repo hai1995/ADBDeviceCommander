@@ -12,6 +12,7 @@ from .perf import PerfMixin
 from .record import RecordMixin
 from .screenshot import ScreenshotMixin
 from .settings import SettingsMixin
+from .uielements import UiElementsMixin
 from .update import UpdateMixin
 
 __all__ = [
@@ -28,4 +29,5 @@ __all__ = [
     "RecordMixin",
     "PerfMixin",
     "FileMixin",
+    "UiElementsMixin",
 ]

@@ -367,6 +367,8 @@
                   aria-selected="false" aria-controls="tool-pane-apk" tabindex="-1">应用安装</button>
           <button class="tool-subtab" id="tool-tab-diag" data-tool-tab="diag" role="tab"
                   aria-selected="false" aria-controls="tool-pane-diag" tabindex="-1">诊断包</button>
+          <button class="tool-subtab" id="tool-tab-ui" data-tool-tab="ui" role="tab"
+                  aria-selected="false" aria-controls="tool-pane-ui" tabindex="-1">元素审查</button>
         </div>
         <div class="tool-panes" id="tool-panes">
 
@@ -582,6 +584,80 @@
             </ul>
           </div>
         </div>
+        </div>
+
+        <!-- ===== 元素审查（Appium Inspector 式：界面树 + 截图框选联动） ===== -->
+        <div class="tool-pane" id="tool-pane-ui" role="tabpanel" aria-labelledby="tool-tab-ui" data-tool-pane="ui" hidden>
+          <div class="tool-card" id="ui-card">
+            <div class="tool-h" id="ui-h">元素审查<span class="panel-sub">UI INSPECTOR</span></div>
+            <div class="tool-body ui-inspector" id="ui-body">
+              <div class="tool-desc">像 Appium Inspector 那样审查当前界面：取一次 <code>uiautomator</code> 元素树 + 当前截图，点树节点高亮截图上的控件，点截图上的框定位到节点。</div>
+              <div class="tool-row ui-top-row">
+                <button id="ui-capture" class="btn accent" data-icon="eye">获取当前界面</button>
+                <label class="chk" title="开启后按设定间隔自动重新采集当前界面"><input type="checkbox" id="ui-auto">自动刷新</label>
+                <select id="ui-interval" class="inp sel-inp" title="自动刷新间隔" aria-label="自动刷新间隔">
+                  <option value="2">2 秒</option>
+                  <option value="3" selected>3 秒</option>
+                  <option value="5">5 秒</option>
+                  <option value="10">10 秒</option>
+                </select>
+                <span id="ui-status" class="tool-result dim" role="status" aria-live="polite">尚未采集</span>
+              </div>
+              <!-- 设备选择：明确指定要审查哪台（多设备时避免歧义） -->
+              <div class="tool-row ui-dev-row">
+                <label class="lbl" for="ui-serial">设备</label>
+                <select id="ui-serial" class="inp sel-inp grow" aria-label="要审查的设备"></select>
+              </div>
+
+              <!-- 主工作区：左树 / 右图 -->
+              <div class="ui-workspace" id="ui-workspace">
+                <div class="ui-tree-pane">
+                  <div class="ui-pane-h">
+                    <span>元素树</span>
+                    <input id="ui-search" class="inp ui-search" type="text" spellcheck="false"
+                           placeholder="过滤：文字 / id / class…" autocomplete="off" aria-label="过滤元素">
+                  </div>
+                  <div class="ui-tree" id="ui-tree" role="tree" aria-label="界面元素树">
+                    <div class="ui-empty" id="ui-empty">点「获取当前界面」开始审查</div>
+                  </div>
+                </div>
+                <div class="ui-screen-pane">
+                  <div class="ui-pane-h">
+                    <span>界面预览</span>
+                    <span id="ui-screen-meta" class="dim ui-screen-meta"></span>
+                  </div>
+                  <div class="ui-screen" id="ui-screen">
+                    <div class="ui-screen-inner" id="ui-screen-inner">
+                      <img id="ui-screen-img" alt="当前界面截图">
+                      <div class="ui-overlay" id="ui-overlay" aria-hidden="true"></div>
+                    </div>
+                    <div class="ui-empty" id="ui-screen-empty">尚无截图</div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 属性面板 -->
+              <div class="ui-props" id="ui-props" hidden>
+                <div class="ui-pane-h">
+                  <span>属性</span>
+                  <div class="ui-prop-actions">
+                    <button id="ui-copy-xpath" class="btn tiny" data-icon="copy" title="复制 XPath">复制 XPath</button>
+                    <button id="ui-copy-attrs" class="btn tiny" data-icon="copy" title="复制全部属性">复制属性</button>
+                  </div>
+                </div>
+                <div class="ui-prop-grid" id="ui-prop-grid"></div>
+                <div class="ui-xpath-row"><code id="ui-xpath"></code></div>
+              </div>
+
+              <!-- 已知限制 / 优化切入点（由后端 ui_notes() 透出，前端渲染） -->
+              <details class="ui-notes" id="ui-notes">
+                <summary>已知限制与后续优化切入点（点开查看）</summary>
+                <div class="ui-notes-body" id="ui-notes-body">
+                  <div class="dim">加载中…</div>
+                </div>
+              </details>
+            </div>
+          </div>
         </div>
 
         </div>

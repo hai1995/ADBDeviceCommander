@@ -1,0 +1,207 @@
+# -*- coding: utf-8 -*-
+"""元素审查（uiautomator dump）测试：XML 解析 / bounds / XPath / 双通道 / API 编排。"""
+from unittest.mock import patch
+
+import pytest
+
+from backend.controller import WebApi
+from core import ui_dump as u
+
+
+def _xml(text_child='text="按钮" resource-id="com.x:id/btn" clickable="true"',
+         bounds="[10,20][110,60]"):
+    return ('<?xml version="1.0" encoding="UTF-8"?>'
+            '<hierarchy rotation="0">'
+            '<node index="0" text="" resource-id="" class="android.widget.FrameLayout" '
+            'package="com.x" content-desc="" checkable="false" checked="false" '
+            'clickable="false" enabled="true" focusable="false" focused="false" '
+            'scrollable="false" long-clickable="false" password="false" selected="false" '
+            'bounds="[0,0][1080,1920]">'
+            '<node index="0" %s class="android.widget.Button" package="com.x" '
+            'content-desc="" checkable="false" checked="false" enabled="true" '
+            'focusable="true" focused="false" scrollable="false" long-clickable="false" '
+            'password="false" selected="false" bounds="%s"/>'
+            '</node></hierarchy>') % (text_child, bounds)
+
+
+# ---------------- extract_xml ----------------
+def test_extract_xml_strips_preamble():
+    raw = 'UI hierchary dumped to: /dev/tty\n' + _xml() + '\ntrailing'
+    out = u.extract_xml(raw.encode("utf-8"))
+    assert out.startswith("<?xml")
+    assert out.endswith("</hierarchy>")
+
+
+def test_extract_xml_none_when_no_hierarchy():
+    assert u.extract_xml(None) == ""
+    assert u.extract_xml("permission denied") == ""
+    assert u.extract_xml("<hierarchy>unclosed") == ""
+
+
+# ---------------- parse_bounds ----------------
+def test_parse_bounds():
+    assert u.parse_bounds("[10,20][110,60]") == (10, 20, 110, 60)
+    assert u.parse_bounds(" [0,0][1,1] ") == (0, 0, 1, 1)
+    assert u.parse_bounds("[-5,-6][7,8]") == (-5, -6, 7, 8)
+    assert u.parse_bounds("") is None
+    assert u.parse_bounds("[1,2]") is None
+    assert u.parse_bounds("garbage") is None
+
+
+# ---------------- build_tree ----------------
+def test_build_tree_structure_and_derived_fields():
+    r = u.build_tree(_xml())
+    assert r["ok"] is True
+    assert r["count"] == 2
+    assert r["rotation"] == 0
+    child = r["flat"][1]
+    assert child["text"] == "按钮"
+    assert child["clickable"] is True
+    assert child["enabled"] is True
+    assert child["bounds_list"] == [10, 20, 110, 60]
+    assert (child["x"], child["y"], child["w"], child["h"]) == (10, 20, 100, 40)
+    assert (child["cx"], child["cy"]) == (60, 40)
+    assert child["order"] == 1
+    assert "com.x:id/btn" in child["xpath"]
+
+
+def test_build_tree_error_paths():
+    assert u.build_tree("")["ok"] is False
+    bad = u.build_tree('<?xml version="1.0"?><hierarchy><node broken')
+    assert bad["ok"] is False
+    assert "解析失败" in bad["error"]
+
+
+def test_build_tree_escaped_text():
+    r = u.build_tree(_xml(text_child='text="A&amp;B &lt;x&gt;"'))
+    assert r["flat"][1]["text"] == "A&B <x>"
+
+
+def test_xpath_uses_index_when_no_id_or_class():
+    node = {"class": "", "resource-id": "", "index": "3"}
+    xp = u.xpath_for(node)
+    assert xp.endswith("node[@index='3']")
+
+
+# ---------------- dump 双通道 ----------------
+def test_dump_hierarchy_tty_first():
+    with patch.object(u, "dump_via_tty", return_value=("<hierarchy/>", "")), \
+         patch.object(u, "dump_via_file") as file:
+        xml, err = u.dump_hierarchy("adb", "S1")
+        assert xml == "<hierarchy/>"
+        assert err == ""
+        file.assert_not_called()
+
+
+def test_dump_hierarchy_falls_back_to_file():
+    with patch.object(u, "dump_via_tty", return_value=(None, "tty bad")), \
+         patch.object(u, "dump_via_file", return_value=("<hierarchy/>", "")):
+        xml, err = u.dump_hierarchy("adb", "S1")
+        assert xml == "<hierarchy/>"
+        assert err == ""
+
+
+def test_dump_hierarchy_both_fail_message():
+    with patch.object(u, "dump_via_tty", return_value=(None, "原因甲")), \
+         patch.object(u, "dump_via_file", return_value=(None, "原因乙")):
+        xml, err = u.dump_hierarchy("adb", "S1")
+        assert xml is None
+        assert "原因甲" in err and "原因乙" in err
+
+
+def test_dump_via_file_runs_commands_in_order():
+    calls = []
+    def fake_run(argv, timeout=15):
+        calls.append(argv)
+        if "dump" in argv:
+            return ("UI hierchary dumped to: /sdcard/window_dump.xml", "", 0)
+        if "cat" in argv:
+            return (_xml(), "", 0)
+        return ("", "", 0)  # rm
+    with patch.object(u, "_run", side_effect=fake_run):
+        xml, err = u.dump_via_file("adb", "S1")
+        assert xml.startswith("<?xml")
+        assert err == ""
+    assert calls[0][-1] == "/sdcard/window_dump.xml"
+    assert "cat" in calls[1]
+    assert "rm" in calls[2]       # 临时文件清理（rm -f path）
+
+
+def test_dump_error_hints():
+    assert "权限" in u._dump_error_text("", "Permission denied")
+    assert "uiautomator" in u._dump_error_text("java.lang.RuntimeException", "")
+    assert u._dump_error_text("some random output", "") == ""
+
+
+# ---------------- notes ----------------
+def test_notes_payload_stable_ids():
+    notes = u.notes_payload()
+    ids = [n["id"] for n in notes]
+    assert len(ids) >= 6
+    assert len(set(ids)) == len(ids)
+    for n in notes:
+        assert n["topic"] and n["detail"] and n["angle"]
+    notes[0]["id"] = "mutated"
+    assert u.notes_payload()[0]["id"] != "mutated"   # 返回的是拷贝
+
+
+# ---------------- API 编排 ----------------
+@pytest.fixture
+def api():
+    return WebApi(auto_update=False)
+
+
+def test_ui_notes_api(api):
+    r = api.ui_notes()
+    assert r["ok"] is True
+    assert len(r["notes"]) >= 6
+
+
+def test_ui_dump_no_device(api):
+    r = api.ui_dump("")
+    assert r["ok"] is False and r["reason"] == "no_device"
+
+
+def test_ui_dump_success_with_image(api):
+    with patch("backend.controllers.uielements.dump_hierarchy", return_value=(_xml(), "")), \
+         patch.object(api, "_target_serials", return_value=["S1"]), \
+         patch.object(api, "_adb_argv", return_value="adb"), \
+         patch.object(api, "_ui_capture_image", return_value=("QUJD", "shot.png", "")):
+        r = api.ui_dump("S1")
+    assert r["ok"] is True
+    assert r["serial"] == "S1"
+    assert r["count"] == 2
+    assert r["image"] == "QUJD"
+    assert r["image_name"] == "shot.png"
+    assert r["partial"] is False
+    assert r["flat"][1]["text"] == "按钮"
+
+
+def test_ui_dump_dump_failure(api):
+    with patch("backend.controllers.uielements.dump_hierarchy", return_value=(None, "权限不足")), \
+         patch.object(api, "_target_serials", return_value=["S1"]), \
+         patch.object(api, "_adb_argv", return_value="adb"):
+        r = api.ui_dump("S1")
+    assert r["ok"] is False and r["reason"] == "dump_failed"
+    assert "权限不足" in r["error"]
+
+
+def test_ui_dump_partial_when_image_fails(api):
+    with patch("backend.controllers.uielements.dump_hierarchy", return_value=(_xml(), "")), \
+         patch.object(api, "_target_serials", return_value=["S1"]), \
+         patch.object(api, "_adb_argv", return_value="adb"), \
+         patch.object(api, "_ui_capture_image", return_value=("", "", "截图失败")):
+        r = api.ui_dump("S1")
+    assert r["ok"] is True           # 树成功，仍可用
+    assert r["partial"] is True
+    assert r["image"] == ""
+    assert r["image_error"] == "截图失败"
+
+
+def test_ui_dump_targets_first_when_serial_empty(api):
+    with patch("backend.controllers.uielements.dump_hierarchy", return_value=(_xml(), "")), \
+         patch.object(api, "_target_serials", return_value=["S9"]), \
+         patch.object(api, "_adb_argv", return_value="adb"), \
+         patch.object(api, "_ui_capture_image", return_value=("", "", "no image")):
+        r = api.ui_dump("")
+    assert r["ok"] is True and r["serial"] == "S9"
