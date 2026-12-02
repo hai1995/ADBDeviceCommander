@@ -123,7 +123,10 @@ jobs:
 
       - name: 前端依赖（jsdom）
         working-directory: tests/frontend
-        run: npm install --no-audit --no-fund
+        # 用 npm ci 按 package-lock.json 精确安装（比 install 更可复现、少一次
+        # 依赖树解析请求）。GitHub runner 偶发 ECONNRESET 会让 npm install 直接
+        # 失败——这里开启 npm 内置的网络重试（指数退避），把偶发抖动自动吞掉。
+        run: npm ci --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=60000
 
       - name: 前端单测
         working-directory: tests/frontend

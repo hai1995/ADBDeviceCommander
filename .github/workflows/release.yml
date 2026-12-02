@@ -206,7 +206,9 @@ jobs:
 
       - name: 前端依赖（jsdom）
         working-directory: tests/frontend
-        run: npm install --no-audit --no-fund
+        # 与 build.yml 保持一致：npm ci 按锁文件精确安装，并开启网络重试
+        # 吞掉 runner 偶发的 ECONNRESET。
+        run: npm ci --no-audit --no-fund --fetch-retries=5 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=60000
 
       - name: 前端单测
         working-directory: tests/frontend
