@@ -5,9 +5,11 @@ import uuid
 from typing import ClassVar
 
 from backend.controller import (
+    get_pref,
     os,
     push_timeout_for,
     safe_name,
+    save_prefs,
     subprocess,
     sys,
     threading,
@@ -549,11 +551,23 @@ class FileMixin:
         if not serial:
             self._push_status("warn", "⚠ 请先在左侧勾选一台设备（文件上传需要目标设备）")
             return {"ok": False, "reason": "no_device"}
+        # 对话框初始目录用上次记住的本地目录（失效时 _open_dialog 自行回退程序
+        # 目录），避免每次上传都从默认位置重新翻。
+        last_dir = get_pref("file_upload_dir", "") or ""
         paths = self._open_dialog((("所有文件", "*.*"),), "选择要上传的文件",
-                                  multiple=True)
+                                  multiple=True, directory=last_dir)
         # 取消是正常操作，静默返回 —— 用户自己按的「取消」，不该再弹一条红字。
         if not paths:
             return {"ok": False, "reason": "cancelled"}
+        # 记住本次所选文件的目录，供下次上传定位。只取第一个文件的父目录：
+        # 多选时文件可能散落在不同目录，以用户最先看到的那个为准即可。
+        # 写配置失败不影响上传本身，故不捕获异常之外的分支、也不打断流程。
+        try:
+            remembered = os.path.dirname(paths[0])
+            if remembered and remembered != last_dir:
+                save_prefs({"file_upload_dir": remembered})
+        except Exception:  # noqa: BLE001  记不住目录不该让上传失败
+            pass
         directory = (remote_dir or "/sdcard").rstrip("/") or "/"
         items = []
         for local in paths:

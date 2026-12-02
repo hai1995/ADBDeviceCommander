@@ -3575,6 +3575,31 @@ def test_import_dialog_accepts_plain_string_path(monkeypatch, tmp_path):
     assert any(c.get("id") == "u_str" for c in api.state.commands)
 
 
+def test_open_dialog_uses_given_directory(monkeypatch, tmp_path):
+    """_open_dialog 的 directory 参数：存在的目录原样传给 create_file_dialog。"""
+    _fake_webview(monkeypatch)
+    api = _make_api()
+    win = _DialogWindow([str(tmp_path / "x.bin")])
+    api.window = win
+    d = str(tmp_path)
+    got = api._open_dialog((("所有文件", "*.*"),), "选文件", multiple=True, directory=d)
+    assert got == [str(tmp_path / "x.bin")]
+    # 第一次调用（无 TypeError 兜底）的 kw 里应带着初始目录
+    assert win.calls[0][1].get("directory") == d, win.calls
+
+
+def test_open_dialog_falls_back_when_dir_missing(monkeypatch, tmp_path):
+    """directory 失效（换电脑 / 手改配置）时回退程序目录，不让对话框打不开。"""
+    _fake_webview(monkeypatch)
+    api = _make_api()
+    win = _DialogWindow([str(tmp_path / "x.bin")])
+    api.window = win
+    api._open_dialog((("所有文件", "*.*"),), "选文件", multiple=True,
+                     directory=str(tmp_path / "does_not_exist_xyz"))
+    from core.constants import program_dir
+    assert win.calls[0][1].get("directory") == str(program_dir()), win.calls
+
+
 def test_import_commands_normalizes_numeric_id(monkeypatch):
     """备份里 `"id": 1`（数字）要与内存态的 "1" 视为同一条。
 
@@ -4294,15 +4319,20 @@ def test_file_upload_pick_returns_items_without_starting_workers(monkeypatch):
     推了 done，那条事件没有对应项可更新、被前端丢掉，界面永远停在 0%。
     """
     api = _make_api()
-    monkeypatch.setattr(
-        api, "_open_dialog",
-        lambda pairs, label="", multiple=False: ["/data/big.bin"])
+    patch_ctrl(monkeypatch, "get_pref", lambda k, d=None: d)   # 无记住目录
+    patch_ctrl(monkeypatch, "save_prefs", lambda patch: {"ok": True})
+    seen = {}
+    def fake_open(pairs, label="", multiple=False, directory=None):
+        seen["directory"] = directory
+        return ["/data/big.bin"]
+    monkeypatch.setattr(api, "_open_dialog", fake_open)
     spawned = []
     monkeypatch.setattr(
         api, "_file_op",
         lambda *a, **kw: spawned.append(a) or {"ok": True})
 
     r = api.file_upload_pick("A1", "/sdcard/Download/")
+    assert seen["directory"] == "", "无记住目录时对话框用空串（_open_dialog 回退程序目录）"
 
     assert r["ok"] is True, r
     assert len(r["items"]) == 1, r
@@ -4317,9 +4347,48 @@ def test_file_upload_pick_returns_items_without_starting_workers(monkeypatch):
 def test_file_upload_pick_cancel_is_silent(monkeypatch):
     """取消选择要回 cancelled（前端静默），不能当失败弹红条。"""
     api = _make_api()
+    patch_ctrl(monkeypatch, "get_pref", lambda k, d=None: d)
+    patch_ctrl(monkeypatch, "save_prefs", lambda patch: {"ok": True})
     monkeypatch.setattr(api, "_open_dialog", lambda *a, **kw: [])
     assert api.file_upload_pick("A1", "/sdcard") == {"ok": False,
                                                      "reason": "cancelled"}
+
+
+def test_file_upload_pick_remembers_last_dir(monkeypatch):
+    """上传记住上次目录：对话框用记住的路径起、选定后把新目录写回配置。"""
+    api = _make_api()
+    patch_ctrl(monkeypatch, "get_pref",
+               lambda k, d=None: "/data/projects" if k == "file_upload_dir" else d)
+    saved = []
+    patch_ctrl(monkeypatch, "save_prefs", lambda patch: saved.append(patch) or {"ok": True})
+    seen = {}
+    def fake_open(pairs, label="", multiple=False, directory=None):
+        seen["directory"] = directory
+        return ["/data/projects/sub/apk/A.apk", "/data/projects/sub/apk/B.apk"]
+    monkeypatch.setattr(api, "_open_dialog", fake_open)
+    monkeypatch.setattr(api, "_file_op", lambda *a, **kw: {"ok": True})
+
+    r = api.file_upload_pick("A1", "/sdcard")
+
+    assert r["ok"] is True, r
+    assert seen["directory"] == "/data/projects", "对话框初始目录 = 上次记住的目录"
+    assert len(saved) == 1 and saved[0].get("file_upload_dir") == "/data/projects/sub/apk", \
+        "选定后把文件所在目录写回配置（多选取第一个文件的父目录）"
+
+
+def test_file_upload_pick_no_rewrite_when_dir_unchanged(monkeypatch):
+    """所选目录与记住的相同时不重复写配置（避免每次上传都落盘一次）。"""
+    api = _make_api()
+    patch_ctrl(monkeypatch, "get_pref",
+               lambda k, d=None: "/data/same" if k == "file_upload_dir" else d)
+    saved = []
+    patch_ctrl(monkeypatch, "save_prefs", lambda patch: saved.append(patch) or {"ok": True})
+    monkeypatch.setattr(api, "_open_dialog",
+                        lambda *a, **kw: ["/data/same/x.bin"])
+    monkeypatch.setattr(api, "_file_op", lambda *a, **kw: {"ok": True})
+
+    assert api.file_upload_pick("A1", "/sdcard")["ok"] is True
+    assert saved == [], "目录没变就不写配置"
 
 
 def test_file_upload_path_pushes_with_real_percent(monkeypatch):

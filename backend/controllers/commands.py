@@ -25,7 +25,7 @@ from backend.controller import (
 )
 from core.commands import ensure_unique_ids
 from core.constants import is_usable
-from core.longpath import long_path
+from core.longpath import long_path, path_isdir
 
 
 class CommandMixin:
@@ -202,11 +202,15 @@ class CommandMixin:
         # 新版：拼成 '描述 (*.ext)' 字符串
         return tuple(f"{desc} ({ext})" for desc, ext in pairs)
 
-    def _open_dialog(self, pairs, label="", multiple=False):
+    def _open_dialog(self, pairs, label="", multiple=False, directory=None):
         """弹原生「打开文件」对话框，返回选中文件路径；取消 / 不可用返回空串。
 
         统一收口各版本的 create_file_dialog 签名差异与取消语义，调用方只需
         判断返回是否为空。
+
+        `directory` 是对话框的初始目录；None（默认）= 程序目录。上传页传入记住
+        的上次目录，避免每次都从默认位置重新翻。调用方需确保传进来的路径是
+        存在的目录（见 file_upload_pick 里的 path_isdir 校验）。
 
         `multiple=True` 时返回**路径列表**（取消 / 不可用为 `[]`）。上传走这条路
         而不是 `<input type=file>`：浏览器控件只给 File 对象、拿不到本地路径，
@@ -231,7 +235,9 @@ class CommandMixin:
             self._push_status("warn", "⚠ 当前环境不支持原生文件对话框")
             return empty
         ft = self._dialog_types(pairs)
-        directory = str(program_dir())
+        # 初始目录：调用方记住的目录优先；没给 / 失效则回退程序目录。
+        if not directory or not path_isdir(directory):
+            directory = str(program_dir())
         try:
             files = win.create_file_dialog(
                 webview.OPEN_DIALOG, directory=directory,
