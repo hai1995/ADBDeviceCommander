@@ -253,7 +253,7 @@ html { scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent; 
   box-shadow: 0 8px 24px rgba(3, 8, 14, .45), 0 1px 0 rgba(52, 224, 234, .05);
   position: relative; z-index: 10;
 }
-.tabs { display: flex; gap: 4px; flex: 1; align-items: flex-end; }
+.tabs { display: flex; gap: 4px; flex: 1; align-items: flex-end; position: relative; }
 .tab-btn {
   position: relative; display: inline-flex; align-items: center; gap: 9px;
   height: 38px; margin-bottom: -1px; padding: 0 16px;
@@ -295,6 +295,50 @@ html { scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent; 
   background: linear-gradient(180deg, rgba(10, 154, 168, .16), rgba(10, 154, 168, .03));
   border-color: var(--line-strong);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .9), 0 -2px 12px rgba(10, 154, 168, .10);
+}
+
+/* ---------------- 滑动式选中指示器（Sliding Active Indicator）----------------
+   切换主 tab 时，高亮背景在这块独立的浮层上平滑滑到目标页签，而不是在每个
+   tab 自身「这边消失、那边冒出」。做法：
+     · #tabs 设 position:relative 作定位上下文；.tab-slider 绝对定位其上；
+     · JS 量出当前 active 按钮的 offsetLeft/offsetWidth，写进 transform/width；
+     · transform/width 带过渡，于是换位是一次连续滑动；
+     · .tabs.has-slider 时把各按钮自身的 active 背景/底线关掉，由浮层统一呈现，
+       避免「按钮旧高亮 + 浮层高亮」两套叠加。JS 未接管（has-slider 未挂）时，
+       上面各 .tab-btn.active 规则照常生效，退化成原来的瞬时高亮，纯 CSS 也可看。 */
+.tab-slider {
+  position: absolute; left: 0; bottom: -1px; height: 38px; width: 0;
+  background: linear-gradient(180deg, rgba(52, 224, 234, .15), rgba(52, 224, 234, .02));
+  border: 1px solid var(--line-strong); border-bottom: none;
+  border-radius: var(--r-md) var(--r-md) 0 0;
+  box-shadow: inset 0 1px 0 rgba(52, 224, 234, .28), 0 -2px 14px rgba(52, 224, 234, .10);
+  pointer-events: none; z-index: 0; opacity: 0;
+  transform: translateX(0);
+  transition: transform var(--dur-base) var(--ease-out),
+              width var(--dur-base) var(--ease-out),
+              opacity var(--dur-fast) ease;
+}
+/* 底缘导能线跟着浮层走（原来画在 .tab-btn.active::after 上） */
+.tab-slider::after {
+  content: ""; position: absolute; left: 14px; right: 14px; bottom: -1px; height: 2px;
+  background: var(--accent); border-radius: 2px;
+  box-shadow: 0 0 10px var(--accent-glow), 0 0 2px var(--accent);
+}
+/* JS 接管后：按钮自己不再画 active 背景与底线，交给滑动浮层，避免双层高亮。
+   文字色仍由 .tab-btn.active 控制（颜色瞬切/短过渡，不影响「背景滑动」观感）。 */
+.tabs.has-slider .tab-btn.active {
+  background: transparent; border-color: transparent; box-shadow: none;
+}
+.tabs.has-slider .tab-btn.active::after { display: none; }
+/* 按钮文字需盖在浮层之上（浮层 z-index:0，按钮默认是 auto，这里显式抬起） */
+.tabs.has-slider .tab-btn { z-index: 1; }
+:root[data-theme="light"] .tab-slider {
+  background: linear-gradient(180deg, rgba(10, 154, 168, .16), rgba(10, 154, 168, .03));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .9), 0 -2px 12px rgba(10, 154, 168, .10);
+}
+/* 尊重「减少动画」：关掉滑动补间，指示器仍瞬时到位（功能不变） */
+@media (prefers-reduced-motion: reduce) {
+  .tab-slider { transition: none !important; }
 }
 /* 浅色主题下内置命令卡必须换色：
    默认的 #bff3f7 淡青色文字在浅色背景 (#eef1f5) 上对比度 < 2:1，几乎看不清；
@@ -1073,8 +1117,11 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
   border: 1px solid var(--line); border-radius: 999px;
   padding: 5px 12px; cursor: pointer;
   font: 500 var(--fs-md)/1 var(--font-body);
+  /* transform 进过渡：拖起时 scale 平滑抬起，松手时平滑落回新槽位（自然落位）。
+     其余项让位走 WAAPI 的 FLIP，不受这里影响。 */
   transition: background var(--dur-fast) ease, color var(--dur-fast) ease,
-              border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
+              border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease,
+              transform var(--dur-base) var(--ease-out);
 }
 .cmd-chip:hover {
   color: var(--accent); background: var(--accent-soft);
@@ -1514,8 +1561,12 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
   border: 1px solid var(--line); background: var(--surface);
   color: var(--muted); cursor: pointer;
   font: 600 var(--fs-md)/1 var(--font-display); letter-spacing: .06em;
+  /* opacity/transform 进过渡：拖起时半透明抬起、松手平滑落回（自然落位）；
+     其余子 tab 让位走 WAAPI 的 FLIP。 */
   transition: background var(--dur-fast) ease, color var(--dur-fast) ease,
-              border-color var(--dur-fast) ease;
+              border-color var(--dur-fast) ease,
+              opacity var(--dur-base) var(--ease-out),
+              transform var(--dur-base) var(--ease-out);
 }
 .tool-subtab:hover { color: var(--text); border-color: var(--line-strong); }
 .tool-subtab.active {
@@ -1530,7 +1581,10 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
 }
 .tool-subtab .tool-grip svg { width: 12px; height: 14px; display: block; fill: currentColor; }
 .tool-subtab:hover .tool-grip { color: var(--accent); opacity: 1; }
-.tool-subtab.is-dragging { opacity: .5; }
+.tool-subtab.is-dragging {
+  opacity: .5; transform: scale(1.05);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .45); z-index: 5;
+}
 /* 子 tab 内容面板：同一时刻只显示一个 */
 .tool-panes { display: block; min-height: 0; }
 .tool-pane { display: block; }
@@ -1914,7 +1968,10 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
   display: inline-flex; align-items: center; gap: 2px;
   background: rgba(255, 255, 255, .06); border: 1px solid var(--line);
   border-radius: var(--r-sm); padding: 0 4px 0 0; overflow: hidden;
-  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease;
+  /* opacity 进过渡：拖起时半透明、松手平滑落回（自然落位）；
+     其余 chip 让位走 WAAPI 的 FLIP。 */
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease,
+              opacity var(--dur-base) var(--ease-out);
 }
 .fav-chip:hover { background: var(--accent-soft); border-color: var(--accent-deep); }
 .fav-chip .fav-go {

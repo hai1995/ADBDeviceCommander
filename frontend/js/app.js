@@ -23,7 +23,7 @@
     statusModal: $("status-modal"), statusModalClose: $("status-modal-close"),
     cmdInput: $("cmd-input"), overlay: $("overlay"),
     keepInput: $("keep-input"),
-    tabs: $("tabs"),
+    tabs: $("tabs"), tabSlider: $("tab-slider"),
     // 主题切换（深 / 浅 / 随系统）：三态分段控件，落盘 config.json 的 theme
     themeSwitch: $("theme-switch"),
     // logcat
@@ -333,9 +333,42 @@
     return null;
   }
 
-  // 拖动排序中的源 chip（仅本次拖拽内有效）。用 data-idx 定位而不是持有对象
-  // 引用——渲染会重建 DOM，索引才是与 fileFavPaths 对齐的稳定身份。
+  /* ---------------- 拖拽排序的让位动画（FLIP） ----------------
+     拖起一项后，指针扫过兄弟项会触发一次 insertBefore 换位。若直接换，兄弟项是
+     「瞬间跳」到新位置的，看着生硬。这里在换位前后各量一次兄弟项位置，用 Web
+     Animations API 把它们从旧位平滑滑到新位（FLIP：First/Last/Invert/Play）：
+       · dragged 是被拖的那一项——它保持「抬起」态（放大 / 半透明），不参与让位；
+       · .fav-add 这类非数据项也排除；
+       · jsdom 没有 Element.animate、或用户偏好减少动画时，只做换位不放动画，
+         DOM 顺序与所有排序逻辑完全不受影响。 */
+  function animateReorder(container, dragged, mutate) {
+    if (!container) { mutate(); return; }
+    const siblings = Array.from(container.children).filter(
+      (el) => el !== dragged && el.nodeType === 1 &&
+              !el.classList.contains("fav-add"));
+    const canAnimate =
+      typeof Element !== "undefined" &&
+      typeof Element.prototype.animate === "function" &&
+      !(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+    const first = canAnimate ? siblings.map((el) => el.getBoundingClientRect()) : null;
+    mutate();   // 真正换位：必须在量完 First 之后同步执行
+    if (!canAnimate) return;
+    siblings.forEach((el, i) => {
+      const r0 = first[i], r1 = el.getBoundingClientRect();
+      const dx = r0.left - r1.left, dy = r0.top - r1.top;
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+      el.animate(
+        [{ transform: "translate(" + dx + "px," + dy + "px)" },
+         { transform: "translate(0,0)" }],
+        { duration: 260, easing: "cubic-bezier(.16,1,.3,1)" }
+      );
+    });
+  }
+
+  // 常用路径拖动排序：fileFavDragIdx 是与 fileFavPaths 对齐的稳定索引；
+  // fileFavDragEl 是本次拖拽正被拿起的 chip 元素（dragover 里要实时移动它让位）。
   let fileFavDragIdx = null;
+  let fileFavDragEl = null;
   function renderFileFavChips() {
     const box = els.fileFavChips;
     if (!box || !Array.isArray(fileFavPaths)) return;
@@ -351,9 +384,12 @@
         ? (item.alias + " → " + p + "（拖动可排序）")
         : (p + "（拖动可排序）");
 
-      // 拖拽事件：源记索引，目标高亮，drop 时把源项移到目标位置
+      // 拖拽事件：源记索引 + 元素引用；拖动中「实时让位」——被拿起的 chip 跟随
+      // 指针插到目标前/后，其余 chip 由 animateReorder 平滑滑开（主动腾出空位）；
+      // drop 时按 DOM 里的最终顺序落盘。`..` 式的「松手才跳」不再出现。
       chip.addEventListener("dragstart", (e) => {
         fileFavDragIdx = idx;
+        fileFavDragEl = chip;
         chip.classList.add("dragging");
         try {
           e.dataTransfer.effectAllowed = "move";
@@ -364,21 +400,36 @@
         chip.classList.remove("dragging");
         box.querySelectorAll(".drag-over").forEach((el) => el.classList.remove("drag-over"));
         fileFavDragIdx = null;
+        fileFavDragEl = null;
       });
       chip.addEventListener("dragover", (e) => {
-        if (fileFavDragIdx === null || fileFavDragIdx === idx) return;
+        if (!fileFavDragEl || chip === fileFavDragEl) return;
         e.preventDefault();
         try { e.dataTransfer.dropEffect = "move"; } catch (_) {}
-        chip.classList.add("drag-over");
+        // 指针落在目标中线右侧 → 插到其后，否则插到其前。jsdom 无布局信息
+        // （rect.width=0）时默认插到目标之后，保持可测、且符合「拖到末尾」直觉。
+        const r = chip.getBoundingClientRect();
+        const after = (r && r.width > 0 && typeof e.clientX === "number")
+          ? e.clientX > r.left + r.width / 2
+          : true;
+        // 已在目标相邻位置：不反复 insertBefore，避免拖动抖动
+        if (after ? chip.nextSibling === fileFavDragEl
+                  : chip.previousSibling === fileFavDragEl) return;
+        animateReorder(box, fileFavDragEl, () => {
+          box.insertBefore(fileFavDragEl, after ? chip.nextSibling : chip);
+        });
       });
       chip.addEventListener("dragleave", () => chip.classList.remove("drag-over"));
       chip.addEventListener("drop", (e) => {
         e.preventDefault();
-        chip.classList.remove("drag-over");
-        if (fileFavDragIdx === null || fileFavDragIdx === idx) return;
-        const moved = fileFavPaths.splice(fileFavDragIdx, 1)[0];
-        fileFavPaths.splice(idx, 0, moved);
+        if (!fileFavDragEl) return;
+        // 拖动中 DOM 已实时让位；这里按最终 DOM 顺序重建数据并落盘。
+        // data-idx 指向渲染时的 fileFavPaths 元素，拖动期间数据未变，映射稳定。
+        const order = Array.from(box.querySelectorAll(".fav-chip:not(.fav-add)"))
+          .map((el) => fileFavPaths[Number(el.dataset.idx)]).filter(Boolean);
+        fileFavPaths = order;
         fileFavDragIdx = null;
+        fileFavDragEl = null;
         renderFileFavChips(); _persistFileFavPaths();
       });
 
@@ -1539,6 +1590,9 @@
     // 要按已勾选的设备渲染目标设备条，切到「设备指令」要求指令卡已经画好。
     // 设备勾选态若还没下发，devices 事件到达时 renderPerfDev 会再补一次。
     restoreMainTab(p.settings && p.settings.main_active_tab);
+    // 上面若恢复的就是默认页（或 key 失效），restoreMainTab 会提前返回、不经过
+    // switchMainTab，指示器还没定位。这里兜底瞬时归位一次，确保首屏就有滑动层。
+    moveTabSlider(false);
     // ---- 以下两件改由「切到对应 tab 时才做」（见 prepareTab / TAB_PREPARE）----
     //
     // ① 按包过滤的下拉要打设备（pm list packages -3），1~3 秒。此前它在 boot
@@ -2510,7 +2564,10 @@
     if (!over || over === drag.chip || over.parentElement !== drag.wrap) return;
     const r = over.getBoundingClientRect();
     const after = x > r.left + r.width / 2;   // 落点在中线右侧 → 插到它后面
-    drag.wrap.insertBefore(drag.chip, after ? over.nextSibling : over);
+    // 换位时其余卡片主动让位（FLIP 平滑滑开），被拖的这张保持抬起态不参与。
+    animateReorder(drag.wrap, drag.chip, () => {
+      drag.wrap.insertBefore(drag.chip, after ? over.nextSibling : over);
+    });
   }
 
   function onCmdPointerUp() {
@@ -2519,10 +2576,11 @@
     if (!drag.active) { endCmdDrag(false); return; }   // 短按 = 普通点击，交给 click
     const ids = Array.from(drag.wrap.querySelectorAll(".cmd-chip"))
       .map((el) => el.dataset.cmdId).filter(Boolean);
-    endCmdDrag(false);
+    endCmdDrag(false);   // 移除抬起态：transform 过渡让卡片平滑落回新槽位
     cmdClickGuard = Date.now() + 350;
     saveCmdGroupOrder(ids);
-    applyCmdFilter();   // 按新的 cmd_order 重排重绘（顺序与落盘结果一致）
+    // 不再 applyCmdFilter 全量重绘：拖动中 insertBefore 已把 DOM 排成最终顺序，
+    // 重绘会销毁被拖卡片、抹掉刚触发的落位过渡。计数不随排序变化，无需刷新。
     pushStatus("info", "✓ 指令顺序已保存（长按卡片可再次调整）");
   }
 
@@ -4766,19 +4824,30 @@
     const after = sameRow
       ? (ev.clientX || 0) > r.left + r.width / 2
       : cy > r.top + r.height / 2;
-    bar.insertBefore(d.tab, after ? over.nextSibling : over);
+    // 换位时其余子 tab 主动让位（FLIP 平滑滑开），被拖的这颗保持抬起态。
+    animateReorder(bar, d.tab, () => {
+      bar.insertBefore(d.tab, after ? over.nextSibling : over);
+    });
   }
   function onToolTabPointerUp() {
     const d = toolTabDrag;
     if (!d) return;
     if (!d.active) { endToolTabDrag(); return; }   // 短按 = 普通切换，交给 click
     const tab = d.tab;
-    endToolTabDrag();
+    endToolTabDrag();   // 移除抬起态：transform/opacity 过渡让子 tab 平滑落回
     toolTabClickGuard = Date.now() + 350;
     saveToolTabOrder();
-    // 面板 DOM 跟着按钮一起重排：两者始终一一对应，后续按 key 查找也不会错位
-    applyToolTabOrder();
-    // 重排会移动节点、把焦点丢掉：还给被拖的那颗，键盘用户能接着用方向键
+    // 按钮顺序拖动中已 insertBefore 就位。这里只按按钮当前顺序同步面板，不再
+    // appendChild 按钮——那会把刚落位、过渡进行中的按钮节点搬走，打断落位动画。
+    const panes = document.getElementById("tool-panes");
+    const bar = document.getElementById("tool-subtabs");
+    if (panes && bar) {
+      Array.from(bar.querySelectorAll(".tool-subtab")).forEach((b) => {
+        const p = toolTabPane(b.dataset.toolTab);
+        if (p) panes.appendChild(p);
+      });
+    }
+    // 焦点兜底：节点未搬动时通常仍在这颗上；若丢了则还给被拖的那颗
     restoreToolTabFocus(tab);
     pushStatus("info", "✓ 工具顺序已保存（长按子 tab 可再次调整）");
   }
@@ -8623,6 +8692,27 @@
     return (btn && btn.textContent) || key;
   }
 
+  /* 把滑动指示器移到当前 active 页签底下。
+     #tabs 是 position:relative 定位上下文，按钮的 offsetLeft/offsetWidth 即相对它。
+     animate=false 时临时关掉 transition 瞬时归位，用于首屏与窗口尺寸变化——否则
+     页面一打开指示器会从 0 滑过来、缩放窗口时会拖着一条动画尾巴。归位后强制回流
+     再恢复过渡，保证「这一次」瞬时、之后的切换照常滑动。 */
+  function moveTabSlider(animate) {
+    const nav = els.tabs, slider = els.tabSlider;
+    if (!nav || !slider) return;
+    const active = nav.querySelector(".tab-btn.active");
+    if (!active) { slider.style.opacity = "0"; return; }
+    nav.classList.add("has-slider");   // JS 已接管：按钮自身高亮交给浮层呈现
+    if (!animate) slider.style.transition = "none";
+    slider.style.width = active.offsetWidth + "px";
+    slider.style.transform = "translateX(" + active.offsetLeft + "px)";
+    slider.style.opacity = "1";
+    if (!animate) {
+      void slider.offsetWidth;         // 强制回流，锁定瞬时位置
+      slider.style.transition = "";
+    }
+  }
+
   function switchMainTab(key, opts) {
     const keys = mainTabKeys();
     if (!keys.length) return;
@@ -8632,6 +8722,8 @@
       b.classList.toggle("active", b.dataset.tab === key));
     document.querySelectorAll(".tab").forEach((t) =>
       t.classList.toggle("active", t.dataset.tab === key));
+    // 高亮背景平滑滑到新页签（启动恢复走 persist:false，用瞬时归位避免开场滑动）
+    moveTabSlider(!(opts && opts.persist === false));
     // 性能页的 canvas 在隐藏时尺寸为 0，切回来必须重画一次，
     // 否则会留下一张空位图（监控仍在跑，但曲线一片空白）。
     if (key === "perf") { renderPerfDev(); queuePerfDraw(); }
@@ -9720,6 +9812,13 @@
     // 窗口尺寸变化时性能曲线要重算像素尺寸（canvas 位图不会自动跟着 CSS 拉伸，
     // 不重画会变模糊或被裁切）。
     window.addEventListener("resize", queuePerfDraw);
+    // 顶部滑动指示器按当前 active 页签的几何尺寸定位：窗口缩放会改变页签宽度/位置，
+    // 必须瞬时重新测量（不能带动画，否则缩放时拖着一条尾巴）。
+    window.addEventListener("resize", () => moveTabSlider(false));
+    // 字体异步就绪后字宽可能变化，重新量一次，避免指示器比文字窄/宽一点。
+    if (document.fonts && document.fonts.ready && typeof document.fonts.ready.then === "function") {
+      document.fonts.ready.then(() => moveTabSlider(false)).catch(() => {});
+    }
   }
 
   function firstSelected() { return firstChecked(); }

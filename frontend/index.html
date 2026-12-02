@@ -60,6 +60,9 @@
     <!-- 应用名由原生标题栏展示，此处不再重复（v2026.1014.1545 去重）；
          版本号见「关于」页。 -->
     <nav class="tabs" id="tabs">
+      <!-- 滑动式选中指示器：高亮背景在这一层上平滑滑到目标页签，而非瞬间闪现。
+           几何位置由 JS 按当前 active 按钮测量后写入 transform/width。 -->
+      <span class="tab-slider" id="tab-slider" aria-hidden="true"></span>
       <button class="tab-btn active" data-tab="cmd">设备指令</button>
       <button class="tab-btn" data-tab="tools">工具</button>
       <button class="tab-btn" data-tab="perf">性能监控</button>
