@@ -12,7 +12,6 @@ import pytest
 
 import core.prefs as prefs
 from backend.controller import WebApi
-from backend.controllers import settings as settings_mod
 from conftest import patch_ctrl
 
 
@@ -126,7 +125,7 @@ def test_add_dedupe_and_nonexistent(api, sdk_dirs, monkeypatch):
     second = api.adb_path_add(b)
     assert second["added"] is True and len(second["paths"]) == 2
     # 不存在的路径 / 没 adb 的目录
-    assert api.adb_path_add(str(tmp := a + "_missing"))["reason"] == "not_found"
+    assert api.adb_path_add(a + "_missing")["reason"] == "not_found"
     empty_dir = os.path.dirname(a)
     assert api.adb_path_add(empty_dir)["reason"] == "no_adb"
 

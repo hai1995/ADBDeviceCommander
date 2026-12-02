@@ -566,7 +566,7 @@ class FileMixin:
             remembered = os.path.dirname(paths[0])
             if remembered and remembered != last_dir:
                 save_prefs({"file_upload_dir": remembered})
-        except Exception:  # noqa: BLE001  记不住目录不该让上传失败
+        except Exception:  # noqa: BLE001, S110  记不住目录不该让上传失败
             pass
         directory = (remote_dir or "/sdcard").rstrip("/") or "/"
         items = []
