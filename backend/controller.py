@@ -36,7 +36,8 @@ from core.constants import (
 from core.commands import load_commands, save_click_deltas, save_user_commands, merge_builtins
 from core.prefs import (load_prefs, load_prefs_checked, save_prefs,
                          save_prefs_checked, apply_adb_dir, get_pref, prefs_path,
-                         resolve_save_dir)
+                         resolve_save_dir, parse_adb_dirs, serialize_adb_dirs,
+                         normalize_adb_dir, adb_dir_exists, MAX_ADB_DIRS)
 from core import clipboard
 from core import tmpfiles
 from core.rootguard import root_intent, device_is_root, root_state
@@ -118,6 +119,11 @@ def _host_allowed(url: str, extra=()) -> bool:
 __all__ = [
     "AUTO_REFRESH_MS",
     "AppState",
+    "MAX_ADB_DIRS",
+    "adb_dir_exists",
+    "normalize_adb_dir",
+    "parse_adb_dirs",
+    "serialize_adb_dirs",
     "BackendBus",
     "DEFAULT_INTERVAL",
     "DEFAULT_THRESHOLDS",

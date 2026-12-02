@@ -832,7 +832,8 @@ git commit -am "第五十二轮：…" && git tag v<版本号> && git push --tag
   新的故障源。
 - **启动前环境预检**：`core/envcheck.py` + `main.py._preflight()` 在建窗**前**检查
   WebView2 / pywebview，缺失弹原生中文提示；**adb 缺失不阻断启动**，以「未配置 adb」
-  状态进界面，在「关于」页填入 adb 目录保存后即注入 PATH 生效。
+  状态进界面，在「关于」页可登记多个 adb 候选目录，下拉选中即自动切换生效
+  （停旧 server → 新路径注入 PATH → 拉起新 server → 回测 → 刷设备）。
 - **全局崩溃兜底**：`sys.excepthook` + `threading.excepthook`，未捕获异常落盘
   `crash_<时间戳>.log` 并弹原生提示；`--windowed` 打包的 exe 崩溃不再「闪一下就没」。
 

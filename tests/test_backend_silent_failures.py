@@ -25,6 +25,9 @@ FRONTEND = ROOT / "frontend" / "js" / "app.js"
 
 # 豁免：前端确实检查了返回并展示原因（逐条写明理由）
 EXEMPT = {
+    "adb_path_list": "仅 shutting_down 时返回 ok=False（关窗中无需打扰）；前端 refreshAdbPaths 检查 !res.ok",
+    "adb_path_pick": "取消选择是预期行为静默；unsupported 前端检查 res.reason 弹警告；shutting_down 无需打扰",
+    "adb_path_select": "前端 change 处理检查 !res.ok，并把 res.message/reason 用 pushStatus(err) 显示",
     "apk_pick": "前端 pickApk 检查 res.ok === false 并弹警告",
     "boot": "前端启动流程检查返回，并有 3 秒自动重试",
     "device_info": "前端在弹窗里显示 res.reason",

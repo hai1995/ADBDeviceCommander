@@ -2153,6 +2153,17 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
 .about-row .cfg-path { flex: 1 1 auto; min-width: 0; font-size: var(--fs-sm); color: var(--muted);
   overflow-wrap: anywhere; line-height: 1.45; font-weight: 400; }
 .about-row .cfg-path + .btn { flex: none; margin-left: 12px; }
+/* adb 多路径：一行标签 + 下拉(选中即切换) + 移除；下一行输入 + 浏览 + 添加。
+   两行都纵向排布，避免窄窗口下 select 与输入框挤在一起。 */
+.about-row.about-adb-path { display: block; padding: 9px 0; }
+.about-row.about-adb-path > span { display: block; width: auto; margin-bottom: 7px; }
+.about-row .adb-path-main,
+.about-row .adb-path-add-row { display: flex; align-items: center; gap: 8px; }
+.about-row .adb-path-add-row { margin-top: 7px; }
+.adb-path-select { flex: 1; min-width: 0; }
+.about-row .adb-path-main .btn,
+.about-row .adb-path-add-row .btn { flex: none; }
+.about-row .adb-path-add-row .inp { flex: 1; min-width: 0; }
 .about-note { color: var(--muted); font-size: var(--fs-sm); line-height: 1.65; margin: 10px 0 4px;
   padding: 9px 12px; border-left: 2px solid var(--line); background: rgba(255, 255, 255, .02);
   border-radius: 0 var(--r-sm, 4px) var(--r-sm, 4px) 0; }

@@ -805,11 +805,26 @@
             <button id="about-update-check" class="btn tiny" type="button" data-icon="refresh">检查</button>
           </div>
           <div class="about-row"><span>adb</span><b id="about-adb">—</b></div>
-          <div class="about-row adb-cfg"><span>adb 目录</span>
-            <input id="about-adb-dir" class="inp" type="text" spellcheck="false"
-                   placeholder="留空 = 用系统 PATH；或填 platform-tools 目录 / adb.exe 全路径"
-                   autocomplete="off">
-            <button id="about-adb-save" class="btn tiny" type="button" data-icon="save">保存</button>
+          <!-- adb 路径：可登记多个候选目录，下拉选中即「杀旧 server → 生效新路径 → 刷设备」。
+               下拉里的「系统 PATH（自动查找）」value 为空串，对应 adb_dir=""。 -->
+          <div class="about-row about-adb-path">
+            <span>adb 目录</span>
+            <div class="adb-path-main">
+              <select id="about-adb-select" class="sel-inp adb-path-select" aria-label="选择当前生效的 adb 路径">
+                <option value="">系统 PATH（自动查找）</option>
+              </select>
+              <button id="about-adb-remove" class="btn tiny" type="button" data-icon="trash"
+                      title="从列表移除当前选中路径；若它正生效则自动切到其余项或系统 PATH">移除</button>
+            </div>
+            <div class="adb-path-add-row">
+              <input id="about-adb-dir" class="inp" type="text" spellcheck="false"
+                     placeholder="添加 platform-tools 目录 / adb.exe 全路径（会存在下拉里，选中才生效）"
+                     autocomplete="off">
+              <button id="about-adb-browse" class="btn tiny" type="button" data-icon="folder"
+                      title="浏览并选择 adb 所在目录">浏览</button>
+              <button id="about-adb-add" class="btn tiny" type="button" data-icon="plus"
+                      title="把这个路径加入候选列表">添加</button>
+            </div>
           </div>
           <div class="about-row adb-cfg"><span>命令超时保护</span>
             <input id="about-cmd-timeout" class="inp num" type="number" min="0" max="3600" step="1"

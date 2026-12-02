@@ -130,7 +130,9 @@
     // about
     aboutVer: $("about-ver"), aboutAdb: $("about-adb"),
     aboutCmd: $("about-cmd"), aboutDev: $("about-dev"), aboutWarn: $("about-warn"),
-    aboutAdbDir: $("about-adb-dir"), aboutAdbSave: $("about-adb-save"),
+    aboutAdbDir: $("about-adb-dir"), aboutAdbSelect: $("about-adb-select"),
+    aboutAdbAdd: $("about-adb-add"), aboutAdbRemove: $("about-adb-remove"),
+    aboutAdbBrowse: $("about-adb-browse"),
     aboutCmdTimeout: $("about-cmd-timeout"),
     aboutConfigPath: $("about-config-path"),
     // 版本更新：关于页一行（自动检查 + 上次结果 + 手动检查）+ 新版本弹窗
@@ -1578,7 +1580,7 @@
     if (p.save_dir_note) pushStatus("warn", "⚠ " + p.save_dir_note);
     if (p.adb_ok === false) {
       els.aboutAdbDir.classList.add("err");
-      pushStatus("warn", "⚠ 未检测到 adb：可在「关于」页填写 adb 所在目录后保存并刷新。");
+      pushStatus("warn", "⚠ 未检测到 adb：可在「关于」页添加 adb 目录并在下拉中选中，即自动切换生效。");
     }
     renderCommands(p.commands || []);
     onAbout(p);
@@ -1639,7 +1641,13 @@
       wsMap.forEach((ws) => applyCmdCollapsed(ws, cmdPanelCollapsed, false));
     }
     if (typeof s.save_dir === "string" && s.save_dir) setSaveDirInputs(s.save_dir);
-    if (typeof s.adb_dir === "string") els.aboutAdbDir.value = s.adb_dir;
+    // adb 候选路径：boot 载荷里带 adb_dir（当前生效）+ adb_dirs（JSON 数组字符串）。
+    // 先用它们同步把下拉渲染出来（不等 adb_path_list 的桥接往返），页面 reload
+    // 后列表/选中项也能立即看到；切到关于 tab 时还会用 adb_path_list 拉一次权威数据。
+    renderAdbPathSelect(
+      parseAdbDirsPref(s.adb_dirs, typeof s.adb_dir === "string" ? s.adb_dir : ""),
+      typeof s.adb_dir === "string" ? s.adb_dir : ""
+    );
     // 命令超时保护：整数秒（0 = 不限制）。老 config.json 缺此键时 UI 留空，
     // 后端默认 0（不限制）；用户手动填值后下次启动 applyBootSettings 回填。
     if (els.aboutCmdTimeout && typeof s.cmd_timeout === "number"
@@ -7664,6 +7672,80 @@
   }
 
   /* ---------------- 关于 ---------------- */
+  /* ---------------- adb 多路径下拉（关于页） ----------------
+     数据源是后端 adb_path_list 返回的 paths:[{path, exists}] + active；
+     boot 阶段先用 settings 里的 adb_dirs / adb_dir 同步渲染一次，避免等桥接往返。 */
+  let adbActivePath = "";      // 当前真正生效的 adb 路径（失败时下拉要还原到它）
+
+  // 从后端拉权威候选列表并刷新下拉 + 关于页 adb 版本行。
+  function refreshAdbPaths() {
+    return callApi(api.adb_path_list()).then((res) => {
+      if (!res || !res.ok) return;
+      adbActivePath = res.active || "";
+      renderAdbPathSelect((res.paths || []).map((x) => x.path), adbActivePath);
+      if (res.adb) {
+        els.aboutAdb.textContent = res.adb.ok
+          ? (res.adb.version || res.adb.path || "adb") : "adb 未就绪（未在 PATH 中找到）";
+      }
+    });
+  }
+
+  function parseAdbDirsPref(raw, active) {
+    let arr = raw;
+    if (typeof raw === "string") {
+      if (!raw.trim()) arr = [];
+      else { try { arr = JSON.parse(raw); } catch (e) { arr = []; } }
+    }
+    if (!Array.isArray(arr)) arr = [];
+    const out = [];
+    const seen = new Set();
+    const push = (p) => {
+      if (typeof p !== "string") return;
+      let d = p.trim();
+      if (d.length >= 2 && d[0] === d[d.length - 1] && (d[0] === '"' || d[0] === "'")) {
+        d = d.slice(1, -1).trim();
+      }
+      // adb.exe 全路径归到父目录，与后端 normalize_adb_dir 一致
+      const parts = d.split(/[\\/]/);
+      if (parts[parts.length - 1] && parts[parts.length - 1].toLowerCase() === "adb.exe" && parts.length > 1) {
+        parts.pop(); d = parts.join("\\");
+      }
+      if (!d) return;
+      const key = d.toLowerCase().replace(/\//g, "\\").replace(/\\+$/, "");
+      if (seen.has(key)) return;
+      seen.add(key);
+      out.push(d);
+    };
+    if (typeof active === "string" && active) push(active);
+    arr.forEach(push);
+    return out;
+  }
+
+  function renderAdbPathSelect(paths, active) {
+    const sel = els.aboutAdbSelect;
+    if (!sel) return;
+    const cur = sel.value;
+    sel.innerHTML = "";
+    const sys = document.createElement("option");
+    sys.value = "";
+    sys.textContent = "系统 PATH（自动查找）";
+    sel.appendChild(sys);
+    (paths || []).forEach((p) => {
+      const o = document.createElement("option");
+      o.value = p;
+      o.textContent = p;
+      sel.appendChild(o);
+    });
+    if (typeof active === "string" && active
+        && Array.from(sel.options).some((o) => o.value === active)) {
+      sel.value = active;
+    } else {
+      // 保留用户当前选中项（若仍在列表里），否则回落系统 PATH
+      sel.value = (cur && Array.from(sel.options).some((o) => o.value === cur)) ? cur : "";
+    }
+    if (els.aboutAdbRemove) els.aboutAdbRemove.disabled = !sel.value;
+  }
+
   function onAbout(p) {
     if (p && p.version) els.aboutVer.textContent = p.version;
     if (p && p.adb) els.aboutAdb.textContent = p.adb;
@@ -8663,8 +8745,8 @@
       _loadLcPresets(bootSettings && bootSettings.lc_presets);
       refreshLcPackages();
     },
-    // 关于：拉版本更新状态（update_info 是本地读取，但仍是桥接往返）。
-    about: function () { loadUpdateInfo(); },
+    // 关于：拉版本更新状态 + adb 候选路径权威列表（都是本地读取的桥接往返）。
+    about: function () { loadUpdateInfo(); refreshAdbPaths(); },
   };
 
   /* 准备某个 tab（只首次生效）。未登记的 tab 什么都不做。 */
@@ -9460,23 +9542,86 @@
         callApi(api.open_save_dir(dir));
       });
     }
-    // 关于页 adb 目录保存：改配置立即注入 PATH 并回测可用性
-    els.aboutAdbSave.addEventListener("click", async () => {
-      const dir = (els.aboutAdbDir.value || "").trim();
-      const res = await callApi(api.save_settings({ adb_dir: dir }));
-      const adbRes = await callApi(api.adb_status());
-      const ok = !!(res && res.ok);
-      els.aboutAdbDir.classList.toggle("err", !ok);
-      if (adbRes) {
-        els.aboutAdb.textContent = adbRes.ok ? (adbRes.version || adbRes.path || "adb") : "adb 未就绪（未在 PATH 中找到）";
-        els.aboutAdbDir.classList.toggle("err", !adbRes.ok);
-      }
-      pushStatus(ok ? "ok" : "err",
-        ok ? (adbRes && adbRes.ok ? "✓ 已保存 adb 目录，adb 可用了" : "已保存（但未检测到可用的 adb）")
-           : "保存失败，请检查目录可写");
-      // 目录配好后立即用新 PATH 刷新一次设备列表
-      if (ok && adbRes && adbRes.ok) callApi(api.refresh_devices());
-    });
+    // ---- 关于页 adb 多路径下拉 ----
+    // 切换 / 增删都由后端统一入口处理：select 会「杀旧 server → 生效新 → 回测 → 刷设备」。
+    // 后端已在 _do_switch_adb 内刷新设备，前端不再重复调 refresh_devices。
+    if (els.aboutAdbSelect) {
+      els.aboutAdbSelect.addEventListener("change", async () => {
+        const path = els.aboutAdbSelect.value || "";
+        const res = await callApi(api.adb_path_select(path));
+        if (!res || !res.ok) {
+          // 切换失败 / 被拒（如正在录屏）：下拉还原到真正生效的项，不留假象
+          const reason = (res && (res.message || res.reason)) || "未知原因";
+          pushStatus("err", "✗ 切换 adb 路径失败：" + reason);
+          await refreshAdbPaths();
+          return;
+        }
+        const adb = res.adb || {};
+        els.aboutAdb.textContent = adb.ok ? (adb.version || adb.path || "adb")
+                                          : "adb 未就绪（未在 PATH 中找到）";
+        adbActivePath = res.active || "";
+        renderAdbPathSelect((res.paths || []).map((x) => x.path), adbActivePath);
+        pushStatus(adb.ok ? "ok" : "warn",
+          (res.message || "已切换 adb 路径") + (adb.ok ? "，adb 可用" : "，但未检测到可用的 adb"));
+      });
+    }
+
+    if (els.aboutAdbAdd) {
+      els.aboutAdbAdd.addEventListener("click", async () => {
+        const dir = (els.aboutAdbDir.value || "").trim();
+        if (!dir) { pushStatus("warn", "⚠ 请先填写或浏览选择 adb 目录"); return; }
+        const res = await callApi(api.adb_path_add(dir));
+        if (!res || !res.ok) {
+          const msg = (res && res.reason === "no_adb") ? "该目录下没有 adb / adb.exe"
+            : (res && res.reason === "not_found") ? "该路径在本机不存在"
+            : (res && res.reason === "limit") ? "候选路径数量已达上限"
+            : "添加失败";
+          pushStatus("err", "✗ " + msg);
+          if (els.aboutAdbDir.classList) els.aboutAdbDir.classList.add("err");
+          return;
+        }
+        els.aboutAdbDir.value = "";
+        els.aboutAdbDir.classList.remove("err");
+        adbActivePath = res.active || "";
+        renderAdbPathSelect((res.paths || []).map((x) => x.path), adbActivePath);
+        pushStatus(res.added ? "ok" : "warn",
+          res.added ? "✓ 已加入候选列表，在下拉中选择即可切换生效" : "该路径已在列表中");
+      });
+      els.aboutAdbDir.addEventListener("input", () => els.aboutAdbDir.classList.remove("err"));
+      els.aboutAdbDir.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") { e.preventDefault(); els.aboutAdbAdd.click(); }
+      });
+    }
+
+    if (els.aboutAdbRemove) {
+      els.aboutAdbRemove.addEventListener("click", async () => {
+        const path = els.aboutAdbSelect.value || "";
+        if (!path) { pushStatus("warn", "⚠ 系统 PATH 不能移除，请先在下拉里选中一个路径"); return; }
+        const res = await callApi(api.adb_path_remove(path));
+        if (!res || !res.ok) { pushStatus("err", "✗ 移除失败：" + ((res && res.reason) || "未知原因")); return; }
+        // 若移除的是当前生效项，后端已自动回退并切换；用返回值覆盖界面
+        if (res.adb) {
+          els.aboutAdb.textContent = res.adb.ok
+            ? (res.adb.version || res.adb.path || "adb") : "adb 未就绪（未在 PATH 中找到）";
+        }
+        adbActivePath = res.active || "";
+        renderAdbPathSelect((res.paths || []).map((x) => x.path), adbActivePath);
+        pushStatus("ok", "✓ 已从候选列表移除：" + path);
+      });
+    }
+
+    if (els.aboutAdbBrowse) {
+      els.aboutAdbBrowse.addEventListener("click", async () => {
+        const res = await callApi(api.adb_path_pick());
+        if (!res || !res.ok) {
+          if (res && res.reason === "unsupported") pushStatus("warn", "⚠ 当前环境不支持目录选择对话框，请手动填写路径");
+          return; // 取消选择静默
+        }
+        els.aboutAdbDir.value = res.path || "";
+        els.aboutAdbDir.classList.remove("err");
+      });
+    }
+
     // 关于页「命令超时保护」：数字输入框失焦时即时持久化（0~3600 秒）。
     // 非法值（空 / 负数 / 非数字）交给后端 sanitize_prefs 回退默认 0，
     // 前端只做基本夹取保证 UI 一致显示。

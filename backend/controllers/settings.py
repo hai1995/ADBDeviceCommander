@@ -3,19 +3,32 @@
 import contextlib
 
 from backend.controller import (
+    MAX_ADB_DIRS,
+    adb_dir_exists,
     adb_kwargs,
     apply_adb_dir,
     load_prefs,
+    normalize_adb_dir,
     os,
+    parse_adb_dirs,
     prefs_path,
     resolve_save_dir,
     save_prefs_checked,
+    serialize_adb_dirs,
     subprocess,
     wifi,
 )
 from core import win_theme
 from core.devices import parse_devices
-from core.longpath import path_exists
+from core.longpath import path_exists, path_isfile
+
+
+def _adb_path_key(path):
+    """adb 目录去重 / 比较用的键（Windows 大小写不敏感，分隔符归一）。"""
+    d = normalize_adb_dir(path)
+    if not d:
+        return ""
+    return os.path.normcase(os.path.normpath(d))
 
 
 class SettingsMixin:
@@ -55,6 +68,172 @@ class SettingsMixin:
             merged["_persist_note"] = note
             self._push_toast("err", "⚠ " + note)
         return {"ok": True, "settings": merged}
+
+    # ------------------------------------------------------------------
+    # adb 多路径管理（关于页下拉）
+    # 约定：adb_dir = 当前生效路径（空 = 系统 PATH），adb_dirs = 候选列表。
+    # ------------------------------------------------------------------
+    def _adb_list_payload(self, paths, active, info=None):
+        """拼装供下拉渲染的统一载荷。"""
+        if info is None:
+            info = self._probe_adb()
+        return {
+            "ok": True,
+            "active": active,
+            "paths": [{"path": p, "exists": adb_dir_exists(p)} for p in paths],
+            "adb": {"ok": info["ok"], "version": info["version"],
+                    "path": info["path"]},
+        }
+
+    def adb_path_list(self):
+        """列出候选 adb 路径 + 当前生效项 + adb 可用性（关于页下拉数据源）。
+
+        读操作不写盘：老配置里 adb_dir 有值但不在候选列表时，虚拟地补到最前，
+        等用户下次 add/select/remove 时再一并落盘规整。
+        """
+        if self.state.shutting_down:
+            return {"ok": False, "reason": "shutting_down"}
+        settings = load_prefs()
+        active = normalize_adb_dir(settings.get("adb_dir", ""))
+        paths = parse_adb_dirs(settings.get("adb_dirs", ""))
+        if active and not any(_adb_path_key(p) == _adb_path_key(active) for p in paths):
+            paths = [active] + paths
+        return self._adb_list_payload(paths, active)
+
+    def _adb_has_exe(self, d):
+        """目录里是否放着一个 adb / adb.exe（防呆：别把空目录加成路径）。"""
+        if not d:
+            return False
+        idx = max(d.rfind("/"), d.rfind("\\"))
+        base = d[idx + 1:] if idx >= 0 else d
+        if base.lower() in ("adb.exe", "adb"):
+            return True
+        for name in ("adb.exe", "adb"):
+            if path_isfile(os.path.join(d, name)):
+                return True
+        return False
+
+    def adb_path_add(self, path):
+        """把一个 adb 目录加入候选列表（去重 / 存在性校验 / 上限）。
+
+        只登记、不切换：切换由下拉的 adb_path_select 单独触发，语义清晰。
+        """
+        if self.state.shutting_down:
+            return {"ok": False, "reason": "shutting_down"}
+        d = normalize_adb_dir(path)
+        if not d:
+            return {"ok": False, "reason": "empty"}
+        if not adb_dir_exists(d):
+            return {"ok": False, "reason": "not_found", "path": d}
+        if not self._adb_has_exe(d):
+            return {"ok": False, "reason": "no_adb", "path": d}
+        settings = load_prefs()
+        paths = parse_adb_dirs(settings.get("adb_dirs", ""))
+        active = normalize_adb_dir(settings.get("adb_dir", ""))
+        dup = any(_adb_path_key(p) == _adb_path_key(d) for p in paths)
+        if not dup:
+            if len(paths) >= MAX_ADB_DIRS:
+                return {"ok": False, "reason": "limit", "max": MAX_ADB_DIRS}
+            paths.append(d)
+        merged, wrote = save_prefs_checked({"adb_dirs": serialize_adb_dirs(paths)})
+        if not wrote:
+            self._push_toast("err", "⚠ adb 候选路径已加入本次会话，但写入 "
+                             + prefs_path() + " 失败，重启后会丢失（目录只读？）")
+        result = self._adb_list_payload(parse_adb_dirs(merged.get("adb_dirs", "")), active)
+        result["added"] = not dup
+        return result
+
+    def adb_path_pick(self):
+        """弹原生「选择文件夹」对话框，返回选中的 adb 目录（取消 / 不支持返回 ok=False）。"""
+        if self.state.shutting_down:
+            return {"ok": False, "reason": "shutting_down"}
+        try:
+            from backend.controllers.file import _pick_folder
+        except Exception:  # noqa: BLE001  对话框是锦上添花，取不到就如实报不支持
+            return {"ok": False, "reason": "unsupported"}
+        initial = normalize_adb_dir(load_prefs().get("adb_dir", ""))
+        path, err = _pick_folder(initial or None)
+        if not path:
+            return {"ok": False, "reason": err or "cancelled"}
+        return {"ok": True, "path": path}
+
+    def adb_path_remove(self, path):
+        """从候选列表移除一项。
+
+        移除的是当前生效项时自动回退：还有候选就切到第一项，否则回到系统 PATH
+        （adb_dir 置空），并走与下拉选择同一套「杀旧 → 生效新 → 刷设备」流程。
+        """
+        if self.state.shutting_down:
+            return {"ok": False, "reason": "shutting_down"}
+        target = normalize_adb_dir(path)
+        settings = load_prefs()
+        paths = parse_adb_dirs(settings.get("adb_dirs", ""))
+        remaining = [p for p in paths
+                     if _adb_path_key(p) != _adb_path_key(target)]
+        if len(remaining) == len(paths):
+            return {"ok": False, "reason": "not_in_list", "path": target}
+        active = normalize_adb_dir(settings.get("adb_dir", ""))
+        # 先落盘新列表，再决定是否切换当前生效项
+        merged, wrote = save_prefs_checked(
+            {"adb_dirs": serialize_adb_dirs(remaining)})
+        if not wrote:
+            self._push_toast("err", "⚠ 移除 adb 候选路径后写入 "
+                             + prefs_path() + " 失败，重启后可能重现（目录只读？）")
+        if _adb_path_key(active) == _adb_path_key(target):
+            fallback = remaining[0] if remaining else ""
+            return self._do_switch_adb(fallback, remaining)
+        return self._adb_list_payload(parse_adb_dirs(merged.get("adb_dirs", "")), active)
+
+    def adb_path_select(self, path):
+        """下拉选中某项后切换生效。空串 = 回到系统 PATH。
+
+        真正干活在 _do_switch_adb：杀掉旧 adb server → 让新目录在 PATH 生效
+        → 用新 adb 拉起 server → 回测 → 刷新设备列表。
+        """
+        if self.state.shutting_down:
+            return {"ok": False, "reason": "shutting_down"}
+        d = normalize_adb_dir(path)
+        if d and not adb_dir_exists(d):
+            return {"ok": False, "reason": "not_found", "path": d}
+        settings = load_prefs()
+        paths = parse_adb_dirs(settings.get("adb_dirs", ""))
+        if d and not any(_adb_path_key(p) == _adb_path_key(d) for p in paths):
+            paths.append(d)          # 老配置的 active / 手填路径：顺手纳入列表
+        return self._do_switch_adb(d, paths)
+
+    def _do_switch_adb(self, target, paths):
+        """切换 adb 生效路径的内部实现，返回统一载荷。"""
+        # 防呆：录屏 / 落盘抓取 / 长连接监控进行中时杀 server 会掐断在途会话，
+        # 明确拒绝切换并说清原因，而不是让用户的录制悄悄失败。
+        with contextlib.suppress(Exception):
+            if self._has_inflight_adb_sessions():
+                return {"ok": False, "reason": "busy",
+                        "message": "正在录屏 / 抓取日志，先停止后再切换 adb 路径"}
+        old = getattr(self.state, "adb_path", "") or "adb"
+        # 1) 杀掉旧 server（用当前 PATH 里的旧 adb），best-effort
+        with contextlib.suppress(Exception):
+            subprocess.run([old, "kill-server"], **adb_kwargs(8))
+        # 2) 让新目录在进程 PATH 生效（apply_adb_dir 会摘掉上一次的前插目录）
+        apply_adb_dir(target)
+        # 3) 用新 adb 拉起 server（best-effort），再回测实际可用性
+        new = getattr(self.state, "adb_path", "") or "adb"
+        with contextlib.suppress(Exception):
+            subprocess.run([new, "start-server"], **adb_kwargs(10))
+        info = self._probe_adb()
+        # 4) 持久化当前生效项 + 规整后的候选列表
+        merged, wrote = save_prefs_checked(
+            {"adb_dir": target, "adb_dirs": serialize_adb_dirs(paths)})
+        if not wrote:
+            self._push_toast("err", "⚠ adb 路径本次已在进程内生效，但写入 "
+                             + prefs_path() + " 失败，重启后可能恢复原值（目录只读？）")
+        # 5) 立刻用新 adb 刷一次设备列表（独立 key，避开自动刷新互斥）
+        self.workers.spawn("adb_switch_refresh", self.devices.refresh,
+                           self._adb_argv(), True)
+        result = self._adb_list_payload(
+            parse_adb_dirs(merged.get("adb_dirs", "")), target, info)
+        result["message"] = ("已切换到系统 PATH" if not target
+                             else "已切换到 " + target)
+        return result
 
     def set_theme(self, mode):
         """切换界面主题时联动原生标题栏（只有 Windows 才绘制标题栏，非 Windows 静默）。

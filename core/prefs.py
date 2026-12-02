@@ -12,7 +12,9 @@ dist/（与 exe 同目录），用户打开目录就能看到全部可配置项�
 
 配置项清单：
   * save_dir   默认保存目录（截图 / 录屏 / 下载，三页共享）
-  * adb_dir    用户手动指定的 adb 所在目录（可为空 = 用系统 PATH）
+  * adb_dir    当前生效的 adb 目录（可为空 = 用系统 PATH；由关于页下拉选中后写入）
+  * adb_dirs   用户保存的多个 adb 候选目录（JSON 数组字符串，去重/规整；
+               关于页下拉列出这些，选中某项即写回 adb_dir 并即时切换生效）
   * shot_to_clipboard  截图后是否同步写入系统剪贴板（默认开启）
   * keep_input 设备指令输入框「保留输入内容」（默认开启）
   * cmd_filter 指令台搜索框的过滤关键字
@@ -70,6 +72,7 @@ dist/（与 exe 同目录），用户打开目录就能看到全部可配置项�
 （新增开关时两边同步改），避免「后端默认 False、界面默认勾选」的漂移。
 """
 import contextlib
+import json
 import os
 import sys
 import threading
@@ -98,6 +101,10 @@ PREFS_DEFAULTS = {
     # 通用
     "save_dir": "",
     "adb_dir": "",
+    # 关于页保存的多个 adb 候选目录（JSON 数组字符串）。下拉列出这些路径，
+    # 选中后写回 adb_dir 并即时切换生效。空串 = 没有额外保存过路径。
+    # 与 cmd_history / file_fav_paths 同一约定：偏好里用 JSON 字符串存数组。
+    "adb_dirs": "",
     "shot_to_clipboard": True,
     # 截图是否写入保存目录（默认开启）。关掉后截图仍会生成预览、可复制到
     # 粘贴板，只是不往保存目录落盘（临时副本重启时清理），方便只想看一眼的场景。
@@ -361,6 +368,94 @@ def _as_levels(v, default):
     return [lv for lv in VALID_LEVELS if lv in set(picked)]
 
 
+# ---- adb 候选目录（关于页多路径下拉）的规整 / 去重 ----
+# 上限防止手改配置或脚本写入成千上万条把下拉撑爆。
+MAX_ADB_DIRS = 20
+
+
+def _split_any(path):
+    """按 / 或 \\ 中靠后的那个切分，兼容 Windows / POSIX 两种写法。"""
+    return max(path.rfind("/"), path.rfind("\\"))
+
+
+def normalize_adb_dir(value) -> str:
+    """把用户填的 adb 目录规整成可比较的字符串；不做存在性检查。
+
+    处理：去首尾空白、去掉一对包裹引号（从资源管理器「复制为路径」常自带引号）。
+    兼容填 adb.exe 全路径（归到其所在目录）——只有 adb.exe 这个后缀是明确的
+    可执行文件、可安全归到父目录；不带扩展名的 `adb` 也可能是普通目录名，
+    这里不擅自剥离，交给 apply_adb_dir 用 path_isfile 现场判定。
+    非字符串 / 空串一律返回空串。
+    """
+    if not isinstance(value, str):
+        return ""
+    s = value.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
+        s = s[1:-1].strip()
+    if not s:
+        return ""
+    idx = _split_any(s)
+    base = s[idx + 1:] if idx >= 0 else s
+    # adb.exe 是明确的可执行文件名，归到父目录；`adb` 留原样（可能是目录名）
+    if base.lower() == "adb.exe" and idx >= 0:
+        s = s[:idx]
+    return s.strip()
+
+
+def parse_adb_dirs(raw) -> list:
+    """把 adb_dirs 偏好（JSON 数组字符串）解析为规整、去重、有上限的目录列表。
+
+    容错：坏 JSON / 非数组 / 元素非字符串 / 空串一律跳过，绝不抛异常；
+    去重按各平台自己的路径语义（Windows 大小写不敏感）。
+    """
+    if isinstance(raw, str):
+        if not raw.strip():
+            return []
+        try:
+            data = json.loads(raw)
+        except (ValueError, TypeError):
+            return []
+    elif isinstance(raw, (list, tuple)):
+        data = raw
+    else:
+        return []
+    if not isinstance(data, (list, tuple)):
+        return []
+    out, seen = [], set()
+    for item in data:
+        d = normalize_adb_dir(item)
+        if not d:
+            continue
+        key = os.path.normcase(os.path.normpath(d))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(d)
+        if len(out) >= MAX_ADB_DIRS:
+            break
+    return out
+
+
+def serialize_adb_dirs(paths) -> str:
+    """把路径列表规整去重后序列化为偏好字符串（空列表存空串）。"""
+    clean = parse_adb_dirs(paths)
+    return json.dumps(clean, ensure_ascii=False) if clean else ""
+
+
+def adb_dir_exists(path) -> bool:
+    """候选目录在本机是否存在（支持目录 / adb(.exe) 全路径两种写法）。"""
+    if not isinstance(path, str) or not path.strip():
+        return False
+    d = path.strip().strip('"').strip()
+    if not d:
+        return False
+    idx = _split_any(d)
+    base = d[idx + 1:] if idx >= 0 else d
+    if base.lower() in ("adb.exe", "adb") and path_isfile(d):
+        return True
+    return path_isdir(d)
+
+
 def sanitize_prefs(raw):
     """校验并清洗偏好字典，返回 (clean, warnings)。
 
@@ -389,6 +484,18 @@ def sanitize_prefs(raw):
             if v not in allowed:
                 clean[k] = dv
                 warnings.append("{} 的值 {!r} 不是合法选项（{}），已恢复为 {!r}".format(k, v, "/".join(allowed), dv))
+        elif k == "adb_dirs":
+            # adb 候选路径是「JSON 数组字符串」：既要保证外层是字符串，也要
+            # 清洗内部结构（坏 JSON / 重复 / 空项 / 超限），避免手改配置把下拉
+            # 撑爆或写入重复项。规整后与原文不同才提示，等价写法不打扰用户。
+            if not isinstance(v, str):
+                clean[k] = dv
+                warnings.append(f"{k} 的值 {v!r} 不是文本，已恢复为 {dv!r}")
+            else:
+                norm = serialize_adb_dirs(v)
+                if norm != v:
+                    clean[k] = norm
+                    warnings.append("adb_dirs 的候选路径已去重 / 规整（去掉无效项与重复项）")
         elif k in STR_KEYS:
             if not isinstance(v, str):
                 clean[k] = dv
