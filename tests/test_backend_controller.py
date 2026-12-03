@@ -3677,6 +3677,37 @@ def test_save_commands_normalizes_unhashable_ids(monkeypatch):
     assert len(ids) == len(set(ids)), ids              # 且唯一
 
 
+def test_save_commands_normalizes_bad_delay(monkeypatch):
+    """保存路径也要归一坏 delay，与导入路径一致：否则执行时 int() 抛错中断整批。
+
+    回归：import_commands 会调 _normalize_delays 把 "500ms"/-3/"abc" 归零，
+    但 save_commands（前端界面增删改后整体回写）遗漏了同一处理。前端保存的
+    命令同样来自用户/手工 json，坏 delay 进入 state.commands 后，_run_entries
+    里 int("500ms") 抛 ValueError，中断当前设备后续所有命令。
+    """
+    api = _make_api()
+    patch_ctrl(monkeypatch, "save_user_commands", lambda cmds: (True, None))
+    res = api.save_commands([{
+        "id": "u_bad_delay", "name": "坏间隔",
+        "commands": [
+            {"command": "adb shell date", "delay": "500ms"},
+            {"command": "adb shell uptime", "delay": -3},
+            {"command": "adb shell id", "delay": "abc"},
+        ],
+    }])
+    assert res["ok"] is True, res
+    cmd = next(c for c in api.state.commands if c.get("id") == "u_bad_delay")
+    delays = [e["delay"] for e in cmd["commands"]]
+    assert delays == [0, 0, 0], delays
+    # 合法 delay 不能被误伤
+    api.save_commands([{
+        "id": "u_ok_delay", "name": "正常间隔",
+        "commands": [{"command": "adb shell date", "delay": 250}],
+    }])
+    ok_cmd = next(c for c in api.state.commands if c.get("id") == "u_ok_delay")
+    assert ok_cmd["commands"][0]["delay"] == 250
+
+
 def test_save_commands_tolerates_empty_payload(monkeypatch):
     """commands 为 None 时不能「写成功却抛 TypeError」。
 

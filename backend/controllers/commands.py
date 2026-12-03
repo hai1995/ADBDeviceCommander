@@ -101,6 +101,11 @@ class CommandMixin:
         # 「点第二张卡片跑第一条命令」。load 路径有 ensure_unique_ids 兜底，
         # 但那是下次启动才生效——当次会话必须在这里同步修好。
         ensure_unique_ids(user_cmds)
+        # 与 import_commands 同一规则归一 delay：前端保存的命令同样可能带
+        # 非数字 delay（用户手改 json / 脏数据），若原样进 state.commands，
+        # _run_entries 里 int("500ms") 抛 ValueError 会中断当前设备后续命令。
+        # load 路径的 normalize_commands 下次启动才生效，当次会话必须这里兜底。
+        self._normalize_delays(user_cmds)
         self.state.commands = merge_builtins(user_cmds)
         # 用 user_cmds 的长度而不是 len(commands)：commands 为 None 时后者
         # 直接 TypeError —— 而此刻文件其实已经写成功了，用户看到的是一条
