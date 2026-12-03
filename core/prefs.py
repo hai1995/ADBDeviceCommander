@@ -42,6 +42,9 @@ dist/（与 exe 同目录），用户打开目录就能看到全部可配置项�
               APK 安装的默认选项（覆盖 / 允许降级 / 授予全部权限）
   * file_upload_dir 文件区「上传」上次选择的本地目录（原生文件对话框的初始位置；
               空 = 用程序目录）。记住它，避免每次上传都从默认目录重新找起。
+  * ui_dump_channels 元素审查每台设备上次成功的 dump 通道（JSON 对象字符串，
+              serial -> "tty"/"file"）。车机 ROM 常见 /dev/tty 通道不通、每次都要
+              先失败再降级，记住成功通道后下次直接走它；无效项 / 坏 JSON 容错跳过。
   * tool_tab_order  工具区子 tab 的顺序（逗号分隔的 tab key；留空 = 用 HTML
               默认序：shot → rec → scrcpy → apk → diag）。长按拖动子 tab 后写入。
   * tool_active_tab 上次停留的工具区子 tab（留空 = 兜底到 shot）。只记 key，
@@ -185,6 +188,12 @@ PREFS_DEFAULTS = {
     # 每次都从程序目录重新翻。选定文件后由后端把其所在目录写回这里。空串 =
     # 尚无记录 / 走默认程序目录；路径失效（换了电脑）时自动回退默认，不写回文件。
     "file_upload_dir": "",
+    # 元素审查 dump 通道记忆：JSON 对象字符串 {serial: "tty"|"file"}。
+    # 车机 ROM 常见 /dev/tty 通道不通，每次采集都先失败再降级白等一次；记住每台
+    # 设备上次成功的通道，下次直接走它。与 adb_dirs 同一套「JSON 字符串存结构」
+    # 约定。空串 = 无记录 / 全走默认（tty 优先）。跨设备拷配置时 serial 不通用，
+    # 命中不了就是默认顺序，不会出错。
+    "ui_dump_channels": "",
     # APK 安装选项（工具页「应用安装」卡）：默认覆盖安装 —— 测试时反复装同一个
     # 包是常态，不勾 -r 每次都要先卸载，反而多一步还容易打断正在跑的用例。
     # 允许降级 / 授予全部权限都**默认关闭**：前者会静默覆盖设备上的更高版本，
@@ -442,6 +451,50 @@ def serialize_adb_dirs(paths) -> str:
     return json.dumps(clean, ensure_ascii=False) if clean else ""
 
 
+# ---- 元素审查 dump 通道记忆（serial -> tty/file）----
+# 通道是设备固有属性（同一 ROM 每次都一样），记下来避免每次都先试失败的那条。
+# 上限防止手改配置写入成千上万条。
+MAX_UI_DUMP_CHANNELS = 100
+DUMP_CHANNELS = ("tty", "file")
+
+
+def parse_ui_dump_channels(raw) -> dict:
+    """把 ui_dump_channels 偏好解析成 {serial: channel} 字典。
+
+    容错：坏 JSON / 非对象 / 值不是 tty|file / 空 serial 一律跳过，绝不抛异常。
+    serial 作为 dict 键天然去重；上限截断在插入顺序靠前的条目。
+    """
+    if isinstance(raw, str):
+        if not raw.strip():
+            return {}
+        try:
+            data = json.loads(raw)
+        except (ValueError, TypeError):
+            return {}
+    elif isinstance(raw, dict):
+        data = raw
+    else:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out = {}
+    for serial, ch in data.items():
+        if not isinstance(serial, str) or not serial.strip():
+            continue
+        if not isinstance(ch, str) or ch not in DUMP_CHANNELS:
+            continue
+        out[serial.strip()] = ch
+        if len(out) >= MAX_UI_DUMP_CHANNELS:
+            break
+    return out
+
+
+def serialize_ui_dump_channels(mapping) -> str:
+    """把通道字典规整后序列化为偏好字符串（空字典存空串）。"""
+    clean = parse_ui_dump_channels(mapping)
+    return json.dumps(clean, ensure_ascii=False) if clean else ""
+
+
 def adb_dir_exists(path) -> bool:
     """候选目录在本机是否存在（支持目录 / adb(.exe) 全路径两种写法）。"""
     if not isinstance(path, str) or not path.strip():
@@ -496,6 +549,17 @@ def sanitize_prefs(raw):
                 if norm != v:
                     clean[k] = norm
                     warnings.append("adb_dirs 的候选路径已去重 / 规整（去掉无效项与重复项）")
+        elif k == "ui_dump_channels":
+            # 通道记忆是「JSON 对象字符串」：外层必须字符串，内层值必须是
+            # tty|file、serial 非空。坏 JSON / 非法项规整掉，不打扰正常用户。
+            if not isinstance(v, str):
+                clean[k] = dv
+                warnings.append(f"{k} 的值 {v!r} 不是文本，已恢复为 {dv!r}")
+            else:
+                norm = serialize_ui_dump_channels(v)
+                if norm != v:
+                    clean[k] = norm
+                    warnings.append("ui_dump_channels 的通道记录已规整（去掉无效项）")
         elif k in STR_KEYS:
             if not isinstance(v, str):
                 clean[k] = dv

@@ -441,21 +441,40 @@ def dump_via_file(adb, serial, device_path=_DEVICE_DUMP_PATH):
     return None, tip or (f"读取设备端 hierarchy 失败（退出码 {cat_rc}）")
 
 
+def dump_hierarchy_ex(adb, serial, prefer_channel=""):
+    """双通道取 hierarchy，可指定优先通道，并回传实际成功的通道。
+
+    :param prefer_channel: "tty" / "file" / ""（默认 tty 优先）。记住某设备上次
+        成功的通道后传进来，可省去每次先试失败通道的等待。
+    :return: (xml_text, error, channel)；成功时 error 为空串，channel 为实际
+        成功的 "tty" / "file"，失败时 channel 为空串。
+    """
+    if not adb or not serial:
+        return None, "adb 路径或设备序列号为空", ""
+    # 按优先通道排列，另一条兜底；prefer 非法时回落默认（tty 优先）
+    order = ("tty", "file") if prefer_channel != "file" else ("file", "tty")
+    reasons = {}
+    for ch in order:
+        if ch == "tty":
+            xml, why = dump_via_tty(adb, serial)
+        else:
+            xml, why = dump_via_file(adb, serial)
+        if xml:
+            return xml, "", ch
+        reasons[ch] = why
+    return None, ("两条 dump 通道都没成功：/dev/tty 报「{}」；"
+                  "设备端落盘报「{}」".format(reasons.get("tty", ""),
+                                             reasons.get("file", ""))), ""
+
+
 def dump_hierarchy(adb, serial):
     """双通道取 hierarchy：先 /dev/tty，失败再落盘 + cat。
 
+    兼容旧签名（二元组）。需要指定优先通道 / 拿实际通道时用 dump_hierarchy_ex。
     :return: (xml_text, error)；成功时 error 为空串
     """
-    if not adb or not serial:
-        return None, "adb 路径或设备序列号为空"
-    xml, why1 = dump_via_tty(adb, serial)
-    if xml:
-        return xml, ""
-    xml, why2 = dump_via_file(adb, serial)
-    if xml:
-        return xml, ""
-    return None, ("两条 dump 通道都没成功：/dev/tty 报「{}」；"
-                  "设备端落盘报「{}」".format(why1, why2))
+    xml, err, _ch = dump_hierarchy_ex(adb, serial)
+    return xml, err
 
 
 # ---------------------------------------------------------------------------
@@ -487,6 +506,10 @@ NOTES = [
         "detail": "定制 ROM 可能要求授权、裁剪 uiautomator，或对 /dev/tty 支持不一致。"
                   "已做双通道降级（/dev/tty → 设备落盘 + cat），两个都不通时给出具体原因。",
         "angle": "可按机型维护通道优先级，或引导用户在车机上开启 adb shell 授权。",
+        "status": "done",
+        "done": "已实现：按设备记住上次成功的 dump 通道（落 config.json），下次直接走"
+                "该通道，避免车机上 /dev/tty 不通时每次都先失败一次再降级白等；"
+                "通道失效会自动回落到另一条并刷新记忆，失败时仍给出具体原因。",
     },
     {
         "id": "large-tree-perf",

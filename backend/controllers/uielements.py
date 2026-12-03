@@ -15,12 +15,36 @@ import time
 
 from backend.controller import ScreenCapturer, os
 from core.longpath import long_path, path_isfile
+from core.prefs import (
+    load_prefs,
+    parse_ui_dump_channels,
+    save_prefs,
+    serialize_ui_dump_channels,
+)
 from core.ui_dump import (
     build_tree,
-    dump_hierarchy,
+    dump_hierarchy_ex,
     hierarchy_fingerprint,
     notes_payload,
 )
+
+
+def _remembered_channel(serial):
+    """读某设备上次成功的 dump 通道；无记录 / 配置损坏时返回空串（走默认顺序）。"""
+    raw = load_prefs().get("ui_dump_channels", "")
+    return parse_ui_dump_channels(raw).get(serial, "")
+
+
+def _remember_channel(serial, channel):
+    """记住某设备成功的 dump 通道；仅在变化时落盘，失败静默（不影响采集）。"""
+    if channel not in ("tty", "file"):
+        return
+    raw = load_prefs().get("ui_dump_channels", "")
+    mapping = parse_ui_dump_channels(raw)
+    if mapping.get(serial) == channel:
+        return
+    mapping[serial] = channel
+    save_prefs({"ui_dump_channels": serialize_ui_dump_channels(mapping)})
 
 # 同一进程内并发 dump 会争抢设备端 uiautomator 进程；用模块级锁串行化。
 # 单实例 WebApi 下等价于实例锁；多实例（测试）下也安全。
@@ -58,6 +82,7 @@ class UiElementsMixin:
               "captured_at": float,    # 采集完成时刻（time.time()），供前端提示快照新鲜度
               "capture_seq": int,      # 采集版本序号，单调递增
               "stable": bool,          # 树/图是否同一帧；False=界面变化中框可能偏移
+              "channel": str,          # 实际成功的 dump 通道 tty/file
               "capture_ms": int,       # 本次采集总耗时毫秒
             }
         """
@@ -74,12 +99,16 @@ class UiElementsMixin:
         # 串行化：两台设备连点也逐个采，避免争抢设备端 uiautomator
         with _UI_DUMP_LOCK:
             t0 = time.time()
-            xml, dump_err = dump_hierarchy(adb, s)
+            # 用上次成功的通道优先，避免车机上 /dev/tty 不通时每次都先失败再降级。
+            prefer = _remembered_channel(s)
+            xml, dump_err, used_ch = dump_hierarchy_ex(adb, s, prefer)
             if not xml:
                 return {"ok": False, "serial": s, "reason": "dump_failed",
                         "error": dump_err, "partial": False,
                         "tree": [], "flat": [], "count": 0, "rotation": 0,
                         "image": "", "image_name": ""}
+            # 通道可能已变（记忆的那条失效、自动降级成功）→ 刷新记忆供下次直接用
+            _remember_channel(s, used_ch)
 
             parsed = build_tree(xml)
             image, image_name, image_err = "", "", ""
@@ -92,7 +121,7 @@ class UiElementsMixin:
             # 二次 dump 失败时不误报为「不稳定」（首帧已成功，保守记 True）。
             stable = True
             if check_stability:
-                xml2, _ = dump_hierarchy(adb, s)
+                xml2, _, _ = dump_hierarchy_ex(adb, s, used_ch)
                 if xml2:
                     stable = (hierarchy_fingerprint(xml) ==
                               hierarchy_fingerprint(xml2))
@@ -110,6 +139,7 @@ class UiElementsMixin:
                 "error": "",
                 "partial": bool(image_err),
                 "stable": bool(stable),
+                "channel": used_ch,      # 实际成功的 dump 通道 tty/file
                 "capture_ms": capture_ms,
                 "captured_at": time.time(),
                 "capture_seq": next(_CAPTURE_SEQ),

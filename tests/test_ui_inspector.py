@@ -5,7 +5,9 @@ from unittest.mock import patch
 import pytest
 
 from backend.controller import WebApi
+from core import prefs as prefs_mod
 from core import ui_dump as u
+from backend.controllers import uielements as ue
 
 
 def _xml(text_child='text="按钮" resource-id="com.x:id/btn" clickable="true"',
@@ -168,6 +170,39 @@ def test_dump_hierarchy_both_fail_message():
         assert "原因甲" in err and "原因乙" in err
 
 
+def test_dump_hierarchy_ex_reports_used_channel():
+    with patch.object(u, "dump_via_tty", return_value=("<hierarchy/>", "")), \
+         patch.object(u, "dump_via_file") as file:
+        xml, err, ch = u.dump_hierarchy_ex("adb", "S1")
+        assert (xml, err, ch) == ("<hierarchy/>", "", "tty")
+        file.assert_not_called()
+
+
+def test_dump_hierarchy_ex_prefer_file_skips_tty():
+    # 记住 file 通道的设备：直接先走 file，不再白等 tty 失败
+    with patch.object(u, "dump_via_file", return_value=("<hierarchy/>", "")) as file, \
+         patch.object(u, "dump_via_tty") as tty:
+        xml, err, ch = u.dump_hierarchy_ex("adb", "S1", "file")
+        assert (xml, err, ch) == ("<hierarchy/>", "", "file")
+        tty.assert_not_called()
+        file.assert_called_once()
+
+
+def test_dump_hierarchy_ex_falls_back_and_reports_actual_channel():
+    # 记住的 tty 失效 → 降级 file，回传实际通道 file 供刷新记忆
+    with patch.object(u, "dump_via_tty", return_value=(None, "tty bad")), \
+         patch.object(u, "dump_via_file", return_value=("<hierarchy/>", "")):
+        xml, err, ch = u.dump_hierarchy_ex("adb", "S1", "tty")
+        assert (xml, err, ch) == ("<hierarchy/>", "", "file")
+
+
+def test_dump_hierarchy_ex_invalid_prefer_defaults_tty():
+    with patch.object(u, "dump_via_tty", return_value=("<hierarchy/>", "")) as tty:
+        xml, _err, ch = u.dump_hierarchy_ex("adb", "S1", "garbage")
+        assert ch == "tty"
+        tty.assert_called_once()
+
+
 def test_dump_via_file_runs_commands_in_order():
     calls = []
     def fake_run(argv, timeout=15):
@@ -220,22 +255,27 @@ def test_hierarchy_fingerprint_stable_and_sensitive():
 
 
 def test_ui_dump_stable_when_two_dumps_match(api):
-    with patch("backend.controllers.uielements.dump_hierarchy",
-               side_effect=[(_xml(), ""), (_xml(), "")]), \
+    with patch("backend.controllers.uielements.dump_hierarchy_ex",
+               side_effect=[(_xml(), "", "tty"), (_xml(), "", "tty")]), \
+         patch("backend.controllers.uielements._remembered_channel", return_value=""), \
+         patch("backend.controllers.uielements._remember_channel"), \
          patch.object(api, "_target_serials", return_value=["S1"]), \
          patch.object(api, "_adb_argv", return_value="adb"), \
          patch.object(api, "_ui_capture_image", return_value=("IMG", "s.png", "")):
         r = api.ui_dump("S1")
     assert r["ok"] is True
     assert r["stable"] is True
+    assert r["channel"] == "tty"
     assert isinstance(r["capture_ms"], int) and r["capture_ms"] >= 0
 
 
 def test_ui_dump_unstable_when_interface_changed(api):
     # 两次 dump 之间界面文案变了 → 判定不同帧
-    with patch("backend.controllers.uielements.dump_hierarchy",
-               side_effect=[(_xml(text_child='text="旧" resource-id="" clickable="false"'), ""),
-                            (_xml(text_child='text="新" resource-id="" clickable="false"'), "")]), \
+    with patch("backend.controllers.uielements.dump_hierarchy_ex",
+               side_effect=[(_xml(text_child='text="旧" resource-id="" clickable="false"'), "", "tty"),
+                            (_xml(text_child='text="新" resource-id="" clickable="false"'), "", "tty")]), \
+         patch("backend.controllers.uielements._remembered_channel", return_value=""), \
+         patch("backend.controllers.uielements._remember_channel"), \
          patch.object(api, "_target_serials", return_value=["S1"]), \
          patch.object(api, "_adb_argv", return_value="adb"), \
          patch.object(api, "_ui_capture_image", return_value=("IMG", "s.png", "")):
@@ -246,8 +286,10 @@ def test_ui_dump_unstable_when_interface_changed(api):
 
 def test_ui_dump_stability_defaults_true_when_second_dump_fails(api):
     # 二次 dump 失败不误报为不稳定
-    with patch("backend.controllers.uielements.dump_hierarchy",
-               side_effect=[(_xml(), ""), (None, "busy")]), \
+    with patch("backend.controllers.uielements.dump_hierarchy_ex",
+               side_effect=[(_xml(), "", "tty"), (None, "busy", "")]), \
+         patch("backend.controllers.uielements._remembered_channel", return_value=""), \
+         patch("backend.controllers.uielements._remember_channel"), \
          patch.object(api, "_target_serials", return_value=["S1"]), \
          patch.object(api, "_adb_argv", return_value="adb"), \
          patch.object(api, "_ui_capture_image", return_value=("IMG", "s.png", "")):
@@ -258,9 +300,11 @@ def test_ui_dump_stability_defaults_true_when_second_dump_fails(api):
 
 def test_ui_dump_skip_stability_check_when_disabled(api):
     # 关闭检测时只 dump 一次（高频自动刷新场景省一次开销）
-    with patch("backend.controllers.uielements.dump_hierarchy",
-               side_effect=[(_xml(), "")]) as dump:
-        with patch.object(api, "_target_serials", return_value=["S1"]), \
+    with patch("backend.controllers.uielements.dump_hierarchy_ex",
+               side_effect=[(_xml(), "", "tty")]) as dump:
+        with patch("backend.controllers.uielements._remembered_channel", return_value=""), \
+             patch("backend.controllers.uielements._remember_channel"), \
+             patch.object(api, "_target_serials", return_value=["S1"]), \
              patch.object(api, "_adb_argv", return_value="adb"), \
              patch.object(api, "_ui_capture_image", return_value=("IMG", "s.png", "")):
             r = api.ui_dump("S1", check_stability=False)
@@ -281,6 +325,62 @@ def test_notes_payload_stable_ids():
     assert u.notes_payload()[0]["id"] != "mutated"   # 返回的是拷贝
 
 
+# ---------------- dump 通道记忆 ----------------
+def test_parse_ui_dump_channels():
+    assert prefs_mod.parse_ui_dump_channels('{"S1": "file", "S2": "tty"}') == {
+        "S1": "file", "S2": "tty"}
+    # 非法值 / 空 serial / 坏 JSON 全部跳过，不抛异常
+    assert prefs_mod.parse_ui_dump_channels('{"S1": "bad", "": "tty", "S3": 1}') == {}
+    assert prefs_mod.parse_ui_dump_channels("not json") == {}
+    assert prefs_mod.parse_ui_dump_channels(None) == {}
+    assert prefs_mod.parse_ui_dump_channels({}) == {}
+
+
+def test_serialize_ui_dump_channels_roundtrip():
+    raw = '{"S1": "file"}'
+    assert prefs_mod.serialize_ui_dump_channels(raw) == raw
+    assert prefs_mod.serialize_ui_dump_channels({}) == ""
+    assert prefs_mod.serialize_ui_dump_channels("bad") == ""
+
+
+def test_sanitize_prefs_cleans_bad_ui_dump_channels():
+    clean, warns = prefs_mod.sanitize_prefs({"ui_dump_channels": '{"S1":"file","S2":"bad"}'})
+    assert clean["ui_dump_channels"] == '{"S1": "file"}'
+    assert warns
+    clean2, _ = prefs_mod.sanitize_prefs({"ui_dump_channels": '{"S1": "tty"}'})
+    assert clean2["ui_dump_channels"] == '{"S1": "tty"}'  # 已规范写法不重写
+
+
+def test_remembered_and_remember_channel(tmp_path, monkeypatch):
+    # 用临时 config.json 隔离，验证写入后能读回；同值不重复写
+    cfg = tmp_path / "config.json"
+    monkeypatch.setattr(prefs_mod, "prefs_path", lambda: str(cfg))
+    assert ue._remembered_channel("S1") == ""
+    ue._remember_channel("S1", "file")
+    assert ue._remembered_channel("S1") == "file"
+    ue._remember_channel("S1", "file")   # 幂等，不抛错
+    assert ue._remembered_channel("S1") == "file"
+    ue._remember_channel("S1", "tty")
+    assert ue._remembered_channel("S1") == "tty"
+    ue._remember_channel("S1", "bad")    # 非法通道忽略
+    assert ue._remembered_channel("S1") == "tty"
+
+
+def test_ui_dump_passes_prefer_and_remembers_actual(api):
+    # 记忆里 S1=file → 首次 dump 收到 prefer=file；成功后回写实际通道 tty
+    with patch("backend.controllers.uielements.dump_hierarchy_ex",
+               side_effect=[(_xml(), "", "tty"), (_xml(), "", "tty")]) as d, \
+         patch("backend.controllers.uielements._remembered_channel", return_value="file"), \
+         patch("backend.controllers.uielements._remember_channel") as remember, \
+         patch.object(api, "_target_serials", return_value=["S1"]), \
+         patch.object(api, "_adb_argv", return_value="adb"), \
+         patch.object(api, "_ui_capture_image", return_value=("IMG", "s.png", "")):
+        r = api.ui_dump("S1")
+    assert r["ok"] is True
+    assert d.call_args_list[0][0][2] == "file"        # prefer 用记忆值
+    remember.assert_called_once_with("S1", "tty")     # 刷新为实际通道
+
+
 # ---------------- API 编排 ----------------
 @pytest.fixture
 def api():
@@ -299,7 +399,9 @@ def test_ui_dump_no_device(api):
 
 
 def test_ui_dump_success_with_image(api):
-    with patch("backend.controllers.uielements.dump_hierarchy", return_value=(_xml(), "")), \
+    with patch("backend.controllers.uielements.dump_hierarchy_ex", return_value=(_xml(), "", "tty")), \
+         patch("backend.controllers.uielements._remembered_channel", return_value=""), \
+         patch("backend.controllers.uielements._remember_channel"), \
          patch.object(api, "_target_serials", return_value=["S1"]), \
          patch.object(api, "_adb_argv", return_value="adb"), \
          patch.object(api, "_ui_capture_image", return_value=("QUJD", "shot.png", "")):
@@ -314,7 +416,8 @@ def test_ui_dump_success_with_image(api):
 
 
 def test_ui_dump_dump_failure(api):
-    with patch("backend.controllers.uielements.dump_hierarchy", return_value=(None, "权限不足")), \
+    with patch("backend.controllers.uielements.dump_hierarchy_ex", return_value=(None, "权限不足", "")), \
+         patch("backend.controllers.uielements._remembered_channel", return_value=""), \
          patch.object(api, "_target_serials", return_value=["S1"]), \
          patch.object(api, "_adb_argv", return_value="adb"):
         r = api.ui_dump("S1")
@@ -323,7 +426,9 @@ def test_ui_dump_dump_failure(api):
 
 
 def test_ui_dump_has_capture_timestamp_and_seq(api):
-    with patch("backend.controllers.uielements.dump_hierarchy", return_value=(_xml(), "")), \
+    with patch("backend.controllers.uielements.dump_hierarchy_ex", return_value=(_xml(), "", "tty")), \
+         patch("backend.controllers.uielements._remembered_channel", return_value=""), \
+         patch("backend.controllers.uielements._remember_channel"), \
          patch.object(api, "_target_serials", return_value=["S1"]), \
          patch.object(api, "_adb_argv", return_value="adb"), \
          patch.object(api, "_ui_capture_image", return_value=("IMG", "s.png", "")):
@@ -335,7 +440,9 @@ def test_ui_dump_has_capture_timestamp_and_seq(api):
 
 
 def test_ui_dump_partial_when_image_fails(api):
-    with patch("backend.controllers.uielements.dump_hierarchy", return_value=(_xml(), "")), \
+    with patch("backend.controllers.uielements.dump_hierarchy_ex", return_value=(_xml(), "", "tty")), \
+         patch("backend.controllers.uielements._remembered_channel", return_value=""), \
+         patch("backend.controllers.uielements._remember_channel"), \
          patch.object(api, "_target_serials", return_value=["S1"]), \
          patch.object(api, "_adb_argv", return_value="adb"), \
          patch.object(api, "_ui_capture_image", return_value=("", "", "截图失败")):
@@ -347,7 +454,9 @@ def test_ui_dump_partial_when_image_fails(api):
 
 
 def test_ui_dump_targets_first_when_serial_empty(api):
-    with patch("backend.controllers.uielements.dump_hierarchy", return_value=(_xml(), "")), \
+    with patch("backend.controllers.uielements.dump_hierarchy_ex", return_value=(_xml(), "", "tty")), \
+         patch("backend.controllers.uielements._remembered_channel", return_value=""), \
+         patch("backend.controllers.uielements._remember_channel"), \
          patch.object(api, "_target_serials", return_value=["S9"]), \
          patch.object(api, "_adb_argv", return_value="adb"), \
          patch.object(api, "_ui_capture_image", return_value=("", "", "no image")):
