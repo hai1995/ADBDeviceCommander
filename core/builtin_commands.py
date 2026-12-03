@@ -164,6 +164,17 @@ BUILTIN_COMMANDS = [
             {"delay": 0, "command": "adb remount"},
         ],
     },
+    {
+        "id": "bi.sync", "name": "同步sync", "labels": ["内置"], "section": "连接与投屏",
+        "scope": "车机",
+        "clickCount": 0, "builtin": True,
+        # sync 强制把文件系统脏页刷回存储。remount 后 push 系统文件 / 改
+        # build.prop / 替换 apk 之后，必须 sync 再 reboot，否则改动可能只停留在
+        # 页缓存、重启后丢失——和 root/remount 是同一套底层写操作的收尾动作。
+        "commands": [
+            {"delay": 0, "command": "adb shell sync"},
+        ],
+    },
 
     # ------------------------------------------------------------------ #
     # 按键与屏幕：日常测试里最高频的一组（息屏/亮屏/三个导航键/音量）。

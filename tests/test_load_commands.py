@@ -815,6 +815,18 @@ def test_builtin_group_is_reasonably_rich():
     assert len(BUILTIN_COMMANDS) >= 40
 
 
+def test_sync_command_flushes_after_remount():
+    """同步sync 是 root/remount 写操作的收尾：adb shell sync 把文件系统脏页
+    刷回存储。漏掉它，用户 push 系统文件/改 build.prop 后直接 reboot 会丢改动。"""
+    by_id = {c["id"]: c for c in BUILTIN_COMMANDS}
+    assert "bi.sync" in by_id
+    sync = by_id["bi.sync"]
+    assert sync["name"] == "同步sync"
+    assert [e["command"] for e in sync["commands"]] == ["adb shell sync"]
+    assert sync["section"] == "连接与投屏"
+    assert sync.get("scope") == "车机"  # 与 root/remount 同类：车机工程机底层写操作
+
+
 def _cmd_of(cid):
     for c in BUILTIN_COMMANDS:
         if c["id"] == cid:
