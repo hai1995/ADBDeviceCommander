@@ -85,6 +85,81 @@ def extract_xml(raw):
     return text[start:end + len("</hierarchy>")].strip()
 
 
+# ---------------------------------------------------------------------------
+# hierarchy XML 的安全解析上限
+# ---------------------------------------------------------------------------
+# hierarchy 来自**设备端**（uiautomator dump），完全不可信：畸形 ROM、手改 XML、
+# 甚至恶意设备都能把它当输入塞进来。解析层设三道闸：
+#   1) 字节数上限——挡住「返回几百 MB」把内存打爆；
+#   2) 节点数 / 深度上限——挡住深层嵌套触发递归 walk 的 RecursionError，
+#      也挡住超大树拖垮前端渲染；
+#   3) 剥离 DOCTYPE/ENTITY——杜绝实体展开（billion laughs）。即便当前
+#      CPython 的 expat 已内置放大因子防护，也不该依赖运行时实现细节。
+# 真机上数百节点的界面 Typical 值远小于这些上限，正常功能零影响。
+MAX_XML_BYTES = 8 * 1024 * 1024      # 8 MiB：完整 hierarchy 罕超几百 KB
+MAX_TREE_NODES = 5000                # 节点数：超过前端也渲染不动
+MAX_TREE_DEPTH = 200                  # 嵌套深度：递归 walk 的安全边界
+
+
+# 内部子集的 DOCTYPE：<!DOCTYPE name [ ... ]>（实体定义都在 [...] 里）。
+# 用正则而非手写扫描：doctype 名是 XML 名称字符，内部子集里可能出现 ']'（在
+# 实体值 / 注释里），这里用非贪婪 + 以 `]>` 收尾匹配到第一个闭合，足够覆盖
+# uiautomator 场景（它根本不该带 DOCTYPE）。
+_DOCTYPE_RE = re.compile(r"<!DOCTYPE\s+[^>\[]*\[.*?\]>", re.DOTALL | re.IGNORECASE)
+# 无内部子集的 DOCTYPE（如 <!DOCTYPE hierarchy SYSTEM "x.dtd">）。
+_DOCTYPE_SIMPLE_RE = re.compile(r"<!DOCTYPE\s+[^>]*>", re.IGNORECASE)
+
+
+def _strip_doctype(xml_text):
+    """剥离 XML 里的 DOCTYPE 声明（含内部实体子集），杜绝实体展开。
+
+    只对 hierarchy 这种「本不该有 DTD」的文本用：设备端 dump 的正常输出没有
+    DOCTYPE。剥掉后，正文里残留的 `&name;` 实体引用会因未定义而让 ET 解析报错，
+    被上层翻译成友好错误——这正是我们要的「拒绝」而非「展开」。
+
+    纯字符串处理，零依赖；不依赖 expat 版本，故在旧 Python / 嵌入环境同样安全。
+    """
+    if not xml_text:
+        return xml_text
+    return _DOCTYPE_SIMPLE_RE.sub("", _DOCTYPE_RE.sub("", xml_text))
+
+
+def _tree_depth(root):
+    """非递归算节点树最大深度（元素层），避免探测过程自身递归溢出。"""
+    depth, stack = 0, [(root, 1)]
+    while stack:
+        elem, d = stack.pop()
+        if d > depth:
+            depth = d
+        for ch in elem:
+            stack.append((ch, d + 1))
+    return depth
+
+
+def _safe_fromstring(xml_text):
+    """安全解析 hierarchy XML：过大小 / 去 DOCTYPE / 限节点数与深度。
+
+    返回 ET 根元素；任何不合规抛 ValueError（含可读中文原因），由调用方
+    build_tree / hierarchy_fingerprint 翻译成结构化错误。零新增依赖。
+    """
+    if not xml_text:
+        raise ValueError("hierarchy 为空")
+    if len(xml_text.encode("utf-8", "replace")) > MAX_XML_BYTES:
+        raise ValueError("hierarchy 过大（超过 {} 字节上限）".format(MAX_XML_BYTES))
+    cleaned = _strip_doctype(xml_text)
+    try:
+        root = ET.fromstring(cleaned)
+    except ET.ParseError as e:
+        raise ValueError(f"hierarchy 解析失败：{e}") from e
+    # 节点数统计走 iter（非递归），超限时尽早失败
+    nodes = list(root.iter("node"))
+    if len(nodes) > MAX_TREE_NODES:
+        raise ValueError("hierarchy 节点过多（超过 {} 个上限）".format(MAX_TREE_NODES))
+    if _tree_depth(root) > MAX_TREE_DEPTH:
+        raise ValueError("hierarchy 嵌套过深（超过 {} 层上限）".format(MAX_TREE_DEPTH))
+    return root
+
+
 # bounds 坐标的合理上限：远超任何真实屏幕（8K 横屏约 7680，折叠/多屏叠加也就一万多）。
 # 超过它的坐标只可能来自畸形 dump / 手改 XML；若原样透给前端，画框时会算出天文数字的
 # 百分比（left/width），撑破布局或让整个预览缩成一个点。解析层就把它挡掉。
@@ -294,10 +369,12 @@ def build_tree(xml_text):
         return {"ok": False, "tree": [], "flat": [], "count": 0,
                 "rotation": 0, "error": "设备未返回 hierarchy（空界面或 dump 失败）"}
     try:
-        root = ET.fromstring(xml_text)
-    except ET.ParseError as e:
+        root = _safe_fromstring(xml_text)
+    except (ValueError, RecursionError) as e:
+        # 畸形/恶意 hierarchy（超大 / 深层嵌套 / 带实体）一律转成友好错误，
+        # 绝不让异常冒泡到 js_api 桥——前端会显示「调用后端失败」而非可读原因。
         return {"ok": False, "tree": [], "flat": [], "count": 0,
-                "rotation": 0, "error": f"hierarchy 解析失败：{e}"}
+                "rotation": 0, "error": str(e) or "hierarchy 无法解析"}
 
     flat = []
     counter = [0]
@@ -371,8 +448,10 @@ def hierarchy_fingerprint(xml_text):
     if not xml_text or not xml_text.strip():
         return ""
     try:
-        root = ET.fromstring(xml_text)
-    except ET.ParseError:
+        root = _safe_fromstring(xml_text)
+    except (ValueError, RecursionError):
+        # 与 build_tree 同一套安全上限：畸形/超大的 hierarchy 不参与指纹比对，
+        # 视为「取不到指纹」（上层据此保守判定），绝不因解析异常打断采集。
         return ""
     parts = []
     for elem in root.iter("node"):

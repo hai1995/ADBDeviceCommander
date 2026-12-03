@@ -84,6 +84,54 @@ def test_build_tree_escaped_text():
     assert r["flat"][1]["text"] == "A&B <x>"
 
 
+def test_build_tree_deep_nesting_does_not_raise():
+    """畸形/恶意 hierarchy 深层嵌套不得抛 RecursionError 冒泡到 js_api 桥。
+
+    设备端 dump 完全不可信；早前 build_tree 的递归 walk 在数千层嵌套下
+    RecursionError，且 ui_dump() 未捕获 -> 前端「调用后端失败」。现在应在
+    纯逻辑层就拒绝，返回结构化 ok=False。
+    """
+    depth = getattr(u, "MAX_TREE_DEPTH", 200) + 500
+    deep = ('<node class="android.widget.LinearLayout" bounds="[0,0][1,1]">' * depth
+            + '<node class="android.widget.TextView" bounds="[0,0][1,1]"/>'
+            + '</node>' * depth)
+    xml = ('<?xml version="1.0" encoding="UTF-8"?>'
+           '<hierarchy rotation="0">' + deep + '</hierarchy>')
+    r = u.build_tree(xml)
+    assert isinstance(r, dict)
+    assert r["ok"] is False
+    assert r["flat"] == []
+    assert r["error"]  # 有可读原因，不是空串
+
+
+def test_doctype_entities_stripped_before_parse():
+    """DOCTYPE/内部实体必须在解析前剥离，杜绝实体展开（billion laughs）。
+
+    即便当前 CPython 的 expat 已内置放大因子限制，也不能依赖它——旧 Python
+    / 嵌入环境不保证。剥离后，引用实体的属性要么原样保留字面量、要么解析
+    失败，绝不出现被展开成 N 倍的内容。
+    """
+    xml = ('<?xml version="1.0"?>\n'
+           '<!DOCTYPE hierarchy [<!ENTITY boom "EXPANDED">&lol "x">]>\n'
+           '<hierarchy rotation="0">'
+           '<node text="&boom;" bounds="[0,0][1,1]"/></hierarchy>')
+    cleaned = u._strip_doctype(xml)
+    assert "<!DOCTYPE" not in cleaned
+    assert "<!ENTITY" not in cleaned
+    # 正文保留（hierarchy 及其节点仍在）
+    assert "<hierarchy" in cleaned and "<node" in cleaned
+
+
+def test_build_tree_oversize_xml_rejected():
+    """超过上限的 hierarchy 直接拒绝，避免超大输出打爆内存。"""
+    big = ('<?xml version="1.0"?><hierarchy rotation="0">'
+           '<node text="' + "x" * (getattr(u, "MAX_XML_BYTES", 8 * 1024 * 1024) + 100)
+           + '" bounds="[0,0][1,1]"/></hierarchy>')
+    r = u.build_tree(big)
+    assert r["ok"] is False
+    assert r["flat"] == []
+
+
 def test_xpath_uses_index_when_no_id_or_class():
     node = {"class": "", "resource-id": "", "index": "3"}
     xp = u.xpath_for(node)
