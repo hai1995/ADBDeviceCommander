@@ -41,6 +41,11 @@ const FLAT = [
   NODE({ order: 1, parent: 0, depth: 1, text: "按钮", class: "android.widget.Button",
     "resource-id": "com.x:id/btn", clickable: true,
     xpath: "/hierarchy/android.widget.FrameLayout/android.widget.Button[@resource-id='com.x:id/btn']",
+    xpaths: [
+      { label: "推荐", value: "/hierarchy/android.widget.FrameLayout/android.widget.Button[@resource-id='com.x:id/btn']" },
+      { label: "文字定位", value: "/hierarchy/android.widget.FrameLayout/android.widget.Button[normalize-space(@text)='按钮']" },
+      { label: "class+index", value: "/hierarchy/android.widget.FrameLayout/android.widget.Button[@index='0']" },
+    ],
     bounds_list: [10, 20, 110, 60] }),
   NODE({ order: 2, parent: 0, depth: 1, text: "标题文字", class: "android.widget.TextView",
     xpath: "/hierarchy/android.widget.FrameLayout/android.widget.TextView",
@@ -62,7 +67,8 @@ function boot(opts) {
     devices: DEVICES,
     dumpResult: { ok: true, serial: "S1", flat: FLAT, count: 3, rotation: 0,
       image: "iVBORw0KGgo=", image_name: "shot.png", error: "", partial: false },
-    notes: [{ id: "a", topic: "限制一", detail: "细节", angle: "优化角度" }],
+    notes: [{ id: "a", topic: "限制一", detail: "细节", angle: "优化角度" },
+            { id: "b", topic: "已办项", detail: "细节2", status: "done", done: "已实现说明" }],
     dumpCalls: [],
   }, opts);
   let round = 0;
@@ -153,8 +159,10 @@ async function openUi(d) {
     await openUi(d);
     d.getElementById("ui-capture").click();
     await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length >= 2, 3000, "树就绪");
-    const boxes = d.querySelectorAll("#ui-overlay .ui-box");
-    boxes[2].click();
+    // 框按「可交互优先」排序，DOM 顺序不再等于 order，用 data-order 定位
+    const box = d.querySelector('#ui-overlay .ui-box[data-order="2"]');
+    ok(!!box, "存在 order=2 的框");
+    box.click();
     ok(d.getElementById("ui-props").hidden === false, "点框后属性面板显示");
     ok(/标题文字/.test(d.getElementById("ui-prop-grid").textContent), "点框定位到正确节点");
   }
@@ -192,6 +200,28 @@ async function openUi(d) {
     d.getElementById("ui-copy-attrs").click();
     await sleep(60);
     ok(true, "复制属性不抛错");
+  }
+
+  // 6b. XPath 策略下拉：填充候选项、切换更新显示、复制当前策略
+  {
+    const { d, calls, w } = boot();
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length >= 2, 3000, "树就绪");
+    d.querySelectorAll("#ui-tree .ui-node")[1].click();
+    const sel = d.getElementById("ui-xpath-strategy");
+    ok(!!sel, "XPath 策略下拉存在");
+    ok(sel.options.length === 3, "下拉填充 3 条候选策略");
+    ok(sel.options[0].textContent === "推荐", "首项为推荐策略");
+    ok(d.getElementById("ui-xpath").textContent === sel.options[0].value, "默认显示推荐 XPath");
+    // 切到文字定位
+    sel.value = sel.options[1].value;
+    sel.dispatchEvent(new w.Event("change", { bubbles: true }));
+    ok(/normalize-space\(@text\)/.test(d.getElementById("ui-xpath").textContent),
+       "切换策略后展示对应 XPath");
+    ok(/文字定位/.test(sel.options[sel.selectedIndex].textContent) ||
+       sel.value.indexOf("normalize-space") >= 0, "当前选中项为文字定位");
   }
 
   // 7. 采集失败提示 + 前端检查 ok
@@ -239,10 +269,14 @@ async function openUi(d) {
     const { d } = boot();
     await sleep(700);
     await openUi(d);
-    await waitFor(() => d.querySelectorAll(".ui-note-item").length === 1, 3000, "注意事项");
-    ok(d.querySelectorAll(".ui-note-item").length === 1, "注意事项渲染 1 条");
+    await waitFor(() => d.querySelectorAll(".ui-note-item").length === 2, 3000, "注意事项");
+    ok(d.querySelectorAll(".ui-note-item").length === 2, "注意事项渲染 2 条");
     const item = d.querySelector(".ui-note-item");
     ok(/限制一/.test(item.textContent) && /优化角度/.test(item.textContent), "注意事项含主题与优化切入点");
+    const doneItem = d.querySelectorAll(".ui-note-item")[1];
+    ok(doneItem.classList.contains("is-done") && /已优化/.test(doneItem.textContent),
+       "已优化项显示「已优化」徽标");
+    ok(/已实现说明/.test(doneItem.textContent), "已优化项显示实现说明");
   }
 
   // 11. 自动刷新：勾选后定时调用 ui_dump（用短间隔 2 秒，等 2.3 秒验证至少 2 次）
@@ -259,6 +293,86 @@ async function openUi(d) {
     ok(state.dumpCalls.length > before, "自动刷新定时触发了 ui_dump");
     auto.checked = false;
     auto.dispatchEvent(new d.defaultView.Event("change", { bubbles: true }));
+  }
+
+  // 12. 快照新鲜度：采集后显示时间戳；旧采集时刻标灰提示过期
+  {
+    const freshMeta = { ok: true, serial: "S1", flat: FLAT, count: 3,
+      image: "iVBORw0KGgo=", image_name: "shot.png", error: "", partial: false,
+      captured_at: Date.now() / 1000, capture_seq: 7 };
+    const { d } = boot({ dumpResult: freshMeta });
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length >= 2, 3000, "树就绪");
+    const meta = d.getElementById("ui-screen-meta");
+    ok(/采集于/.test(meta.textContent), "采集后元信息显示采集时刻");
+    ok(/刚刚|秒前/.test(meta.textContent), "新鲜快照显示相对时间");
+    ok(!meta.classList.contains("is-stale"), "新鲜快照不标灰");
+  }
+  {
+    // 采集时刻设为 2 分钟前，立即渲染即应判过期
+    const stale = { ok: true, serial: "S1", flat: FLAT, count: 3,
+      image: "iVBORw0KGgo=", image_name: "shot.png", error: "", partial: false,
+      captured_at: (Date.now() - 120000) / 1000, capture_seq: 8 };
+    const { d } = boot({ dumpResult: stale });
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length >= 2, 3000, "树就绪");
+    const meta = d.getElementById("ui-screen-meta");
+    ok(meta.classList.contains("is-stale"), "过期快照元信息标灰");
+    ok(/已过期/.test(meta.textContent) && /分钟前/.test(meta.textContent), "过期提示含时长");
+    ok(d.getElementById("ui-screen-inner").classList.contains("ui-stale"), "过期快照画面降饱和");
+  }
+
+  // 13. 大树性能：>40 节点默认折叠深层、计数徽标、>200 框只画前 200
+  {
+    // 1 个根 + 60 个 depth=3 子节点，全部带有效 bounds
+    const bigFlat = [NODE({ order: 0, parent: -1, depth: 0, text: "",
+      class: "android.widget.FrameLayout", xpath: "/hierarchy/android.widget.FrameLayout",
+      bounds_list: [0, 0, 1080, 1920] })];
+    for (let i = 1; i <= 60; i++) {
+      bigFlat.push(NODE({ order: i, parent: 0, depth: 3, text: "项" + i,
+        class: "android.widget.TextView", xpath: "/hierarchy/android.widget.FrameLayout/node" + i,
+        bounds_list: [i, i, i + 20, i + 20] }));
+    }
+    const big = { ok: true, serial: "S1", flat: bigFlat, count: bigFlat.length,
+      image: "iVBORw0KGgo=", image_name: "big.png", error: "", partial: false };
+    const { d } = boot({ dumpResult: big });
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelector("#ui-tree .ui-node"), 3000, "大树渲染");
+    const badge = d.getElementById("ui-tree-count");
+    ok(badge && !badge.hidden && /61 节点/.test(badge.textContent), "大树显示节点计数徽标");
+    const visibleRows = d.querySelectorAll("#ui-tree .ui-node").length;
+    ok(visibleRows < 61, "深层子树默认折叠，未一次铺开全部 61 行（实际 " + visibleRows + "）");
+    // 展开全部后应能看到所有节点
+    d.getElementById("ui-unfold-all").click();
+    await sleep(60);
+    ok(d.querySelectorAll("#ui-tree .ui-node").length === 61, "展开全部后渲染全部 61 行");
+  }
+  {
+    // 260 个同级可画框节点，验证上限 200
+    const manyFlat = [NODE({ order: 0, parent: -1, depth: 0, text: "",
+      class: "android.widget.FrameLayout", xpath: "/hierarchy/android.widget.FrameLayout",
+      bounds_list: [0, 0, 1080, 1920] })];
+    for (let i = 1; i <= 259; i++) {
+      manyFlat.push(NODE({ order: i, parent: 0, depth: 1, text: "B" + i,
+        class: "android.widget.TextView", xpath: "/hierarchy/android.widget.FrameLayout/node" + i,
+        bounds_list: [i % 900, i % 900, i % 900 + 20, i % 900 + 20] }));
+    }
+    const big = { ok: true, serial: "S1", flat: manyFlat, count: manyFlat.length,
+      image: "iVBORw0KGgo=", image_name: "many.png", error: "", partial: false };
+    const { d } = boot({ dumpResult: big });
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-overlay .ui-box").length > 0, 3000, "框渲染");
+    const boxCount = d.querySelectorAll("#ui-overlay .ui-box").length;
+    ok(boxCount === 200, "高亮框封顶 200 个（实际 " + boxCount + "）");
+    ok(/200\/260/.test(d.getElementById("ui-screen-meta").textContent), "元信息提示框数量上限");
   }
 
   console.log("\n结果： " + pass + " 通过 / " + fail + " 失败");

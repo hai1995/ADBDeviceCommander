@@ -1768,7 +1768,6 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
   font: 400 9px/1.5 var(--font-mono); color: var(--faint);
   border: 1px solid var(--line);
 }
-.ui-node-children.is-collapsed { display: none; }
 /* 截图 + 框选覆盖层 */
 .ui-screen { position: relative; flex: 1; min-height: 220px; display: flex; }
 .ui-screen-inner {
@@ -1800,7 +1799,19 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
   overflow: hidden; text-overflow: ellipsis;
 }
 .ui-box.is-selected .ui-box-tag { background: var(--err); color: #fff; }
-.ui-screen-meta { font: 400 10px/1.2 var(--font-mono); }
+.ui-tree-count {
+  display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 999px;
+  background: var(--surface-3); color: var(--text-2);
+  font: 500 10px/1.5 var(--font-mono);
+}
+.ui-tree-count.is-large { background: var(--warn-soft); color: var(--warn); }
+.ui-tree-tools { display: inline-flex; align-items: center; gap: 4px; }
+.ui-screen-meta { font: 400 10px/1.2 var(--font-mono); color: var(--text-2); }
+.ui-screen-meta.is-stale { color: var(--warn); }
+/* 快照过期：画面轻微降饱和，提示「这帧可能已不代表当前界面」，但不遮挡操作 */
+.ui-screen-inner.ui-stale img, .ui-screen-inner.ui-stale .ui-overlay {
+  filter: grayscale(.55) opacity(.72); transition: filter .3s ease;
+}
 /* 属性面板 */
 .ui-props {
   margin-top: 10px; border: 1px solid var(--line); border-radius: var(--r-sm);
@@ -1820,7 +1831,14 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
 .ui-xpath-row {
   padding: 6px 9px; border-top: 1px solid var(--line);
   font: 400 11px/1.6 var(--font-mono); color: var(--accent); overflow-wrap: anywhere;
+  display: flex; flex-direction: column; gap: 5px; align-items: stretch;
 }
+.ui-xpath-sel {
+  align-self: flex-start; max-width: 100%; padding: 2px 6px;
+  background: var(--surface-3); color: var(--text); border: 1px solid var(--line-strong);
+  border-radius: var(--r-sm); font: 500 11px/1.4 var(--font-display); cursor: pointer;
+}
+.ui-xpath-sel:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 /* 已知限制 / 优化切入点 */
 .ui-notes {
   margin-top: 10px; border: 1px solid var(--line); border-radius: var(--r-sm);
@@ -1843,10 +1861,18 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
   padding: 7px 9px; border-left: 3px solid var(--warn);
   background: var(--warn-soft); border-radius: 0 var(--r-sm) var(--r-sm) 0;
 }
+.ui-note-item.is-done { border-left-color: var(--ok); background: var(--ok-soft); }
 .ui-note-topic { font: 600 var(--fs-sm)/1.5 var(--font-display); color: var(--text); }
 .ui-note-detail { font-size: var(--fs-sm); line-height: 1.6; color: var(--text-2); margin-top: 2px; }
 .ui-note-angle { font-size: var(--fs-sm); line-height: 1.6; color: var(--faint); margin-top: 3px; }
 .ui-note-angle b { color: var(--accent); font-weight: 600; }
+.ui-note-done {
+  display: inline-block; margin-right: 7px; padding: 0 6px; border-radius: 999px;
+  background: var(--ok); color: var(--bg); font: 600 10px/1.6 var(--font-display);
+  vertical-align: 1px;
+}
+.ui-note-done-text { font-size: var(--fs-sm); line-height: 1.6; color: var(--text-2); margin-top: 3px; }
+.ui-note-done-text b { color: var(--ok); font-weight: 600; }
 
 /* 数字类输入的窄框（码率 / 帧率）：不跟着 flex 撑开 */
 .inp.narrow { width: 68px; flex: none; text-align: center; }

@@ -613,9 +613,15 @@
               <div class="ui-workspace" id="ui-workspace">
                 <div class="ui-tree-pane">
                   <div class="ui-pane-h">
-                    <span>元素树</span>
-                    <input id="ui-search" class="inp ui-search" type="text" spellcheck="false"
-                           placeholder="过滤：文字 / id / class…" autocomplete="off" aria-label="过滤元素">
+                    <span>元素树 <span id="ui-tree-count" class="ui-tree-count" hidden></span></span>
+                    <span class="ui-tree-tools">
+                      <button id="ui-fold-all" class="btn tiny ghost" type="button" title="折叠全部深层节点"
+                              aria-label="折叠全部节点">折叠</button>
+                      <button id="ui-unfold-all" class="btn tiny ghost" type="button" title="展开全部节点"
+                              aria-label="展开全部节点">展开</button>
+                      <input id="ui-search" class="inp ui-search" type="text" spellcheck="false"
+                             placeholder="过滤：文字 / id / class…" autocomplete="off" aria-label="过滤元素">
+                    </span>
                   </div>
                   <div class="ui-tree" id="ui-tree" role="tree" aria-label="界面元素树">
                     <div class="ui-empty" id="ui-empty">点「获取当前界面」开始审查</div>
@@ -646,7 +652,11 @@
                   </div>
                 </div>
                 <div class="ui-prop-grid" id="ui-prop-grid"></div>
-                <div class="ui-xpath-row"><code id="ui-xpath"></code></div>
+                <div class="ui-xpath-row">
+                  <select id="ui-xpath-strategy" class="ui-xpath-sel" title="切换 XPath 定位策略"
+                          aria-label="XPath 定位策略"></select>
+                  <code id="ui-xpath"></code>
+                </div>
               </div>
 
               <!-- 已知限制 / 优化切入点（由后端 ui_notes() 透出，前端渲染） -->

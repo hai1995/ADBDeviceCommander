@@ -74,7 +74,9 @@
     uiScreenInner: $("ui-screen-inner"), uiScreenImg: $("ui-screen-img"),
     uiOverlay: $("ui-overlay"), uiScreenEmpty: $("ui-screen-empty"),
     uiScreenMeta: $("ui-screen-meta"), uiProps: $("ui-props"),
+    uiTreeCount: $("ui-tree-count"), uiFoldAll: $("ui-fold-all"), uiUnfoldAll: $("ui-unfold-all"),
     uiPropGrid: $("ui-prop-grid"), uiXpath: $("ui-xpath"),
+    uiXpathStrategy: $("ui-xpath-strategy"),
     uiCopyXpath: $("ui-copy-xpath"), uiCopyAttrs: $("ui-copy-attrs"),
     uiNotesBody: $("ui-notes-body"),
     // 无线调试（Wi-Fi ADB）
@@ -7772,7 +7774,14 @@
     busy: false,
     timer: null,
     shotSeq: 0,          // 采集序号：丢弃迟到的旧结果
+    capturedAt: 0,       // 最近一次采集完成时刻（毫秒），用于快照新鲜度提示
+    captureSeq: 0,       // 后端采集版本序号
+    metaBase: "",        // 截图元信息基串（新鲜度相对时间追加在其后）
+    freshTimer: null,    // 新鲜度刷新定时器
   };
+  const UI_STALE_MS = 60000;   // 超过 60 秒视为快照过期
+  const UI_TREE_FOLD_DEPTH = 3; // depth>=此值的子树默认折叠（大树性能）
+  const UI_MAX_BOXES = 200;     // 同屏高亮框上限，超出只画前 N 个并提示
 
   function syncUiSerial() {
     if (!els.uiSerial) return;
@@ -7841,7 +7850,21 @@
       uiState.byOrder.set(n.order, n);
     });
     uiState.selected = -1;
+    // 大树性能：深层子树默认折叠，避免一次铺开几百行；浅层仍默认展开便于快速浏览
     uiState.collapsed = new Set();
+    if (uiState.flat.length > 40) {
+      // 折叠「深层子树的入口」：某节点的子节点已达深层阈值就默认折叠它。
+      // 这样无论深层节点是叶子还是有后代，首屏都不会一次铺开几百行。
+      const parentOf = new Map(uiState.flat.map((n) => [n.order, n.parent]));
+      uiState.flat.forEach((n) => {
+        const par = parentOf.get(n.order);
+        if ((Number(n.depth) || 0) >= UI_TREE_FOLD_DEPTH &&
+            par >= 0) uiState.collapsed.add(par);
+      });
+    }
+    // 快照新鲜度：记下后端采集完成的时刻（后端 time.time() 为秒），无该字段时退化为本地时间
+    uiState.capturedAt = typeof res.captured_at === "number" ? res.captured_at * 1000 : Date.now();
+    uiState.captureSeq = res.capture_seq || 0;
     renderUiTree();
     renderUiImage(res);
     const n = res.count || uiState.flat.length;
@@ -7849,6 +7872,28 @@
     if (res.partial) msg += "（截图失败，仅树可用）";
     uiSetStatus(msg, res.partial ? "warn" : "ok");
     if (els.uiProps) els.uiProps.hidden = true;
+  }
+
+  /* 快照新鲜度：采集时刻距今越久，树/图越可能与当前界面不符。
+     超过 UI_STALE_MS 就在截图元信息上追加「已过期」并给画面加灰化类，
+     提示重新采集；不自动重采（避免把用户的设备界面频繁打断）。 */
+  function renderUiFreshness() {
+    if (!els.uiScreenMeta) return;
+    const at = uiState.capturedAt;
+    if (!at) { els.uiScreenMeta.textContent = uiState.metaBase || ""; return; }
+    const ageSec = Math.max(0, Math.floor((Date.now() - at) / 1000));
+    const stamp = new Date(at).toLocaleTimeString("zh-CN", { hour12: false });
+    let text = uiState.metaBase + " · 采集于 " + stamp;
+    const stale = ageSec >= UI_STALE_MS / 1000;
+    if (stale) {
+      const ago = ageSec >= 60 ? Math.floor(ageSec / 60) + " 分钟前" : ageSec + " 秒前";
+      text += " · ⚠ 快照已过期（" + ago + "），建议重新采集";
+    } else {
+      text += " · " + (ageSec < 1 ? "刚刚" : ageSec + " 秒前");
+    }
+    els.uiScreenMeta.textContent = text;
+    els.uiScreenMeta.classList.toggle("is-stale", stale);
+    if (els.uiScreenInner) els.uiScreenInner.classList.toggle("ui-stale", stale);
   }
 
   /* 渲染截图 + 框选覆盖层。框按 bounds_list 相对图片自然尺寸定位：
@@ -7868,9 +7913,10 @@
     els.uiScreenInner.classList.remove("ui-empty-mode");
     if (els.uiScreenEmpty) els.uiScreenEmpty.hidden = true;
     if (els.uiScreenMeta) {
-      els.uiScreenMeta.textContent = (res.image_name || "截图") +
-        " · " + uiState.flat.length + " 框";
+      uiState.metaBase = (res.image_name || "截图") + " · " + uiState.flat.length + " 框";
+      els.uiScreenMeta.textContent = uiState.metaBase;
     }
+    renderUiFreshness();
     // 需要图片自然宽高来把像素 bounds 转成百分比。图片可能还没 load 完，
     // 用 onload 回调里再画；缓存命中时 complete=true 立即画。
     const draw = () => {
@@ -7884,9 +7930,22 @@
           if (b && b.length === 4) { w = Math.max(w, b[2]); h = Math.max(h, b[3]); }
         });
       }
-      uiState.flat.forEach((node) => {
+      // 大树性能：只画有 bounds 的节点，且优先可交互/有文字的框（用户最关心），
+      // 总数封顶 UI_MAX_BOXES——几百个半透明框既遮挡画面也拖慢渲染。
+      const drawable = uiState.flat.filter((n) => {
+        const b = n.bounds_list;
+        return b && b.length === 4 && (b[2] > b[0]) && (b[3] > b[1]);
+      });
+      const score = (n) => (n.clickable ? 4 : 0) + (n.text ? 2 : 0) +
+        (n.resource_id ? 1 : 0) + (n.enabled ? 1 : 0);
+      drawable.sort((a, b) => score(b) - score(a) || a.order - b.order);
+      const shown = drawable.slice(0, UI_MAX_BOXES);
+      if (els.uiScreenMeta && drawable.length > shown.length) {
+        uiState.metaBase += " · 仅显示 " + shown.length + "/" + drawable.length + " 个框（优先可交互）";
+        els.uiScreenMeta.textContent = uiState.metaBase;
+      }
+      shown.forEach((node) => {
         const b = node.bounds_list;
-        if (!b || b.length !== 4) return;
         const box = document.createElement("div");
         box.className = "ui-box";
         box.dataset.order = String(node.order);
@@ -7923,6 +7982,16 @@
 
   function renderUiTree() {
     if (!els.uiTree) return;
+    // 节点计数徽标：大树时给个直观提示（这也是「何时会卡」的信号）
+    if (els.uiTreeCount) {
+      const cnt = uiState.flat.length;
+      els.uiTreeCount.hidden = cnt === 0;
+      els.uiTreeCount.textContent = cnt + " 节点";
+      els.uiTreeCount.classList.toggle("is-large", cnt > 200);
+      els.uiTreeCount.title = cnt > 200
+        ? "节点较多：深层已默认折叠、框只画前 " + UI_MAX_BOXES + " 个；可搜索或折叠查看"
+        : "当前界面识别到的元素数";
+    }
     els.uiTree.innerHTML = "";
     if (!uiState.flat.length) {
       const e = document.createElement("div");
@@ -7965,7 +8034,8 @@
       row.dataset.order = String(node.order);
       row.setAttribute("role", "treeitem");
       const kids = childrenOf.get(node.order) || [];
-      const collapsed = uiState.collapsed.has(node.order);
+      // 搜索时强制展开（否则深层匹配节点因折叠不在 DOM 里，搜了也看不见）
+      const collapsed = !q && uiState.collapsed.has(node.order);
       const caret = document.createElement("span");
       caret.className = "ui-node-caret" + (kids.length ? (collapsed ? " is-collapsed" : "") : " is-leaf");
       caret.textContent = "▾";
@@ -8013,9 +8083,11 @@
       row.addEventListener("click", () => selectUiNode(node.order, false));
       els.uiTree.appendChild(row);
 
-      if (kids.length) {
+      // 折叠时不构建子树 DOM（不只是 CSS 隐藏）——大树性能的关键：
+      // 几百个深层节点若都进 DOM，折叠也省不下渲染/布局开销。展开时 caret 会 re-render。
+      if (kids.length && !collapsed) {
         const box = document.createElement("div");
-        box.className = "ui-node-children" + (collapsed ? " is-collapsed" : "");
+        box.className = "ui-node-children";
         box.style.paddingLeft = "14px";
         kids.forEach(build);
         els.uiTree.appendChild(box);
@@ -8073,7 +8145,20 @@
           els.uiPropGrid.appendChild(item);
         });
       }
-      if (els.uiXpath) els.uiXpath.textContent = node.xpath || "";
+      // XPath 策略下拉：后端 node.xpaths=[{label,value}]，旧数据/无候选时退化为单条推荐
+      const cands = Array.isArray(node.xpaths) && node.xpaths.length
+        ? node.xpaths : [{ label: "推荐", value: node.xpath || "" }];
+      if (els.uiXpathStrategy) {
+        els.uiXpathStrategy.innerHTML = "";
+        cands.forEach((c, i) => {
+          const opt = document.createElement("option");
+          opt.value = c.value || "";
+          opt.textContent = c.label || ("策略" + (i + 1));
+          els.uiXpathStrategy.appendChild(opt);
+        });
+        els.uiXpathStrategy.value = cands[0].value || "";
+      }
+      if (els.uiXpath) els.uiXpath.textContent = cands[0].value || "";
     }
     // 行高亮
     if (els.uiTree) {
@@ -8105,18 +8190,40 @@
     if (els.uiSerial) els.uiSerial.addEventListener("change", () => {
       // 换设备不自动采（避免误触发 adb），只清状态提示
       uiState.flat = []; uiState.byOrder = new Map(); uiState.selected = -1;
+      uiState.capturedAt = 0; uiState.captureSeq = 0; uiState.metaBase = "";
       if (els.uiTree) els.uiTree.innerHTML = '<div class="ui-empty">设备已切换，点「获取当前界面」开始审查</div>';
       if (els.uiOverlay) els.uiOverlay.innerHTML = "";
       if (els.uiProps) els.uiProps.hidden = true;
+      if (els.uiScreenMeta) {
+        els.uiScreenMeta.textContent = "";
+        els.uiScreenMeta.classList.remove("is-stale");
+      }
+      if (els.uiScreenInner) els.uiScreenInner.classList.remove("ui-stale");
       uiSetStatus("已选设备，等待采集", "warn");
     });
     if (els.uiSearch) els.uiSearch.addEventListener("input", () => {
       uiState.search = els.uiSearch.value || "";
       renderUiTree();
     });
+    if (els.uiFoldAll) els.uiFoldAll.addEventListener("click", () => {
+      // 折叠所有「有子节点」的节点（叶子不进集合，避免无意义状态）
+      uiState.collapsed = new Set(
+        uiState.flat.filter((n) => (n.children && n.children.length) ||
+          uiState.flat.some((c) => c.parent === n.order)).map((n) => n.order));
+      els.uiSearch && (els.uiSearch.value = "");
+      uiState.search = "";
+      renderUiTree();
+    });
+    if (els.uiUnfoldAll) els.uiUnfoldAll.addEventListener("click", () => {
+      uiState.collapsed = new Set();
+      renderUiTree();
+    });
+    if (els.uiXpathStrategy) els.uiXpathStrategy.addEventListener("change", () => {
+      // 切换定位策略：更新下方展示，复制按钮随即复制当前这条
+      if (els.uiXpath) els.uiXpath.textContent = els.uiXpathStrategy.value || "";
+    });
     if (els.uiCopyXpath) els.uiCopyXpath.addEventListener("click", () => {
-      const node = uiState.byOrder.get(uiState.selected);
-      copyUiText(node && node.xpath, "✓ 已复制 XPath");
+      copyUiText(els.uiXpath && els.uiXpath.textContent, "✓ 已复制 XPath");
     });
     if (els.uiCopyAttrs) els.uiCopyAttrs.addEventListener("click", () => {
       const node = uiState.byOrder.get(uiState.selected);
@@ -8145,17 +8252,33 @@
       els.uiNotesBody.innerHTML = "";
       res.notes.forEach((n) => {
         const item = document.createElement("div");
-        item.className = "ui-note-item";
+        item.className = "ui-note-item" + (n.status === "done" ? " is-done" : "");
         const topic = document.createElement("div");
-        topic.className = "ui-note-topic"; topic.textContent = n.topic || n.id;
+        topic.className = "ui-note-topic";
+        if (n.status === "done") {
+          const badge = document.createElement("span");
+          badge.className = "ui-note-done"; badge.textContent = "已优化";
+          topic.appendChild(badge);
+        }
+        topic.appendChild(document.createTextNode(n.topic || n.id));
         const detail = document.createElement("div");
         detail.className = "ui-note-detail"; detail.textContent = n.detail || "";
-        const angle = document.createElement("div");
-        angle.className = "ui-note-angle";
-        const b = document.createElement("b"); b.textContent = "优化切入点：";
-        angle.appendChild(b);
-        angle.appendChild(document.createTextNode(n.angle || ""));
-        item.appendChild(topic); item.appendChild(detail); item.appendChild(angle);
+        item.appendChild(topic); item.appendChild(detail);
+        if (n.status === "done" && n.done) {
+          const done = document.createElement("div");
+          done.className = "ui-note-done-text";
+          const db = document.createElement("b"); db.textContent = "已实现：";
+          done.appendChild(db);
+          done.appendChild(document.createTextNode(n.done));
+          item.appendChild(done);
+        } else {
+          const angle = document.createElement("div");
+          angle.className = "ui-note-angle";
+          const b = document.createElement("b"); b.textContent = "优化切入点：";
+          angle.appendChild(b);
+          angle.appendChild(document.createTextNode(n.angle || ""));
+          item.appendChild(angle);
+        }
         els.uiNotesBody.appendChild(item);
       });
     });
@@ -8163,6 +8286,11 @@
 
   function syncUiAutoTimer() {
     if (uiState.timer) { clearInterval(uiState.timer); uiState.timer = null; }
+    // 新鲜度显示独立于自动采集：即便没开自动刷新，过期提示也要随时间推进更新（每 5 秒）
+    if (uiState.freshTimer) { clearInterval(uiState.freshTimer); uiState.freshTimer = null; }
+    uiState.freshTimer = setInterval(() => {
+      if (toolActiveTab === "ui" && uiState.capturedAt) renderUiFreshness();
+    }, 5000);
     if (els.uiAuto && els.uiAuto.checked) {
       const sec = Math.max(1, Number(els.uiInterval && els.uiInterval.value) || 3);
       uiState.timer = setInterval(() => {

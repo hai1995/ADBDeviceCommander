@@ -83,6 +83,65 @@ def test_xpath_uses_index_when_no_id_or_class():
     assert xp.endswith("node[@index='3']")
 
 
+def test_xpath_dynamic_id_uses_starts_with():
+    node = {"class": "android.widget.Button", "resource-id": "com.x:id/btn_12345",
+            "text": "提交", "index": "0"}
+    xp = u.xpath_for(node)
+    assert "starts-with(@resource-id, 'com.x:id/btn_')" in xp
+    assert "btn_12345" not in xp          # 动态尾缀不进 XPath
+
+
+def test_xpath_text_when_no_id():
+    node = {"class": "android.widget.TextView", "resource-id": "",
+            "text": "提交订单", "index": "2"}
+    xp = u.xpath_for(node)
+    assert "normalize-space(@text)='提交订单'" in xp
+
+
+def test_xpath_literal_handles_both_quotes():
+    assert u._xpath_literal("plain") == "'plain'"
+    assert u._xpath_literal("it's") == '"it\'s"'
+    mixed = u._xpath_literal("a'b\"c")
+    assert mixed.startswith("concat(") and "'" in mixed and '"' in mixed
+
+
+def test_xpath_text_too_long_or_multiline_not_used():
+    node = {"class": "android.widget.TextView", "resource-id": "",
+            "text": "x" * 80, "index": "0"}
+    assert "normalize-space" not in u.xpath_for(node)
+    node["text"] = "line1\nline2"
+    assert "normalize-space" not in u.xpath_for(node)
+
+
+def test_xpath_same_level_duplicate_adds_index():
+    xml = ('<?xml version="1.0"?><hierarchy rotation="0">'
+           '<node index="0" text="" class="android.widget.LinearLayout" bounds="[0,0][100,200]">'
+           '<node index="0" text="A" resource-id="com.x:id/item" class="android.widget.TextView" bounds="[0,0][100,50]"/>'
+           '<node index="1" text="B" resource-id="com.x:id/item" class="android.widget.TextView" bounds="[0,50][100,100]"/>'
+           '</node></hierarchy>')
+    t = u.build_tree(xml)
+    xp1, xp2 = t["flat"][1]["xpath"], t["flat"][2]["xpath"]
+    assert xp1 != xp2 and "@index='0'" in xp1 and "@index='1'" in xp2
+
+
+def test_xpath_candidates_multiple_strategies():
+    node = {"class": "android.widget.Button", "resource-id": "com.x:id/btn_12345",
+            "text": "提交", "index": "0"}
+    cands = u.xpath_candidates(node)
+    labels = [c["label"] for c in cands]
+    assert labels[0] == "推荐"
+    assert "完整 id" in labels and "文字定位" in labels and "class+index" in labels
+    assert all(c["value"].startswith("/hierarchy/") for c in cands)
+    assert len({c["value"] for c in cands}) == len(cands)   # 无重复
+
+
+def test_build_tree_nodes_carry_candidates():
+    r = u.build_tree(_xml(text_child='text="提交" resource-id="com.x:id/btn_99"'))
+    node = r["flat"][1]
+    assert isinstance(node.get("xpaths"), list) and node["xpaths"]
+    assert node["xpaths"][0]["label"] == "推荐"
+
+
 # ---------------- dump 双通道 ----------------
 def test_dump_hierarchy_tty_first():
     with patch.object(u, "dump_via_tty", return_value=("<hierarchy/>", "")), \
@@ -184,6 +243,18 @@ def test_ui_dump_dump_failure(api):
         r = api.ui_dump("S1")
     assert r["ok"] is False and r["reason"] == "dump_failed"
     assert "权限不足" in r["error"]
+
+
+def test_ui_dump_has_capture_timestamp_and_seq(api):
+    with patch("backend.controllers.uielements.dump_hierarchy", return_value=(_xml(), "")), \
+         patch.object(api, "_target_serials", return_value=["S1"]), \
+         patch.object(api, "_adb_argv", return_value="adb"), \
+         patch.object(api, "_ui_capture_image", return_value=("IMG", "s.png", "")):
+        r1 = api.ui_dump("S1")
+        r2 = api.ui_dump("S1")
+    assert isinstance(r1["captured_at"], float) and r1["captured_at"] > 0
+    assert isinstance(r1["capture_seq"], int)
+    assert r2["capture_seq"] > r1["capture_seq"]   # 单调递增
 
 
 def test_ui_dump_partial_when_image_fails(api):

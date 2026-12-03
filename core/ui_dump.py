@@ -130,28 +130,133 @@ def node_to_dict(elem, order):
     return d
 
 
-def xpath_for(node, parent_xpath=""):
-    """生成 Appium 风格 XPath，尽量用 resource-id / class 定位，index 兜底。
+# 动态 resource-id 尾缀（如 com.x:id/btn_12345、item_998877）：末段是纯数字且≥3位。
+# 这类 id 每次界面刷新都可能变，精确匹配会失效，改用 starts-with 前缀匹配更稳。
+_DYNAMIC_ID_TAIL = re.compile(r"^(.*?)_(\d{3,})$")
 
-    例：``/hierarchy/android.widget.LinearLayout/android.widget.TextView
-    [@resource-id='com.x:id/title']``。同一父下同类名且都有 resource-id 时
-    仍可能重复，此时追加 ``[@index='n']`` 消歧（前端可再复制完整树自行精修）。
+
+def _xpath_literal(value):
+    """把文本转成 XPath 1.0 字符串字面量，兼容文本里同时含单/双引号。
+
+    Appium/XPath 允许用单引号或双引号包裹字符串；两者都出现时用 concat 拼接。
     """
-    real_cls = node.get("class") or ""
+    s = str(value)
+    if "'" not in s:
+        return "'" + s + "'"
+    if '"' not in s:
+        return '"' + s + '"'
+    out, buf = [], []
+    for ch in s:
+        if ch in ("'", '"'):
+            if buf:
+                out.append("'" + "".join(buf) + "'")
+                buf = []
+            out.append('"' + ch + '"' if ch == "'" else "'" + ch + "'")
+        else:
+            buf.append(ch)
+    if buf:
+        out.append("'" + "".join(buf) + "'")
+    return "concat(" + ",".join(out) + ")"
+
+
+def _id_predicate(rid):
+    """resource-id 谓词：动态尾缀用 starts-with 前缀匹配，否则精确匹配。"""
+    if not rid:
+        return ""
+    m = _DYNAMIC_ID_TAIL.match(rid)
+    if m:
+        return "starts-with(@resource-id, " + _xpath_literal(m.group(1) + "_") + ")"
+    return "@resource-id=" + _xpath_literal(rid)
+
+
+def _text_predicate(text):
+    """text 精确匹配谓词：去首尾空白，用 normalize-space 兼容多余空格。"""
+    t = (text or "").strip()
+    if not t or len(t) > 60 or "\n" in t or "\r" in t:
+        return ""
+    return "normalize-space(@text)=" + _xpath_literal(t)
+
+
+def _base_seg_preds(node):
+    """返回 (段名, 基础谓词列表)，作为主 XPath 与候选策略的公共底座。
+
+    定位优先级：resource-id（动态尾缀降级为前缀匹配）→ text 精确匹配
+    → class → index。段名恒为 class（缺失时退化为 node）。
+    """
+    cls = node.get("class") or ""
+    idx = node.get("index") or ""
+    idp = _id_predicate(node.get("resource-id") or "")
+    if idp:
+        preds = [idp]
+    else:
+        tp = _text_predicate(node.get("text") or "")
+        preds = [tp] if tp else []
+    if not preds:
+        preds = ["@class=" + _xpath_literal(cls) if cls
+                 else "@index=" + _xpath_literal(idx)]
+    return (cls or "node"), preds
+
+
+def _xpath_seg(node, siblings=None):
+    """生成单个节点的 XPath 段（含同级重复消歧）。"""
+    sig = _base_seg_preds(node)
+    seg_name, preds = sig
+    idx = node.get("index") or ""
+    if siblings and idx:
+        # _base_seg_preds 统一返回 (段名, 谓词列表)，直接比较即可（勿混用 tuple）
+        dup = sum(1 for s in siblings if _base_seg_preds(s) == sig)
+        ip = "@index=" + _xpath_literal(idx)
+        if dup > 1 and ip not in preds:
+            preds.append(ip)  # 同级同名：追加 index 消歧，避免命中多个
+    return seg_name + "[" + " and ".join(preds) + "]"
+
+
+def xpath_for(node, parent_xpath="", siblings=None):
+    """生成 Appium 风格 XPath，稳健优先、index 兜底。
+
+    :param node: 节点 dict（含 class/resource-id/text/index 等）
+    :param parent_xpath: 父节点 XPath，缺省为 /hierarchy
+    :param siblings: 同级节点列表，用于重复消歧（可选；不传则不加 index）
+    """
+    return (parent_xpath or "/hierarchy") + "/" + _xpath_seg(node, siblings)
+
+
+def xpath_candidates(node, parent_xpath="", siblings=None):
+    """给一个节点生成多条候选定位策略（去重、顺序即推荐度）。
+
+    每条是 ``{"label": 说明, "value": 完整 XPath}``：
+      1. 推荐：主策略（含动态 id 前缀化与同级消歧）
+      2. 完整 id：保留原始 resource-id 精确匹配（动态 id 时用）
+      3. text：按可见文字精确定位
+      4. class+index：结构稳定但依赖同级顺序的保底方案
+    """
+    base = parent_xpath or "/hierarchy"
+    out, seen = [], set()
+
+    def add(label, seg):
+        xp = base + "/" + seg
+        if xp not in seen:
+            seen.add(xp)
+            out.append({"label": label, "value": xp})
+
+    cls = node.get("class") or ""
     rid = node.get("resource-id") or ""
     idx = node.get("index") or ""
-    parts = []
+    seg_name = cls or "node"
+
+    # 推荐：复用主策略的段（去掉 base 前缀）
+    main = xpath_for(node, parent_xpath, siblings)
+    add("推荐", main[len(base) + 1:])
     if rid:
-        parts.append("@resource-id='" + rid.replace("'", "\\'") + "'")
-    if real_cls:
-        parts.append("@class='" + real_cls.replace("'", "\\'") + "'")
-    if not parts:
-        # 没有 class 也没有 resource-id：用 index 兜底（元素名退化为 node）
-        parts.append("@index='" + idx + "'")
-    seg_name = real_cls or "node"
-    seg = seg_name + "[" + " and ".join(parts) + "]"
-    base = parent_xpath or "/hierarchy"
-    return base + "/" + seg
+        add("完整 id", seg_name + "[@resource-id=" + _xpath_literal(rid) + "]")
+    tp = _text_predicate(node.get("text") or "")
+    if tp:
+        add("文字定位", seg_name + "[" + tp + "]")
+    if idx:
+        class_pred = "@class=" + _xpath_literal(cls) if cls else "true()"
+        add("class+index", seg_name + "[" + class_pred +
+            " and @index=" + _xpath_literal(idx) + "]")
+    return out
 
 
 def build_tree(xml_text):
@@ -198,7 +303,7 @@ def build_tree(xml_text):
         # resource-id 里的斜杠（com.x:id/btn）会破坏按 '/' 拆分的逻辑。
         d["parent"] = parent_order
         d["depth"] = depth
-        d["xpath"] = xpath_for(d, parent_xpath)
+        d["xpath"] = xpath_for(d, parent_xpath)  # 基础版，仅给子节点当父路径；末尾统一重算
         parent_list.append(d)
         flat.append(d)
         child_xpath = d["xpath"]
@@ -211,6 +316,20 @@ def build_tree(xml_text):
     # 有些 ROM 的 hierarchy 根节点直接就是 <node> 而非其子节点
     if root.tag == "node" and not tree:
         walk(root, "", tree, -1, 0)
+
+    # 第二遍：同级消歧需要「所有兄弟都已知」，故在整棵树建完后统一重算。
+    # flat 是深度优先顺序，父必在子前，子可直接复用父已重算好的最终 xpath。
+    sibs_by_parent = {}
+    for d in flat:
+        sibs_by_parent.setdefault(d["parent"], []).append(d)
+    by_order = {d["order"]: d for d in flat}
+    for d in flat:
+        parent = by_order.get(d["parent"])
+        px = parent["xpath"] if parent else "/hierarchy"
+        sibs = sibs_by_parent.get(d["parent"], [])
+        d["xpath"] = xpath_for(d, px, sibs)
+        d["xpaths"] = xpath_candidates(d, px, sibs)
+
     try:
         rotation = int(str(root.attrib.get("rotation", "0")).strip() or 0)
     except (TypeError, ValueError):
@@ -330,6 +449,9 @@ NOTES = [
         "detail": "深层/列表界面可达数百节点，前端默认折叠深层子树、限制同屏高亮框数量，"
                   "避免一次性铺满遮挡。",
         "angle": "可加虚拟滚动 / 按可视区域裁剪高亮框，进一步压低大树开销。",
+        "status": "done",
+        "done": "已实现：>40 节点时深层子树默认折叠且折叠时不构建 DOM、"
+                "高亮框按可交互优先排序并封顶 200 个、节点计数徽标、折叠/展开全部按钮。",
     },
     {
         "id": "stale-snapshot",
@@ -337,6 +459,9 @@ NOTES = [
         "detail": "每次「刷新」取当前瞬间的一帧 hierarchy + 截图；界面在采集后立即变化时，"
                   "树与截图可能短暂不同步。",
         "angle": "可加自动轮询间隔与「树/图版本号」比对，过期自动标灰提示重采。",
+        "status": "done",
+        "done": "已实现：后端回传采集时刻与递增版本号，界面显示采集时间/相对时间，"
+                "超过 60 秒标灰提示重采；自动刷新会刷新采集时刻。",
     },
     {
         "id": "xpath-brittleness",
@@ -344,6 +469,9 @@ NOTES = [
         "detail": "XPath 依赖 resource-id / class / index，动态 id 或同级同名节点可能失配，"
                   "复制后建议到目标自动化框架里验证。",
         "angle": "可引入更稳健的定位策略（text 精确匹配、超长 id 截断、父子链消歧）。",
+        "status": "done",
+        "done": "已实现：动态 id 尾缀改 starts-with 前缀匹配、无 id 时按 text 精确定位、"
+                "同级同名追加 index 消歧、多策略候选下拉（推荐/完整 id/文字/class+index）。",
     },
     {
         "id": "screenshot-fallback",

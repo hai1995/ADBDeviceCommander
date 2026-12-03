@@ -9,7 +9,9 @@
 core/ui_dump.py（纯函数，便于单测）。
 """
 import base64
+import itertools
 import threading
+import time
 
 from backend.controller import ScreenCapturer, os
 from core.longpath import long_path, path_isfile
@@ -18,6 +20,9 @@ from core.ui_dump import build_tree, dump_hierarchy, notes_payload
 # 同一进程内并发 dump 会争抢设备端 uiautomator 进程；用模块级锁串行化。
 # 单实例 WebApi 下等价于实例锁；多实例（测试）下也安全。
 _UI_DUMP_LOCK = threading.Lock()
+
+# 采集版本序号：每次成功采集自增，供前端判断「这份快照是否已被新采集取代」。
+_CAPTURE_SEQ = itertools.count(1)
 
 
 class UiElementsMixin:
@@ -41,6 +46,8 @@ class UiElementsMixin:
               "image": base64-png（无图时空串）, "image_name": str,
               "error": str,            # 采集失败原因
               "partial": bool,         # 树成功但截图失败（或反之）
+              "captured_at": float,    # 采集完成时刻（time.time()），供前端提示快照新鲜度
+              "capture_seq": int,      # 采集版本序号，单调递增
             }
         """
         if getattr(self.state, "shutting_down", False):
@@ -78,6 +85,8 @@ class UiElementsMixin:
                 "image_name": image_name,
                 "error": "",
                 "partial": bool(image_err),
+                "captured_at": time.time(),
+                "capture_seq": next(_CAPTURE_SEQ),
             }
             # 树拿到了但截图失败：仍返回树（可看属性），把原因放进 note 让前端提示。
             if image_err:
