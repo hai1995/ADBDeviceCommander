@@ -88,7 +88,15 @@ function boot(opts) {
             ]);
             return Promise.resolve([]);
           }
-          if (k === "ui_dump") { state.dumpCalls.push(args); return Promise.resolve(state.dumpResult); }
+          if (k === "ui_dump") {
+            state.dumpCalls.push(args);
+            // dumpGate：测试「采集进行中切换设备」的竞态——返回可控 Promise，
+            // 由测试在切换设备后再 resolve，模拟在途的旧采集。
+            if (state.dumpGate) {
+              return new Promise((resolve) => { state.dumpGate.push(resolve); });
+            }
+            return Promise.resolve(state.dumpResult);
+          }
           if (k === "ui_notes") return Promise.resolve({ ok: true, notes: state.notes });
           if (k === "toggle_device") return Promise.resolve({ ok: true });
           return Promise.resolve({ ok: true });
@@ -262,6 +270,36 @@ async function openUi(d) {
     ok(/等待采集/.test(d.getElementById("ui-status").textContent), "换设备后提示等待采集");
     ok(d.getElementById("ui-props").hidden === true, "换设备后属性面板隐藏");
     ok(state.dumpCalls.length === 1, "换设备不自动触发采集");
+  }
+
+  // 9b. 采集进行中切换设备：迟到的旧采集结果不得渲染到新设备，且按钮须可用。
+  //     回归：ui_dump 是异步的（1~3s）。采集 A 在途时切换设备到 B，change 处理器
+  //     若不清 shotSeq / busy / 按钮，A 返回时 seq===shotSeq 通过检查，把 A 的树
+  //     画到 B 上（张冠李戴）；或只清 shotSeq 不清 busy，A 被丢弃后直接 return
+  //     不再重置按钮 → 采集永久锁死。
+  {
+    const { d, state } = boot({ dumpGate: [] });
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => state.dumpGate.length >= 1, 2000, "采集 A 发起");
+    ok(d.getElementById("ui-capture").disabled === true, "采集 A 在途时按钮禁用");
+    // 采集 A 还没 resolve，此时切换设备
+    const sel = d.getElementById("ui-serial");
+    sel.value = "S2";
+    sel.dispatchEvent(new d.defaultView.Event("change", { bubbles: true }));
+    await sleep(20);
+    ok(d.getElementById("ui-capture").disabled === false, "切换设备后采集按钮立即恢复可用");
+    // 现在让旧采集 A 返回（携带 S1 的树）
+    const gate = state.dumpGate.shift();
+    gate({ ok: true, serial: "S1", flat: FLAT, count: 3, image: "iVBORw0KGgo=",
+           image_name: "shot.png", error: "", partial: false,
+           captured_at: Date.now() / 1000, capture_seq: 1 });
+    await sleep(60);
+    ok(d.querySelectorAll("#ui-tree .ui-node").length === 0,
+       "切换设备后，迟到的旧设备采集结果被丢弃，不渲染到新设备");
+    ok(/等待采集/.test(d.getElementById("ui-status").textContent),
+       "迟到结果丢弃后，状态仍是新设备的『等待采集』");
   }
 
   // 10. 注意事项渲染

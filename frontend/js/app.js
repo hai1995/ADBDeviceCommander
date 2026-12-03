@@ -8294,6 +8294,15 @@
     if (els.uiCapture) els.uiCapture.addEventListener("click", captureUi);
     if (els.uiSerial) els.uiSerial.addEventListener("change", () => {
       // 换设备不自动采（避免误触发 adb），只清状态提示
+      // 关键：让在途采集失效。ui_dump 是异步的（1~3s），采集 A 还没返回时
+      // 切到 B，若不递增 shotSeq，A 返回时 seq===shotSeq 会通过检查、把 A 的
+      // 树/图画到 B 上（张冠李戴）。递增后 A 的迟到结果被 captureUi 的
+      // `seq !== shotSeq` 分支丢弃。同时重置 busy / 按钮：被丢弃的迟到结果
+      // 直接 return、不会自己恢复按钮，若不在这里重置，采集会永久锁死在
+      // 「正在采集」+ 按钮禁用状态。
+      uiState.shotSeq++;
+      uiState.busy = false;
+      if (els.uiCapture) els.uiCapture.disabled = false;
       uiState.flat = []; uiState.byOrder = new Map(); uiState.selected = -1;
       uiState.capturedAt = 0; uiState.captureSeq = 0; uiState.metaBase = "";
       uiState.overlayCap = ""; uiState.stable = null; uiState.captureMs = 0;
