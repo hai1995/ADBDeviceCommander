@@ -356,11 +356,12 @@
        · .fav-add 这类非数据项也排除；
        · jsdom 没有 Element.animate、或用户偏好减少动画时，只做换位不放动画，
          DOM 顺序与所有排序逻辑完全不受影响。 */
-  function animateReorder(container, dragged, mutate) {
+  function animateReorder(container, dragged, mutate, excludeSel) {
     if (!container) { mutate(); return; }
     const siblings = Array.from(container.children).filter(
       (el) => el !== dragged && el.nodeType === 1 &&
-              !el.classList.contains("fav-add"));
+              !el.classList.contains("fav-add") &&
+              !(excludeSel && el.matches && el.matches(excludeSel)));
     const canAnimate =
       typeof Element !== "undefined" &&
       typeof Element.prototype.animate === "function" &&
@@ -1731,6 +1732,10 @@
     if (els.recShowTouches && typeof s.rec_show_touches === "boolean") {
       els.recShowTouches.checked = s.rec_show_touches;
     }
+    // 顶部主 tab 顺序（长按拖动后落盘 main_tab_order）：必须在 restoreMainTab
+    // 之前按保存序重排按钮与面板，否则用户看到的是默认序、停留页却按旧位置高亮。
+    if (typeof s.main_tab_order === "string") loadMainTabOrder(s.main_tab_order);
+    applyMainTabOrder();
     // 工具子 tab 顺序（长按拖动后落盘 tool_tab_order）：必须在重建之后读进来，
     // 否则首屏按 HTML 默认序排好、再被重排一次，用户会看到顺序跳一下。
     if (typeof s.tool_tab_order === "string") loadToolTabOrder(s.tool_tab_order);
@@ -2496,6 +2501,15 @@
   let toolTabClickGuard = 0;            // 拖动结束后压制紧随其后的 click（避免既换位又切换）
   const TOOL_LONGPRESS_MS = 400;        // 与指令卡一致：按住多久算「要拖」
   const TOOL_DRAG_SLOP = 8;             // 长按判定前允许的手抖像素
+
+  /* ---- 顶部主 tab（设备指令 / 工具 / 性能监控 / Logcat / 文件 / 关于）长按拖动排序 ----
+     与工具区子 tab 完全同一套手势与约定：整颗按钮可长按拖动重排，短按仍是切换；
+     顺序落盘 main_tab_order（逗号分隔 key），下次启动按它恢复。按钮与对应的
+     <section.tab> 面板始终同步重排；滑动指示器在重排后重新定位。 */
+  let mainTabOrder = [];                // 手动排过序的主 tab key（按先后）
+  let mainTabDrag = null;               // 拖动会话：{tab, x, y, timer, active}
+  let mainTabClickGuard = 0;            // 拖动结束后压制紧随其后的 click
+
   const TOOL_GRIP_SVG =
     '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">' +
     '<circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/>' +
@@ -9522,6 +9536,191 @@
     switchMainTab(key, { persist: false });
   }
 
+  /* ---- 顶部主 tab 长按拖动排序（与工具区子 tab 同一套手势）---- */
+  // 每张主 tab 左侧注入拖拽手柄（两列圆点），但长按绑在整颗按钮上——点哪都能拖。
+  function injectMainTabGrips() {
+    mainTabKeys().forEach((k) => {
+      const btn = mainTabBtn(k);
+      if (!btn || btn.querySelector(".tool-grip")) return;
+      const grip = document.createElement("span");
+      grip.className = "tool-grip";
+      grip.setAttribute("aria-hidden", "true");
+      grip.title = "长按拖动以调整页签顺序";
+      grip.innerHTML = TOOL_GRIP_SVG;
+      btn.insertBefore(grip, btn.firstChild);
+    });
+  }
+
+  function mainTabBtn(key) {
+    return els.tabs.querySelector('.tab-btn[data-tab="' + key + '"]');
+  }
+  function mainTabPane(key) {
+    return document.querySelector('.tab-area > section.tab[data-tab="' + key + '"]');
+  }
+
+  function loadMainTabOrder(raw) {
+    mainTabOrder = String(raw || "").split(",").map((s) => s.trim()).filter(Boolean);
+  }
+
+  /* 按给定 key 顺序重排主 tab 按钮 + 对应面板（始终一一对应）。 */
+  function reorderMainTabs(keys) {
+    if (!els.tabs) return;
+    const area = document.querySelector(".tab-area");
+    keys.forEach((k) => {
+      const btn = mainTabBtn(k), pane = mainTabPane(k);
+      if (btn) els.tabs.appendChild(btn);   // 追加到 slider 之后，slider 仍在最前
+      if (pane && area) area.appendChild(pane);
+    });
+  }
+
+  /* 按保存顺序重排（启动时 / 拖动结束后）。不在顺序表里的补到末尾——以页面上
+     真实存在的按钮 ∪ 面板为准，将来加一项只改 index.html 就能自动纳入。 */
+  function applyMainTabOrder() {
+    if (!els.tabs || !mainTabOrder.length) return;
+    const keys = [];
+    const add = (k) => { if (k && keys.indexOf(k) === -1) keys.push(k); };
+    mainTabKeys().forEach(add);
+    document.querySelectorAll(".tab-area > section.tab").forEach((s) => add(s.dataset.tab));
+    if (!keys.length) return;
+    const seen = new Set();
+    const order = [];
+    mainTabOrder.forEach((k) => {
+      if (keys.indexOf(k) !== -1 && !seen.has(k)) { order.push(k); seen.add(k); }
+    });
+    keys.forEach((k) => { if (!seen.has(k)) order.push(k); });
+    reorderMainTabs(order);
+    moveTabSlider(false);   // 按钮顺序变了，滑动指示器瞬时归位到 active 按钮
+  }
+
+  function saveMainTabOrder() {
+    if (!els.tabs) return;
+    mainTabOrder = Array.from(els.tabs.querySelectorAll(".tab-btn"))
+      .map((b) => b.dataset.tab);
+    persistPref("main_tab_order", mainTabOrder.join(","));
+  }
+
+  function beginMainTabDrag() {
+    const d = mainTabDrag;
+    if (!d) return;
+    d.timer = null; d.active = true;
+    d.tab.classList.add("is-dragging");
+    document.body.classList.add("tool-sorting");
+  }
+  function endMainTabDrag() {
+    const d = mainTabDrag; mainTabDrag = null;
+    if (!d) return;
+    if (d.timer) { clearTimeout(d.timer); d.timer = null; }
+    d.tab.classList.remove("is-dragging");
+    document.body.classList.remove("tool-sorting");
+  }
+
+  function onMainTabPointerDown(ev) {
+    if (ev.button !== undefined && ev.button !== 0) return;   // 只认左键
+    if (mainTabDrag) endMainTabDrag();
+    const btn = ev.target.closest && ev.target.closest(".tab-btn");
+    if (!btn) return;
+    mainTabDrag = {
+      tab: btn, x: ev.clientX || 0, y: ev.clientY || 0, active: false,
+      prev: mainTabKeys(),
+      timer: setTimeout(beginMainTabDrag, TOOL_LONGPRESS_MS),
+    };
+  }
+  function onMainTabPointerMove(ev) {
+    const d = mainTabDrag;
+    if (!d) return;
+    const x = ev.clientX || 0, y = ev.clientY || 0;
+    if (!d.active) {
+      if (Math.abs(x - d.x) > TOOL_DRAG_SLOP || Math.abs(y - d.y) > TOOL_DRAG_SLOP) {
+        endMainTabDrag();
+      }
+      return;
+    }
+    if (ev.cancelable) ev.preventDefault();
+    const hit = (document.elementFromPoint ? document.elementFromPoint(x, y) : null);
+    const over = hit && hit.closest ? hit.closest(".tab-btn") : null;
+    if (!over || !els.tabs || over === d.tab) return;
+    // 主 tab 单行排列：按水平中线判断插前/插后（跨行兜底同子 tab 逻辑）。
+    const r = over.getBoundingClientRect();
+    const cy = ev.clientY || 0;
+    const sameRow = Math.abs(cy - (r.top + r.height / 2)) < r.height / 2;
+    const after = sameRow
+      ? x > r.left + r.width / 2
+      : cy > r.top + r.height / 2;
+    // 排除 .tab-slider：它是绝对定位的装饰浮层，不能参与 FLIP 位移。
+    animateReorder(els.tabs, d.tab, () => {
+      els.tabs.insertBefore(d.tab, after ? over.nextSibling : over);
+    }, ".tab-slider");
+  }
+  function onMainTabPointerUp() {
+    const d = mainTabDrag;
+    if (!d) return;
+    if (!d.active) { endMainTabDrag(); return; }   // 短按 = 普通切换，交给 click
+    const tab = d.tab;
+    endMainTabDrag();
+    mainTabClickGuard = Date.now() + 350;
+    saveMainTabOrder();
+    // 按钮顺序拖动中已就位；这里只按按钮当前顺序同步面板，不再搬按钮，避免打断落位动画。
+    const area = document.querySelector(".tab-area");
+    if (area) {
+      Array.from(els.tabs.querySelectorAll(".tab-btn")).forEach((b) => {
+        const p = mainTabPane(b.dataset.tab);
+        if (p) area.appendChild(p);
+      });
+    }
+    moveTabSlider(false);   // 重排后指示器归位到 active 按钮
+    restoreMainTabFocus(tab);
+    pushStatus("info", "✓ 页签顺序已保存（长按页签可再次调整）");
+  }
+
+  /* 重排后把焦点还给某颗主 tab（appendChild 移动节点会丢焦点，延后一帧再聚焦）。 */
+  function restoreMainTabFocus(tab) {
+    if (!tab) return;
+    const doFocus = () => {
+      if (!tab.isConnected) return;
+      const cur = document.activeElement;
+      if (cur && cur !== document.body) return;
+      tab.focus();
+    };
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(doFocus);
+    else setTimeout(doFocus, 0);
+  }
+
+  /* 拖动中按 Esc 取消：顺序还原成按下前，且不落盘。 */
+  function cancelMainTabDrag() {
+    const d = mainTabDrag;
+    if (!d || !d.active) return false;
+    const prev = d.prev || [];
+    const tab = d.tab;
+    endMainTabDrag();
+    if (prev.length) {
+      reorderMainTabs(prev);
+      moveTabSlider(false);
+    }
+    restoreMainTabFocus(tab);
+    mainTabClickGuard = Date.now() + 350;
+    pushStatus("info", "已取消页签顺序调整");
+    return true;
+  }
+
+  let _mainTabDragBound = false;
+  function bindMainTabDrag() {
+    injectMainTabGrips();
+    if (!els.tabs) return;
+    els.tabs.addEventListener("pointerdown", onMainTabPointerDown);
+    if (_mainTabDragBound) return;
+    _mainTabDragBound = true;
+    window.addEventListener("pointermove", onMainTabPointerMove, { passive: false });
+    window.addEventListener("pointerup", onMainTabPointerUp);
+    window.addEventListener("pointercancel", () => endMainTabDrag());
+    window.addEventListener("blur", () => endMainTabDrag());
+    window.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && cancelMainTabDrag()) ev.preventDefault();
+    });
+    window.addEventListener("contextmenu", (ev) => {
+      if (mainTabDrag && mainTabDrag.active) ev.preventDefault();
+    });
+  }
+
   /* ---------------- UI 绑定 ---------------- */
   function bindUI() {
     // 采用原生标题栏（含 min/max/close），不再自绘窗口按钮与 Win32 拖拽。
@@ -9530,7 +9729,12 @@
 
     // tab 切换（实际切换收在 switchMainTab，启动恢复与点击走同一条路径）
     els.tabs.querySelectorAll(".tab-btn").forEach((btn) => {
-      btn.addEventListener("click", () => switchMainTab(btn.dataset.tab));
+      btn.addEventListener("click", () => {
+        // 长按拖动刚结束会紧随一个 click：此时已换位，若再切换就跳回原页签，
+        // 故用 mainTabClickGuard 压制这次 click（与工具子 tab 同思路）。
+        if (mainTabClickGuard && Date.now() < mainTabClickGuard) return;
+        switchMainTab(btn.dataset.tab);
+      });
     });
     // 主题切换（深 / 浅 / 随系统）：点击即对应当前模式套色并落盘 + 联动原生标题栏
     if (els.themeSwitch) {
@@ -9800,6 +10004,8 @@
     // 工具区子 tab：点击切换 + 长按拖动排序（与指令卡同一套长按手势）
     bindToolSubtabs();
     bindToolTabDrag();
+    // 顶部主 tab：长按拖动排序（与工具区子 tab 同一套手势）
+    bindMainTabDrag();
     // Logcat 子 tab：落盘抓取 / 实时监控（顺序固定，无需拖动排序）
     bindLcSubtabs();
     // ---- 应用安装（APK）----

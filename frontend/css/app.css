@@ -266,6 +266,20 @@ html { scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent; 
               border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
 }
 .tab-btn:hover { color: var(--text); background: rgba(52, 224, 234, .06); }
+/* 主 tab 长按拖动排序：左侧两列圆点手柄暗示「可拖动」（与工具子 tab 同一套 SVG，
+   这里按顶栏更矮的 38px 按钮微调尺寸）；整颗按钮都可长按，手柄只是视觉提示。 */
+.tab-btn .tool-grip {
+  width: 10px; height: 12px; display: inline-block; margin-right: 1px;
+  color: var(--muted); opacity: .5; cursor: grab; flex: none;
+}
+.tab-btn .tool-grip svg { width: 10px; height: 12px; display: block; fill: currentColor; }
+.tab-btn:hover .tool-grip, .tab-btn.active .tool-grip { color: var(--accent); opacity: .95; }
+/* 拖动态：抬起 + 半透明 + 阴影，与工具子 tab / 指令卡的抬头观感一致。
+   has-slider 下按钮背景由浮层画，这里只加 transform / opacity / z-index 不冲突。 */
+.tab-btn.is-dragging {
+  opacity: .55; transform: scale(1.06); z-index: 5;
+  user-select: none;
+}
 /* 选中卡：点亮磷光青 + 顶部内高光 + 底缘导能线，明显“前移” */
 .tab-btn.active {
   color: var(--accent);

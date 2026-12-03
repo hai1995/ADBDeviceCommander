@@ -203,6 +203,24 @@ def test_sanitize_rejects_non_object():
     assert warnings and "不是对象" in warnings[0]
 
 
+def test_main_tab_order_is_string_field():
+    """主 tab 拖动排序落盘的 main_tab_order 是普通字符串字段：
+    合法字符串原样保留、非字符串回退默认空串并告警（STR_KEYS 通用校验）。
+    与 tool_tab_order / main_active_tab 同一套约定。"""
+    assert "main_tab_order" in prefs.PREFS_DEFAULTS
+    assert "main_tab_order" in prefs.STR_KEYS
+
+    clean, warnings = prefs.sanitize_prefs({"main_tab_order": "files,about,cmd,tools,perf,logcat"})
+    assert clean["main_tab_order"] == "files,about,cmd,tools,perf,logcat"
+    assert warnings == []
+
+    # 手改坏：数字 / 列表都回退空串（= 用 HTML 默认序），不污染后续读取
+    for bad in (123, ["cmd", "tools"], {"a": 1}):
+        clean, warnings = prefs.sanitize_prefs({"main_tab_order": bad})
+        assert clean["main_tab_order"] == ""
+        assert warnings and "main_tab_order" in warnings[0]
+
+
 def test_sanitize_theme_choice_enforced():
     """主题 theme 只能取 dark/light/system，非法值（含 STR 分支会放过的字符串 /
     数字）必须回落 dark 并告警——这是浅色主题功能落地的配置闸门。"""
