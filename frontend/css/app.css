@@ -1786,9 +1786,16 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
   pointer-events: auto; cursor: pointer; transition: background var(--dur-fast) ease;
 }
 .ui-box:hover { background: rgba(52, 224, 234, .16); }
+/* 搜索命中的框：加粗青色描边 + 发光，与「选中（红）」区分；两者可叠加由选中态胜出 */
+.ui-box.is-match {
+  border: 2px solid var(--accent); background: rgba(52, 224, 234, .18);
+  box-shadow: 0 0 0 1px var(--accent), 0 0 10px rgba(52, 224, 234, .45);
+  z-index: 2;
+}
 .ui-box.is-selected {
   border: 2px solid var(--err); background: rgba(255, 95, 107, .16);
   box-shadow: 0 0 0 1px var(--err), 0 0 12px rgba(255, 95, 107, .5);
+  z-index: 3;
 }
 .ui-box.is-hidden { display: none; }
 .ui-box-tag {

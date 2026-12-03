@@ -430,6 +430,52 @@ async function openUi(d) {
        "换设备后清除不稳定标记");
   }
 
+  // 16. 搜索命中框高亮 + 封顶外命中元素强制入画 + 选中框高亮且不累加
+  {
+    const manyFlat = [NODE({ order: 0, parent: -1, depth: 0, text: "",
+      class: "android.widget.FrameLayout", xpath: "/hierarchy/android.widget.FrameLayout",
+      bounds_list: [0, 0, 1080, 1920] })];
+    for (let i = 1; i <= 259; i++) {
+      manyFlat.push(NODE({ order: i, parent: 0, depth: 1, text: "B" + i,
+        class: "android.widget.TextView", xpath: "/hierarchy/android.widget.FrameLayout/node" + i,
+        bounds_list: [i % 900, i % 900, i % 900 + 20, i % 900 + 20] }));
+    }
+    const big = { ok: true, serial: "S1", flat: manyFlat, count: manyFlat.length,
+      image: "iVBORw0KGgo=", image_name: "many.png", error: "", partial: false };
+    const { d } = boot({ dumpResult: big });
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-overlay .ui-box").length === 200, 3000, "封顶框渲染");
+
+    // B259 原本排在 200 个框之外；搜索命中后应强制画出并高亮
+    const search = d.getElementById("ui-search");
+    search.value = "B259";
+    search.dispatchEvent(new d.defaultView.Event("input", { bubbles: true }));
+    await sleep(60);
+    const hit = d.querySelector('#ui-overlay .ui-box[data-order="259"]');
+    ok(!!hit, "搜索命中的封顶外元素被强制画出");
+    ok(hit && hit.classList.contains("is-match"), "命中框带 is-match 高亮");
+    ok(d.querySelectorAll("#ui-overlay .ui-box.is-match").length === 1, "命中框高亮唯一");
+
+    // 点中命中框 → 选中框唯一高亮，且重绘后框总数仍为 200（不累加）
+    if (hit) hit.click();
+    await sleep(30);
+    const selBox = d.querySelector('#ui-overlay .ui-box[data-order="259"]');
+    ok(selBox && selBox.classList.contains("is-selected"), "选中框带 is-selected 高亮");
+    ok(selBox && selBox.classList.contains("is-match"), "选中框同时保留命中高亮");
+    ok(d.querySelectorAll("#ui-overlay .ui-box.is-selected").length === 1, "选中框高亮唯一");
+    ok(d.querySelectorAll("#ui-overlay .ui-box").length === 200, "重绘后框总数仍封顶 200（未累加）");
+
+    // 清空搜索 → 命中高亮消失，但选中态保留
+    search.value = "";
+    search.dispatchEvent(new d.defaultView.Event("input", { bubbles: true }));
+    await sleep(30);
+    ok(d.querySelectorAll("#ui-overlay .ui-box.is-match").length === 0, "取消搜索后命中高亮清除");
+    const stillSel = d.querySelector('#ui-overlay .ui-box[data-order="259"]');
+    ok(!!stillSel && stillSel.classList.contains("is-selected"), "选中元素取消搜索后仍在画面上且保持选中");
+  }
+
   console.log("\n结果： " + pass + " 通过 / " + fail + " 失败");
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.log("ERR", e); process.exit(1); });

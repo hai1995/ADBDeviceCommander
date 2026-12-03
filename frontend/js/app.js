@@ -7780,6 +7780,7 @@
     captureMs: 0,        // 本次采集耗时毫秒
     metaBase: "",        // 截图元信息基串（新鲜度相对时间追加在其后）
     overlayCap: "",      // 高亮框封顶提示（draw 时填，统一在此拼接避免相互覆盖）
+    redrawBoxes: null,   // 截图框重绘入口（renderUiImage 的 draw 闭包；搜索/选中时复用）
     freshTimer: null,    // 新鲜度刷新定时器
   };
   const UI_STALE_MS = 60000;   // 超过 60 秒视为快照过期
@@ -7913,6 +7914,7 @@
     const img = els.uiScreenImg;
     els.uiOverlay.innerHTML = "";
     if (!res.image) {
+      uiState.redrawBoxes = null;
       img.removeAttribute("src");
       els.uiScreenInner.classList.add("ui-empty-mode");
       els.uiScreenInner.classList.remove("ui-unstable");
@@ -7939,6 +7941,7 @@
     // 需要图片自然宽高来把像素 bounds 转成百分比。图片可能还没 load 完，
     // 用 onload 回调里再画；缓存命中时 complete=true 立即画。
     const draw = () => {
+      els.uiOverlay.innerHTML = "";   // 重绘前清空，避免搜索/选中时框累加
       let w = img.naturalWidth || 0, h = img.naturalHeight || 0;
       // 无解码环境（jsdom / 图片未就绪）降级：用 bounds 最大值当画布尺寸，
       // 保证框仍能按比例画出（真实浏览器加载后会以 naturalWidth 重画一次）。
@@ -7955,8 +7958,13 @@
         const b = n.bounds_list;
         return b && b.length === 4 && (b[2] > b[0]) && (b[3] > b[1]);
       });
+      const q = uiState.search.trim().toLowerCase();
+      // 选中 / 搜索命中的框加权置顶：哪怕大树封顶，也能在截图上看到「刚搜到/选中的那个在哪」。
+      // 这是 Inspector 的核心交互——树里点中的元素必须在画面上有对应高亮，否则等于没定位。
       const score = (n) => (n.clickable ? 4 : 0) + (n.text ? 2 : 0) +
-        (n.resource_id ? 1 : 0) + (n.enabled ? 1 : 0);
+        (n.resource_id ? 1 : 0) + (n.enabled ? 1 : 0) +
+        (n.order === uiState.selected ? 10000 : 0) +
+        (q && nodeMatches(n, q) ? 1000 : 0);
       drawable.sort((a, b) => score(b) - score(a) || a.order - b.order);
       const shown = drawable.slice(0, UI_MAX_BOXES);
       // 框数封顶提示存到独立字段，交给 renderUiFreshness 统一拼接，避免
@@ -7968,6 +7976,8 @@
         const b = node.bounds_list;
         const box = document.createElement("div");
         box.className = "ui-box";
+        if (node.order === uiState.selected) box.classList.add("is-selected");
+        if (q && nodeMatches(node, q)) box.classList.add("is-match");
         box.dataset.order = String(node.order);
         box.style.left = (b[0] / w * 100) + "%";
         box.style.top = (b[1] / h * 100) + "%";
@@ -7984,6 +7994,8 @@
         });
         els.uiOverlay.appendChild(box);
       });
+      // 暴露重绘入口：搜索 / 选中后调用，让匹配框即时高亮（闭包持有 img 与尺寸降级逻辑）。
+      uiState.redrawBoxes = draw;
     };
     if (img.complete) draw();
     else img.onload = draw;
@@ -8186,12 +8198,9 @@
         row.classList.toggle("is-selected", Number(row.dataset.order) === order);
       });
     }
-    // 框高亮
-    if (els.uiOverlay) {
-      Array.from(els.uiOverlay.querySelectorAll(".ui-box")).forEach((box) => {
-        box.classList.toggle("is-selected", Number(box.dataset.order) === order);
-      });
-    }
+    // 重绘框：选中元素即便被封顶也强制画出并高亮（is-selected 由 draw 依据 uiState.selected 设置）。
+    // 注意重绘会重建框 DOM，故滚动定位要放在重绘之后。
+    if (uiState.redrawBoxes) uiState.redrawBoxes();
     // 从树点选时，把对应框滚动到可视（若有）
     if (!fromBox && els.uiScreen) {
       const box = els.uiOverlay && els.uiOverlay.querySelector('.ui-box[data-order="' + order + '"]');
@@ -8212,6 +8221,7 @@
       uiState.flat = []; uiState.byOrder = new Map(); uiState.selected = -1;
       uiState.capturedAt = 0; uiState.captureSeq = 0; uiState.metaBase = "";
       uiState.overlayCap = ""; uiState.stable = null; uiState.captureMs = 0;
+      uiState.redrawBoxes = null;
       if (els.uiTree) els.uiTree.innerHTML = '<div class="ui-empty">设备已切换，点「获取当前界面」开始审查</div>';
       if (els.uiOverlay) els.uiOverlay.innerHTML = "";
       if (els.uiProps) els.uiProps.hidden = true;
@@ -8228,6 +8238,8 @@
     if (els.uiSearch) els.uiSearch.addEventListener("input", () => {
       uiState.search = els.uiSearch.value || "";
       renderUiTree();
+      // 让命中框即时高亮 / 取消搜索后恢复；帧率敏感，重绘只在有图时进行
+      if (uiState.redrawBoxes) uiState.redrawBoxes();
     });
     if (els.uiFoldAll) els.uiFoldAll.addEventListener("click", () => {
       // 折叠所有「有子节点」的节点（叶子不进集合，避免无意义状态）
