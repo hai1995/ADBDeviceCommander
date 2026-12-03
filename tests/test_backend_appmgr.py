@@ -1,0 +1,141 @@
+# -*- coding: utf-8 -*-
+"""应用管理 API 单测：动作白名单 / 包名校验 / 命令落点正确。
+
+全部桩掉 subprocess（不真跑 adb），只验证：
+  * 合法动作下发到 adb shell 的 token 正确（-s 有没有、pm/am 参数顺序）；
+  * 非法动作 / 非法包名被拒，绝不进 adb（安全边界）；
+  * 列表解析与失败原因翻译。
+"""
+import pytest
+
+import backend.controller as ctrl
+from backend.controller import WebApi
+from core import appmgr
+
+
+class _R:
+    def __init__(self, out="", err="", code=0):
+        self.stdout, self.stderr, self.returncode = out, err, code
+
+
+@pytest.fixture
+def api():
+    a = WebApi()
+    a.state.adb_path = "adb"
+    a.devices.device_state = {"A1": "device"}
+    a.devices.device_model = {"A1": "Pixel"}
+    a.devices.device_checked = {"A1": True}
+    yield a
+    try:
+        a.workers.shutdown(timeout=1.0)
+    except Exception:
+        pass
+
+
+def _patch_run(monkeypatch, fn):
+    monkeypatch.setattr(ctrl.subprocess, "run", fn)
+
+
+# --------------------------------------------------------------------------- #
+# core.appmgr 纯逻辑（安全边界）
+# --------------------------------------------------------------------------- #
+def test_valid_package_whitelist():
+    assert appmgr.valid_package("com.foo.bar")
+    assert appmgr.valid_package("com.foo_Bar1")
+    assert not appmgr.valid_package("")
+    assert not appmgr.valid_package("com.foo;rm -rf /")
+    assert not appmgr.valid_package("com foo")
+    assert not appmgr.valid_package("-p")
+
+
+def test_build_actions_tokens():
+    assert appmgr.build("launch", "com.foo") == [
+        "monkey", "-p", "com.foo", "-c",
+        "android.intent.category.LAUNCHER", "1"]
+    assert appmgr.build("force_stop", "com.foo") == ["am", "force-stop", "com.foo"]
+    assert appmgr.build("clear", "com.foo") == ["pm", "clear", "com.foo"]
+    assert appmgr.build("disable", "com.foo") == [
+        "pm", "disable-user", "--user", "0", "com.foo"]
+    assert appmgr.build("enable", "com.foo") == ["pm", "enable", "com.foo"]
+    assert appmgr.build("uninstall", "com.foo") == ["pm", "uninstall", "com.foo"]
+
+
+def test_build_rejects_bad_action_or_package():
+    assert appmgr.build("shell", "com.foo") is None       # 未知动作
+    assert appmgr.build("launch", "com.foo;id") is None   # 非法包名
+    assert appmgr.is_destructive("clear") is True
+    assert appmgr.is_destructive("launch") is False
+    # 未知动作保守按破坏性处理
+    assert appmgr.is_destructive("whatever") is True
+
+
+# --------------------------------------------------------------------------- #
+# WebApi.appmgr_action
+# --------------------------------------------------------------------------- #
+def test_appmgr_action_builds_adb_shell_command(api, monkeypatch):
+    calls = []
+    _patch_run(monkeypatch, lambda cmd, **kw: calls.append(cmd) or _R(""))
+    res = api.appmgr_action("A1", "com.foo.bar", "force_stop")
+    assert res["ok"] is True
+    assert calls == [["adb", "-s", "A1", "shell", "am", "force-stop", "com.foo.bar"]]
+
+
+def test_appmgr_action_defaults_to_first_controlled_device(api, monkeypatch):
+    calls = []
+    _patch_run(monkeypatch, lambda cmd, **kw: calls.append(cmd) or _R(""))
+    res = api.appmgr_action(None, "com.foo", "launch")
+    assert res["ok"] is True
+    assert calls[0][:3] == ["adb", "-s", "A1"]
+
+
+def test_appmgr_action_rejects_bad_action(api, monkeypatch):
+    calls = []
+    _patch_run(monkeypatch, lambda cmd, **kw: calls.append(cmd) or _R(""))
+    res = api.appmgr_action("A1", "com.foo", "rm_rf")
+    assert res["ok"] is False
+    assert not calls, "非法动作绝不能下发到 adb"
+
+
+def test_appmgr_action_rejects_bad_package(api, monkeypatch):
+    calls = []
+    _patch_run(monkeypatch, lambda cmd, **kw: calls.append(cmd) or _R(""))
+    res = api.appmgr_action("A1", "com.foo; id", "launch")
+    assert res["ok"] is False
+    assert not calls, "含 shell 元字符的包名绝不能下发到 adb"
+
+
+def test_appmgr_action_reports_adb_failure(api, monkeypatch):
+    _patch_run(monkeypatch, lambda cmd, **kw: _R("", "error: device offline", 1))
+    res = api.appmgr_action("A1", "com.foo", "clear")
+    assert res["ok"] is False
+    assert "offline" in res["reason"] or "失败" in res["reason"]
+
+
+def test_appmgr_action_timeout(api, monkeypatch):
+    import subprocess
+    def boom(*a, **k):
+        raise subprocess.TimeoutExpired(a[0] if a else "adb", 10)
+    _patch_run(monkeypatch, boom)
+    res = api.appmgr_action("A1", "com.foo", "uninstall")
+    assert res["ok"] is False
+    assert "超时" in res["reason"]
+
+
+def test_appmgr_list_reuses_pkg_service(api, monkeypatch):
+    """列表直接复用 perf_service.list_packages 的解析结果。"""
+    import backend.controllers.appmgr as am
+    monkeypatch.setattr(am, "perf_list_packages",
+                        lambda adb, serial: {
+                            "ok": True, "third": ["com.a"], "system": ["android"], "total": 2,
+                        })
+    res = api.appmgr_list("A1", include_system=False)
+    assert res["ok"] is True
+    assert res["packages"] == ["com.a"]
+    res2 = api.appmgr_list("A1", include_system=True)
+    assert res2["packages"] == ["android", "com.a"]  # 合并后排序去重
+
+
+def test_appmgr_list_no_device(api, monkeypatch):
+    api.devices.device_checked = {}
+    res = api.appmgr_list(None)
+    assert res["ok"] is False

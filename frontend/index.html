@@ -365,6 +365,8 @@
                   aria-selected="false" aria-controls="tool-pane-scrcpy" tabindex="-1">投屏</button>
           <button class="tool-subtab" id="tool-tab-apk" data-tool-tab="apk" role="tab"
                   aria-selected="false" aria-controls="tool-pane-apk" tabindex="-1">应用安装</button>
+          <button class="tool-subtab" id="tool-tab-appmgr" data-tool-tab="appmgr" role="tab"
+                  aria-selected="false" aria-controls="tool-pane-appmgr" tabindex="-1">应用管理</button>
           <button class="tool-subtab" id="tool-tab-diag" data-tool-tab="diag" role="tab"
                   aria-selected="false" aria-controls="tool-pane-diag" tabindex="-1">诊断包</button>
           <button class="tool-subtab" id="tool-tab-ui" data-tool-tab="ui" role="tab"
@@ -554,6 +556,31 @@
             </ul>
           </div>
         </div>
+        </div>
+
+        <!-- 应用管理：列设备已装应用，启动 / 强停 / 清数据 / 停用 / 启用 / 卸载。
+             复用性能页的 pm list packages 解析能力；破坏性操作过应用内二次确认。 -->
+        <div class="tool-pane" id="tool-pane-appmgr" role="tabpanel" aria-labelledby="tool-tab-appmgr" data-tool-pane="appmgr" hidden>
+          <div class="tool-card" id="appmgr-card">
+            <div class="tool-h" id="appmgr-h">应用管理 <span class="panel-sub">APPS</span></div>
+            <div class="tool-body" id="appmgr-body">
+              <div class="tool-desc">管理受控设备上已安装的应用。默认只列第三方应用，勾选后含系统应用；启动 / 强制停止即时生效，清除数据 / 停用 / 卸载会先二次确认。</div>
+              <div class="tool-row">
+                <button id="appmgr-load" class="btn accent" data-icon="refresh">读取应用列表</button>
+                <label class="chk"><input type="checkbox" id="appmgr-system">含系统应用</label>
+                <input type="text" id="appmgr-search" class="appmgr-search" placeholder="搜索包名…" aria-label="搜索包名">
+                <span id="appmgr-count" class="dim"></span>
+              </div>
+              <div id="appmgr-list" class="appmgr-list">
+                <div class="devinfo-empty dim">点「读取应用列表」开始</div>
+              </div>
+              <ul class="tool-tips">
+                <li>列表来自设备 <code>pm list packages</code>，与性能页「应用包名」下拉同源。</li>
+                <li>启动用 <code>monkey</code> 拉起 LAUNCHER，无需知道主 Activity 名，各家 ROM 通用。</li>
+                <li>操作作用于第一台受控设备；如需指定设备，请只勾选一台。</li>
+              </ul>
+            </div>
+          </div>
         </div>
 
         <!-- 诊断包：把一次问题的现场证据一次收齐并打成一个 zip。

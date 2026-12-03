@@ -92,7 +92,11 @@
     devinfoProps: $("devinfo-props"),
     devinfoRefresh: $("devinfo-refresh"),
     devinfoClose: $("devinfo-close"), devinfoClose2: $("devinfo-close2"),
-    // 工具区子 tab（截图 / 录屏 / 投屏 / 应用安装 / 诊断包）：每项一个子 tab，
+    // 应用管理
+    appmgrLoad: $("appmgr-load"), appmgrSystem: $("appmgr-system"),
+    appmgrSearch: $("appmgr-search"), appmgrCount: $("appmgr-count"),
+    appmgrList: $("appmgr-list"),
+    // 工具区子 tab（截图 / 录屏 / 投屏 / 应用安装 / 应用管理 / 诊断包）：每项一个子 tab，
     // 整页展示该项全部功能；顺序可长按拖动调整，落盘 tool_tab_order。
     // 投屏（调用本机 scrcpy）
     toolScrcpy: $("tool-scrcpy"), scrcpyDetect: $("tool-scrcpy-detect"),
@@ -4471,6 +4475,97 @@
       apkInFlight = false;
       syncToolButtons();
       if (res && res.reason) pushStatus("err", "⚠ 安装未开始：" + res.reason);
+    }
+  }
+
+  /* ---------------- 应用管理 ---------------- */
+  let appmgrPackages = [];      // 最近一次读到的包名列表
+  const APPMGR_ACTIONS = [
+    ["launch", "启动"], ["force_stop", "强停"], ["clear", "清数据"],
+    ["disable", "停用"], ["enable", "启用"], ["uninstall", "卸载"],
+  ];
+  const APPMGR_DESTRUCTIVE = { clear: 1, disable: 1, uninstall: 1 };
+
+  async function loadAppmgrPackages() {
+    if (!els.appmgrLoad) return;
+    markBtnBusy(els.appmgrLoad, true);
+    const includeSystem = !!(els.appmgrSystem && els.appmgrSystem.checked);
+    const res = await callApi(api.appmgr_list(null, includeSystem));
+    markBtnBusy(els.appmgrLoad, false);
+    if (!res) return;
+    if (res.ok === false) {
+      appmgrPackages = [];
+      renderAppmgrList();
+      return pushStatus("warn", "⚠ 读取应用列表失败：" + (res.reason || "未知原因"));
+    }
+    appmgrPackages = res.packages || [];
+    renderAppmgrList();
+    pushStatus("ok", "✓ 已读取 " + appmgrPackages.length + " 个应用");
+  }
+
+  function renderAppmgrList() {
+    if (!els.appmgrList) return;
+    els.appmgrList.innerHTML = "";
+    const q = String(els.appmgrSearch ? els.appmgrSearch.value : "").trim().toLowerCase();
+    const shown = appmgrPackages.filter((p) => !q || p.toLowerCase().indexOf(q) >= 0);
+    if (els.appmgrCount) {
+      els.appmgrCount.textContent = appmgrPackages.length
+        ? (shown.length + " / " + appmgrPackages.length + " 个") : "";
+    }
+    if (!shown.length) {
+      const p = document.createElement("div");
+      p.className = "devinfo-empty dim";
+      p.textContent = appmgrPackages.length ? "没有匹配的应用" : "点「读取应用列表」开始";
+      els.appmgrList.appendChild(p);
+      return;
+    }
+    shown.forEach((pkg) => {
+      const row = document.createElement("div");
+      row.className = "appmgr-row";
+      const name = document.createElement("span");
+      name.className = "appmgr-pkg";
+      name.textContent = pkg;
+      name.title = pkg;
+      row.appendChild(name);
+      const ops = document.createElement("span");
+      ops.className = "appmgr-ops";
+      APPMGR_ACTIONS.forEach(([act, label]) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "btn tiny appmgr-op" + (APPMGR_DESTRUCTIVE[act] ? " warn" : "");
+        b.textContent = label;
+        b.dataset.pkg = pkg;
+        b.dataset.act = act;
+        b.addEventListener("click", () => onAppmgrAction(pkg, act));
+        ops.appendChild(b);
+      });
+      row.appendChild(ops);
+      els.appmgrList.appendChild(row);
+    });
+  }
+
+  async function onAppmgrAction(pkg, act) {
+    if (!pkg || !act) return;
+    const label = (APPMGR_ACTIONS.find((a) => a[0] === act) || ["", act])[1];
+    if (APPMGR_DESTRUCTIVE[act]) {
+      const yes = await askConfirm({
+        title: label + "应用",
+        text: "确定要" + label + " " + pkg + " 吗？" +
+              (act === "clear" || act === "uninstall" ? "该应用的数据将被清除，且无法撤销。" : ""),
+        yes: label, no: "取消", danger: true,
+      });
+      if (!yes) return;
+    }
+    const res = await callApi(api.appmgr_action(null, pkg, act));
+    if (!res) return;
+    if (res.ok === false) {
+      pushStatus("err", "⚠ " + label + "失败：" + (res.reason || "未知原因"));
+      return;
+    }
+    pushStatus("ok", "✓ 已" + label + " " + pkg);
+    if (act === "uninstall") {
+      appmgrPackages = appmgrPackages.filter((p) => p !== pkg);
+      renderAppmgrList();
     }
   }
 
@@ -10133,6 +10228,10 @@
     bindLcSubtabs();
     // ---- 应用安装（APK）----
     if (els.apkPick) els.apkPick.addEventListener("click", pickApk);
+    // 应用管理
+    if (els.appmgrLoad) els.appmgrLoad.addEventListener("click", loadAppmgrPackages);
+    if (els.appmgrSearch) els.appmgrSearch.addEventListener("input", renderAppmgrList);
+    if (els.appmgrSystem) els.appmgrSystem.addEventListener("change", loadAppmgrPackages);
     if (els.apkInstall) els.apkInstall.addEventListener("click", installApk);
     // 三个安装选项即时落盘（与截图/录屏开关同一套语义：改完下次启动沿用）
     [["apkReplace", "apk_replace"], ["apkDowngrade", "apk_downgrade"],

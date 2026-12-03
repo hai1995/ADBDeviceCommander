@@ -1,0 +1,71 @@
+"""backend.controllers.appmgr —— 应用管理（列表 + 启动/强停/清数据/卸载/启停）"""
+
+from backend.controller import adb_kwargs, subprocess
+from backend.perf_service import list_packages as perf_list_packages
+from core import appmgr as appmgr_core
+
+
+class AppManagerMixin:
+    """应用管理面板的 WebApi 动作。"""
+
+    def appmgr_list(self, serial=None, include_system=False):
+        """列出设备已安装应用；serial 为空取第一台受控设备。
+
+        复用 perf 的 list_packages（一次 adb 取 third + system），不重复造轮子。
+        """
+        if self.state.shutting_down:
+            return {"ok": False, "reason": "shutting_down"}
+        target = (serial or "").strip()
+        if not target:
+            selected = self._target_serials(None)
+            target = selected[0] if selected else ""
+        if not target:
+            return {"ok": False, "reason": "请先勾选设备"}
+        r = perf_list_packages(self._adb_argv(), target)
+        if not r.get("ok"):
+            return {"ok": False, "reason": r.get("reason", "读取应用列表失败")}
+        packages = list(r.get("third") or [])
+        if include_system:
+            packages += list(r.get("system") or [])
+            packages = sorted(set(packages))
+        return {"ok": True, "serial": target, "packages": packages,
+                "total": r.get("total", len(packages))}
+
+    def appmgr_action(self, serial=None, package="", action=""):
+        """对设备执行一条应用管理动作；参数全部白名单校验后才下发。
+
+        serial 为空取第一台受控设备；动作/包名非法时**不启动任何 adb 进程**。
+        """
+        if self.state.shutting_down:
+            return {"ok": False, "reason": "shutting_down"}
+        if action not in appmgr_core.ACTIONS:
+            return {"ok": False, "reason": f"不支持的操作：{action}"}
+        if not appmgr_core.valid_package(package):
+            return {"ok": False, "reason": "包名不合法"}
+        target = (serial or "").strip()
+        if not target:
+            selected = self._target_serials(None)
+            target = selected[0] if selected else ""
+        if not target:
+            return {"ok": False, "reason": "请先勾选设备"}
+
+        tokens = appmgr_core.build(action, package)
+        if tokens is None:  # 双保险：理论上上面已挡住，这里防未来改动绕过
+            return {"ok": False, "reason": "参数校验未通过"}
+        try:
+            r = subprocess.run(
+                [self._adb_argv(), "-s", target, "shell"] + tokens,
+                **adb_kwargs(15))
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "reason": "操作超时（设备可能无响应）"}
+        except Exception as e:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
+            return {"ok": False, "reason": f"操作失败：{e}"}
+        if getattr(r, "returncode", 0) != 0:
+            detail = ((r.stderr or "").strip() or (r.stdout or "").strip())
+            # pm disable-user 在部分 ROM 上会打印一段说明到 stdout，即使成功也
+            # 是非零；但「Success」/「」这类不算失败。保守起见：有明确错误文本
+            # 才报失败，否则视为成功（动作语义本身无需读取输出）。
+            if detail and "success" not in detail.lower():
+                return {"ok": False, "reason": detail[:160]}
+        return {"ok": True, "serial": target, "package": package,
+                "action": action, "label": appmgr_core.describe(action)}

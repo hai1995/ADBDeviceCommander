@@ -118,10 +118,10 @@ function pane(doc, key) { return doc.querySelector('.tool-pane[data-tool-pane="'
     ok(okReady, "工具区子 tab 已渲染");
     const order = toolOrder(doc);
     ok(JSON.stringify(order) ===
-       JSON.stringify(["shot", "rec", "scrcpy", "apk", "diag", "ui"]),
-       "默认顺序 = 截图→录屏→投屏→安装→诊断→元素审查: " + order.join(","));
+       JSON.stringify(["shot", "rec", "scrcpy", "apk", "appmgr", "diag", "ui"]),
+       "默认顺序 = 截图→录屏→投屏→安装→应用管理→诊断→元素审查: " + order.join(","));
     const grips = doc.querySelectorAll("#tool-subtabs .tool-grip");
-    ok(grips.length === 6, "6 个子 tab 各有一个 .tool-grip 手柄（实际 " + grips.length + "）");
+    ok(grips.length === 7, "7 个子 tab 各有一个 .tool-grip 手柄（实际 " + grips.length + "）");
     ok(/\.tool-grip\s*\{[^}]*cursor:\s*grab/.test(css), "手柄 cursor: grab（暗示可拖动）");
     ok(/\.tool-subtab\.is-dragging\s*\{[^}]*opacity/.test(css),
        "拖动中的子 tab 降透明度（is-dragging）");
@@ -129,15 +129,15 @@ function pane(doc, key) { return doc.querySelector('.tool-pane[data-tool-pane="'
        "拖动进行中整页 cursor: grabbing（并禁 user-select）");
     ok(/body\.tool-sorting[^{]*\{[^}]*user-select:\s*none/.test(css),
        "拖动进行中禁止选中文字（user-select: none）");
-    ok(doc.querySelectorAll('#tool-panes .tool-pane[role="tabpanel"]').length === 6,
-       "6 个面板都标了 role=tabpanel");
+    ok(doc.querySelectorAll('#tool-panes .tool-pane[role="tabpanel"]').length === 7,
+       "7 个面板都标了 role=tabpanel");
     ok(subBtn(doc, "shot").getAttribute("aria-controls") === "tool-pane-shot",
        "子 tab 的 aria-controls 指向对应面板");
   }
 
   console.log("\n[1] 启动按保存顺序恢复（tool_tab_order 命中即重排）");
   {
-    const saved = "diag,apk,rec,scrcpy,shot,ui";
+    const saved = "diag,apk,rec,scrcpy,shot,appmgr,ui";
     const { window } = mkEnv({ settings: { tool_tab_order: saved } });
     const doc = window.document;
     const reordered = await waitFor(
@@ -149,9 +149,9 @@ function pane(doc, key) { return doc.querySelector('.tool-pane[data-tool-pane="'
     const d2 = w2.document;
     const r2 = await waitFor(
       () => JSON.stringify(toolOrder(d2)) ===
-            JSON.stringify(["apk", "diag", "shot", "rec", "scrcpy", "ui"]),
+            JSON.stringify(["apk", "diag", "shot", "rec", "scrcpy", "appmgr", "ui"]),
       4000, "未知 tab 补末尾");
-    ok(r2, "表中没有的 tab（shot/rec/scrcpy/ui）补到末尾: " + toolOrder(d2).join(","));
+    ok(r2, "表中没有的 tab（shot/rec/scrcpy/appmgr/ui）补到末尾: " + toolOrder(d2).join(","));
   }
 
   console.log("\n[2] 长按手势：长按需等待才进拖动态，短按不触发");
@@ -190,7 +190,7 @@ function pane(doc, key) { return doc.querySelector('.tool-pane[data-tool-pane="'
     await waitFor(() => btn.classList.contains("is-dragging"), 1500, "长按激活");
     window.dispatchEvent(pointerEvent(window, "pointermove", 200, 300));
     const moved = await waitFor(
-      () => toolOrder(doc).join(",") === "rec,scrcpy,apk,diag,shot,ui",
+      () => toolOrder(doc).join(",") === "rec,scrcpy,apk,appmgr,diag,shot,ui",
       2000, "拖动换位");
     ok(moved, "拖动后 shot 被移到 diag 之后: " + toolOrder(doc).join(",") + "（前=" + before + "）");
 
@@ -199,13 +199,13 @@ function pane(doc, key) { return doc.querySelector('.tool-pane[data-tool-pane="'
     const saves = calls.filter((c) => c.fn === "save_settings");
     ok(saves.length >= 1, "松手后写入配置");
     const patch = saves[saves.length - 1].args[0] || {};
-    ok(patch.tool_tab_order === "rec,scrcpy,apk,diag,shot,ui",
+    ok(patch.tool_tab_order === "rec,scrcpy,apk,appmgr,diag,shot,ui",
        "落盘 tool_tab_order 与拖后顺序一致: " + patch.tool_tab_order);
 
     // 面板 DOM 也要跟着重排：按钮与面板一一对应，后续按 key 查找不会错位
     const panesOrder = Array.from(doc.querySelectorAll("#tool-panes .tool-pane"))
       .map((p) => p.dataset.toolPane);
-    ok(panesOrder.join(",") === "rec,scrcpy,apk,diag,shot,ui",
+    ok(panesOrder.join(",") === "rec,scrcpy,apk,appmgr,diag,shot,ui",
        "松手后面板 DOM 同步重排: " + panesOrder.join(","));
     // 焦点是延后一帧还回来的（重排移节点会丢焦点，见 restoreToolTabFocus）
     const refocused = await waitFor(() => doc.activeElement === subBtn(doc, "shot"), 1500, "焦点回填");
@@ -348,10 +348,11 @@ function pane(doc, key) { return doc.querySelector('.tool-pane[data-tool-pane="'
     const { window } = mkEnv();
     const doc = window.document;
     await waitFor(() => subBtn(doc, "shot"), 3000, "就绪");
-    // 模拟 flex-wrap 后的两行布局：shot/rec/scrcpy 第一行，apk/diag/ui 第二行
+    // 模拟 flex-wrap 后的两行布局：shot/rec/scrcpy/apk 第一行，appmgr/diag/ui 第二行
     const rows = {
       shot: [0, 0, 80, 30], rec: [88, 0, 80, 30], scrcpy: [176, 0, 80, 30],
-      apk: [0, 38, 80, 30], diag: [88, 38, 80, 30], ui: [176, 38, 80, 30],
+      apk: [264, 0, 80, 30],
+      appmgr: [0, 38, 80, 30], diag: [88, 38, 80, 30], ui: [176, 38, 80, 30],
     };
     Object.keys(rows).forEach((k) => {
       const [x, y, w, h] = rows[k];
@@ -365,14 +366,14 @@ function pane(doc, key) { return doc.querySelector('.tool-pane[data-tool-pane="'
     // 指针在第二行 diag（top=38, h=30, 中线 53）的**上方**（y=45）→ 应插到 diag 之前
     window.dispatchEvent(pointerEvent(window, "pointermove", 120, 45));
     await sleep(40);
-    ok(toolOrder(doc).join(",") === "rec,scrcpy,apk,shot,diag,ui",
+    ok(toolOrder(doc).join(",") === "rec,scrcpy,apk,appmgr,shot,diag,ui",
        "跨行拖到 diag 上半 → 插到 diag 之前: " + toolOrder(doc).join(","));
 
     // 同一行内仍按水平中线：拖到 rec 右半边（x=170 > rec 中线 128）→ 插到 rec 之后
     doc.elementFromPoint = () => subBtn(doc, "rec");
     window.dispatchEvent(pointerEvent(window, "pointermove", 170, 15));
     await sleep(40);
-    ok(toolOrder(doc).join(",") === "rec,shot,scrcpy,apk,diag,ui",
+    ok(toolOrder(doc).join(",") === "rec,shot,scrcpy,apk,appmgr,diag,ui",
        "同行拖到 rec 右半 → shot 落到 rec 之后: " + toolOrder(doc).join(","));
     window.dispatchEvent(pointerEvent(window, "pointerup", 170, 15));
     await sleep(20);

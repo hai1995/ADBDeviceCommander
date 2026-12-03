@@ -29,6 +29,8 @@ EXEMPT = {
     "adb_path_pick": "取消选择是预期行为静默；unsupported 前端检查 res.reason 弹警告；shutting_down 无需打扰",
     "adb_path_select": "前端 change 处理检查 !res.ok，并把 res.message/reason 用 pushStatus(err) 显示",
     "apk_pick": "前端 pickApk 检查 res.ok === false 并弹警告",
+    "appmgr_list": "前端 loadAppmgrPackages 检查 res.ok === false，用 pushStatus(warn) 显示 res.reason",
+    "appmgr_action": "前端 onAppmgrAction 检查 res.ok === false，用 pushStatus(err) 显示 res.reason",
     "boot": "前端启动流程检查返回，并有 3 秒自动重试",
     "device_info": "前端在弹窗里显示 res.reason",
     "export_commands": "前端 exportCmd 检查 data.ok",

@@ -3038,6 +3038,26 @@ body.tool-sorting, body.tool-sorting * {
   text-overflow: ellipsis; }
 .devinfo-prop-row .v { width: 54%; }
 
+/* 应用管理：包名 + 一排操作按钮，包名可长，操作区不换行 */
+.appmgr-search {
+  flex: 1; min-width: 120px; padding: 5px 9px; color: var(--text);
+  background: var(--bg-2); border: 1px solid var(--line); border-radius: 4px;
+  font: 400 var(--fs-sm) var(--font-ui);
+}
+.appmgr-search::placeholder { color: var(--muted); }
+.appmgr-list { max-height: 46vh; overflow-y: auto; margin-top: 8px; }
+.appmgr-row {
+  display: flex; align-items: center; gap: 10px; padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+.appmgr-row:last-child { border-bottom: none; }
+.appmgr-pkg {
+  flex: 1; min-width: 0; color: var(--text);
+  font: 500 var(--fs-sm)/1.5 var(--font-mono); word-break: break-all;
+  user-select: text; -webkit-user-select: text;
+}
+.appmgr-ops { flex: none; display: flex; flex-wrap: nowrap; gap: 4px; }
+.appmgr-op { padding: 2px 7px; font-size: var(--fs-xs); }
 /* 已选安装包：文件名可能很长，单行省略，完整路径放 title */
 .apk-file {
   font: 400 var(--fs-sm) var(--font-mono); color: var(--text);

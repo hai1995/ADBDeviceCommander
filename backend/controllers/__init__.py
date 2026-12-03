@@ -1,6 +1,7 @@
 """backend.controllers —— WebApi 的各领域 Mixin 集合。"""
 
 from .apk import ApkMixin
+from .appmgr import AppManagerMixin
 from .autorefresh import AutoRefreshMixin
 from .base import WebApiBase
 from .commands import CommandMixin
@@ -23,6 +24,7 @@ __all__ = [
     "LogcatMixin",
     "SettingsMixin",
     "ApkMixin",
+    "AppManagerMixin",
     "DeviceInfoMixin",
     "UpdateMixin",
     "ScreenshotMixin",
