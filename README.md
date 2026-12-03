@@ -595,7 +595,9 @@ git commit -am "第五十二轮：…" && git tag v<版本号> && git push --tag
   过滤（文字 / resource-id / class / content-desc），点节点在右侧截图上高亮对应控件框，点框反查
   节点；下方属性面板列出全部节点属性，一键复制 XPath / 全部属性。支持按 2/3/5/10 秒自动刷新。
   **搜索 / 选中的元素必定入画**：即使高亮框按可交互优先封顶 200 个，命中项与选中项也会强制置顶绘出并
-  分别以青色（命中）/ 红色（选中）高亮，避免"树里搜到了、截图上却找不到在哪"。
+  分别以青色（命中）/ 红色（选中）高亮，避免"树里搜到了、截图上却找不到在哪"。**搜索命中导航**：搜索框
+  右侧显示「第 n/N 个」计数与 ‹/› 按钮，输入即定位首项、回车跳下一个、Shift+回车跳上一个，循环切换并
+  自动滚动树行到可视，多命中时逐个查看不用手动找。
   后端为 `core/ui_dump.py`（纯函数：双通道 dump `/dev/tty` → 设备落盘 + `cat`、XML 解析、bounds、
   XPath）+ `backend/controllers/uielements.py`（`ui_dump` / `ui_notes` API，复用 ScreenCapturer 取图、
   模块级锁串行化 dump）。**零新增依赖**：uiautomator 是 Android 自带 binary（API 16+），XML 解析

@@ -1734,6 +1734,13 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
   color: var(--text-2); border-bottom: 1px solid var(--line);
 }
 .ui-search { width: 150px; flex: none; font-size: var(--fs-sm); padding: 3px 7px; }
+/* 搜索命中计数 + 上/下一个导航按钮 */
+.ui-search-count {
+  flex: none; min-width: 34px; text-align: center; padding: 2px 5px; border-radius: 999px;
+  font: 600 10px/1.4 var(--font-mono); color: var(--accent);
+  background: var(--accent-soft); white-space: nowrap;
+}
+.ui-search-nav { flex: none; min-width: 22px; padding: 2px 4px; line-height: 1; font-size: 14px; }
 .ui-tree {
   flex: 1; min-height: 220px; max-height: 460px; overflow: auto;
   padding: 5px 4px; font: 400 12px/1.5 var(--font-mono);

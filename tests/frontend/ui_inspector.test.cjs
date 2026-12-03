@@ -476,6 +476,85 @@ async function openUi(d) {
     ok(!!stillSel && stillSel.classList.contains("is-selected"), "选中元素取消搜索后仍在画面上且保持选中");
   }
 
+  // 17. 搜索命中导航：计数徽标 / 自动定位首个 / 回车循环 / 上一个下一个按钮 / 清空隐藏
+  {
+    const navFlat = [NODE({ order: 0, parent: -1, depth: 0, text: "root",
+      class: "android.widget.FrameLayout", xpath: "/hierarchy/FrameLayout",
+      bounds_list: [0, 0, 1080, 1920] })];
+    // 3 个含「按钮」的节点分布在树里，验证在命中间循环跳转
+    [1, 2, 3].forEach((i) => navFlat.push(NODE({ order: i, parent: 0, depth: 1,
+      text: "按钮" + i, class: "android.widget.Button", xpath: "/hierarchy/FrameLayout/b" + i,
+      bounds_list: [i * 50, 100, i * 50 + 40, 140] })));
+    navFlat.push(NODE({ order: 4, parent: 0, depth: 1, text: "无关项",
+      class: "android.widget.TextView", xpath: "/hierarchy/FrameLayout/t",
+      bounds_list: [300, 100, 380, 140] }));
+    const dump = { ok: true, serial: "S1", flat: navFlat, count: navFlat.length,
+      image: "iVBORw0KGgo=", image_name: "nav.png", error: "", partial: false };
+    const { d } = boot({ dumpResult: dump });
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length >= 4, 3000, "树就绪");
+
+    const search = d.getElementById("ui-search");
+    const count = d.getElementById("ui-search-count");
+    ok(count.hidden === true, "未搜索时命中计数隐藏");
+
+    search.value = "按钮";
+    search.dispatchEvent(new d.defaultView.Event("input", { bubbles: true }));
+    await sleep(40);
+    ok(count.hidden === false && /1\/3/.test(count.textContent), "搜索后命中计数显示 1/3");
+    ok(d.getElementById("ui-search-next").hidden === false, "命中后导航按钮显示");
+    // 首项自动选中
+    ok(d.querySelectorAll("#ui-tree .ui-node.is-selected").length === 1,
+       "搜索后自动选中首个命中节点");
+    const firstSel = d.querySelector("#ui-tree .ui-node.is-selected");
+    ok(firstSel && /按钮1/.test(firstSel.textContent), "首个命中是按钮1");
+
+    // 回车 → 下一个（按钮2）
+    search.dispatchEvent(new d.defaultView.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await sleep(30);
+    ok(/2\/3/.test(count.textContent), "回车跳到 2/3");
+    let sel = d.querySelector("#ui-tree .ui-node.is-selected");
+    ok(sel && /按钮2/.test(sel.textContent), "回车选中按钮2");
+
+    // next 按钮 → 按钮3
+    d.getElementById("ui-search-next").click();
+    await sleep(30);
+    ok(/3\/3/.test(count.textContent) &&
+       /按钮3/.test(d.querySelector("#ui-tree .ui-node.is-selected").textContent), "下一个按钮跳到按钮3");
+
+    // 再 next 循环回按钮1
+    d.getElementById("ui-search-next").click();
+    await sleep(30);
+    ok(/1\/3/.test(count.textContent) &&
+       /按钮1/.test(d.querySelector("#ui-tree .ui-node.is-selected").textContent), "末尾再下一个循环回按钮1");
+
+    // 上一个按钮 → 循环回按钮3
+    d.getElementById("ui-search-prev").click();
+    await sleep(30);
+    ok(/3\/3/.test(count.textContent) &&
+       /按钮3/.test(d.querySelector("#ui-tree .ui-node.is-selected").textContent), "首项再上一个循环回按钮3");
+
+    // Shift+回车 → 上一个（按钮2）
+    search.dispatchEvent(new d.defaultView.KeyboardEvent("keydown",
+      { key: "Enter", shiftKey: true, bubbles: true }));
+    await sleep(30);
+    ok(/2\/3/.test(count.textContent), "Shift+回车跳上一个到 2/3");
+
+    // 无命中词：计数与按钮隐藏
+    search.value = "不存在的元素XYZ";
+    search.dispatchEvent(new d.defaultView.Event("input", { bubbles: true }));
+    await sleep(30);
+    ok(count.hidden === true && d.getElementById("ui-search-next").hidden === true, "无命中时计数与按钮隐藏");
+
+    // 清空搜索：计数隐藏
+    search.value = "";
+    search.dispatchEvent(new d.defaultView.Event("input", { bubbles: true }));
+    await sleep(30);
+    ok(count.hidden === true, "清空搜索后计数隐藏");
+  }
+
   console.log("\n结果： " + pass + " 通过 / " + fail + " 失败");
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.log("ERR", e); process.exit(1); });

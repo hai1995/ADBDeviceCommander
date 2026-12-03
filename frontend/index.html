@@ -621,6 +621,11 @@
                               aria-label="展开全部节点">展开</button>
                       <input id="ui-search" class="inp ui-search" type="text" spellcheck="false"
                              placeholder="过滤：文字 / id / class…" autocomplete="off" aria-label="过滤元素">
+                      <span id="ui-search-count" class="ui-search-count" hidden aria-live="polite"></span>
+                      <button id="ui-search-prev" class="btn tiny ghost ui-search-nav" type="button"
+                              title="上一个匹配（Shift+回车）" aria-label="上一个匹配" hidden>‹</button>
+                      <button id="ui-search-next" class="btn tiny ghost ui-search-nav" type="button"
+                              title="下一个匹配（回车）" aria-label="下一个匹配" hidden>›</button>
                     </span>
                   </div>
                   <div class="ui-tree" id="ui-tree" role="tree" aria-label="界面元素树">

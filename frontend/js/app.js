@@ -70,6 +70,7 @@
     // 元素审查（Appium Inspector 式）
     uiCapture: $("ui-capture"), uiAuto: $("ui-auto"), uiInterval: $("ui-interval"),
     uiStatus: $("ui-status"), uiSerial: $("ui-serial"), uiSearch: $("ui-search"),
+    uiSearchCount: $("ui-search-count"), uiSearchPrev: $("ui-search-prev"), uiSearchNext: $("ui-search-next"),
     uiTree: $("ui-tree"), uiEmpty: $("ui-empty"), uiScreen: $("ui-screen"),
     uiScreenInner: $("ui-screen-inner"), uiScreenImg: $("ui-screen-img"),
     uiOverlay: $("ui-overlay"), uiScreenEmpty: $("ui-screen-empty"),
@@ -7771,6 +7772,8 @@
     selected: -1,        // 当前选中节点 order
     collapsed: new Set(),// 折叠的节点 order
     search: "",
+    searchHits: [],      // 当前搜索命中的节点 order 列表（按树序遍历顺序）
+    searchHitIdx: -1,    // 当前定位到第几个命中（-1=无）
     busy: false,
     timer: null,
     shotSeq: 0,          // 采集序号：丢弃迟到的旧结果
@@ -7880,6 +7883,18 @@
     if (res.partial) msg += "（截图失败，仅树可用）";
     uiSetStatus(msg, res.partial ? "warn" : "ok");
     if (els.uiProps) els.uiProps.hidden = true;
+    // 重采后搜索词仍在：保留原命中位置重算，自动刷新时不会丢失定位
+    if (uiState.search.trim()) {
+      const keepIdx = uiState.searchHitIdx;
+      refreshUiSearchHits();
+      if (uiState.searchHits.length) {
+        uiState.searchHitIdx = Math.min(Math.max(keepIdx, 0), uiState.searchHits.length - 1);
+        renderUiSearchCount();
+        focusUiHit(uiState.searchHitIdx);
+      } else {
+        renderUiSearchCount();
+      }
+    }
   }
 
   /* 快照新鲜度：采集时刻距今越久，树/图越可能与当前界面不符。
@@ -8208,6 +8223,57 @@
     }
   }
 
+  /* 搜索命中列表：按 flat（树序）收集所有命中的 order，用于「第 n/N 个」导航。 */
+  function refreshUiSearchHits() {
+    const q = uiState.search.trim().toLowerCase();
+    if (!q) { uiState.searchHits = []; uiState.searchHitIdx = -1; return; }
+    uiState.searchHits = uiState.flat.filter((n) => nodeMatches(n, q)).map((n) => n.order);
+    uiState.searchHitIdx = uiState.searchHits.length ? 0 : -1;
+  }
+
+  function renderUiSearchCount() {
+    if (!els.uiSearchCount) return;
+    const total = uiState.searchHits.length;
+    const show = total > 0;
+    els.uiSearchCount.hidden = !show;
+    if (els.uiSearchPrev) els.uiSearchPrev.hidden = !show;
+    if (els.uiSearchNext) els.uiSearchNext.hidden = !show;
+    if (show) {
+      els.uiSearchCount.textContent = (uiState.searchHitIdx + 1) + "/" + total;
+      els.uiSearchCount.title = "共 " + total + " 个匹配，回车跳下一个";
+    }
+  }
+
+  /* 搜索输入变化：重算命中 → 重渲染树/框 → 定位到首个命中并滚动到可视。 */
+  function applyUiSearch() {
+    uiState.search = els.uiSearch ? (els.uiSearch.value || "") : "";
+    refreshUiSearchHits();
+    renderUiTree();
+    if (uiState.redrawBoxes) uiState.redrawBoxes();
+    renderUiSearchCount();
+    if (uiState.searchHitIdx >= 0) focusUiHit(uiState.searchHitIdx);
+  }
+
+  /* 上/下一个命中：循环切换，选中并滚动定位。 */
+  function navigateUiHits(delta) {
+    const total = uiState.searchHits.length;
+    if (!total) return;
+    uiState.searchHitIdx = (uiState.searchHitIdx + delta + total) % total;
+    focusUiHit(uiState.searchHitIdx);
+    renderUiSearchCount();
+  }
+
+  /* 定位到第 idx 个命中：选中节点（连带属性面板 / 树行 / 框高亮），并把树行滚动到可视。 */
+  function focusUiHit(idx) {
+    const order = uiState.searchHits[idx];
+    if (order == null) return;
+    selectUiNode(order, false);
+    if (els.uiTree) {
+      const row = els.uiTree.querySelector('.ui-node[data-order="' + order + '"]');
+      if (row && row.scrollIntoView) { try { row.scrollIntoView({ block: "nearest" }); } catch (e) {} }
+    }
+  }
+
   function copyUiText(text, okMsg) {
     if (!text) { pushStatus("warn", "⚠ 没有可复制的内容"); return; }
     copyToClipboard(text);
@@ -8222,6 +8288,11 @@
       uiState.capturedAt = 0; uiState.captureSeq = 0; uiState.metaBase = "";
       uiState.overlayCap = ""; uiState.stable = null; uiState.captureMs = 0;
       uiState.redrawBoxes = null;
+      uiState.search = ""; uiState.searchHits = []; uiState.searchHitIdx = -1;
+      if (els.uiSearch) els.uiSearch.value = "";
+      if (els.uiSearchCount) els.uiSearchCount.hidden = true;
+      if (els.uiSearchPrev) els.uiSearchPrev.hidden = true;
+      if (els.uiSearchNext) els.uiSearchNext.hidden = true;
       if (els.uiTree) els.uiTree.innerHTML = '<div class="ui-empty">设备已切换，点「获取当前界面」开始审查</div>';
       if (els.uiOverlay) els.uiOverlay.innerHTML = "";
       if (els.uiProps) els.uiProps.hidden = true;
@@ -8235,12 +8306,17 @@
       }
       uiSetStatus("已选设备，等待采集", "warn");
     });
-    if (els.uiSearch) els.uiSearch.addEventListener("input", () => {
-      uiState.search = els.uiSearch.value || "";
-      renderUiTree();
-      // 让命中框即时高亮 / 取消搜索后恢复；帧率敏感，重绘只在有图时进行
-      if (uiState.redrawBoxes) uiState.redrawBoxes();
-    });
+    if (els.uiSearch) {
+      els.uiSearch.addEventListener("input", () => applyUiSearch());
+      // 回车循环下一个命中，Shift+回车上一个（Inspector 常见操作习惯）
+      els.uiSearch.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        navigateUiHits(e.shiftKey ? -1 : 1);
+      });
+    }
+    if (els.uiSearchPrev) els.uiSearchPrev.addEventListener("click", () => navigateUiHits(-1));
+    if (els.uiSearchNext) els.uiSearchNext.addEventListener("click", () => navigateUiHits(1));
     if (els.uiFoldAll) els.uiFoldAll.addEventListener("click", () => {
       // 折叠所有「有子节点」的节点（叶子不进集合，避免无意义状态）
       uiState.collapsed = new Set(
@@ -8248,7 +8324,10 @@
           uiState.flat.some((c) => c.parent === n.order)).map((n) => n.order));
       els.uiSearch && (els.uiSearch.value = "");
       uiState.search = "";
+      uiState.searchHits = []; uiState.searchHitIdx = -1;
       renderUiTree();
+      if (uiState.redrawBoxes) uiState.redrawBoxes();
+      renderUiSearchCount();
     });
     if (els.uiUnfoldAll) els.uiUnfoldAll.addEventListener("click", () => {
       uiState.collapsed = new Set();
