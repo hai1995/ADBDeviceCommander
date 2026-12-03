@@ -85,11 +85,18 @@ def extract_xml(raw):
     return text[start:end + len("</hierarchy>")].strip()
 
 
+# bounds 坐标的合理上限：远超任何真实屏幕（8K 横屏约 7680，折叠/多屏叠加也就一万多）。
+# 超过它的坐标只可能来自畸形 dump / 手改 XML；若原样透给前端，画框时会算出天文数字的
+# 百分比（left/width），撑破布局或让整个预览缩成一个点。解析层就把它挡掉。
+MAX_BOUND_COORD = 100000
+
+
 def parse_bounds(value):
-    """解析 ``[x1,y1][x2,y2]`` → (x1, y1, x2, y2)；异常返回 None。
+    """解析 ``[x1,y1][x2,y2]`` → (x1, y1, x2, y2)；异常 / 越界返回 None。
 
     真机还存在 ``[0,0][0,0]``（不可见节点）与负数 bounds（越界绘制），
-    这里都原样保留，交给前端决定怎么画。
+    这里都原样保留，交给前端决定怎么画。但绝对值超过 MAX_BOUND_COORD 的
+    坐标来自畸形数据，拒绝返回 None（该节点不画框），避免污染前端画布比例。
     """
     if not value:
         return None
@@ -100,6 +107,9 @@ def parse_bounds(value):
     try:
         x1, y1, x2, y2 = (int(g) for g in m.groups())
     except (TypeError, ValueError):
+        return None
+    # 畸形 / 恶意超长数字：拒绝而非透传。负数保留（真机越界绘制确有此情况）。
+    if any(abs(v) > MAX_BOUND_COORD for v in (x1, y1, x2, y2)):
         return None
     return (x1, y1, x2, y2)
 

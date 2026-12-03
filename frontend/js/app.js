@@ -7789,6 +7789,8 @@
   const UI_STALE_MS = 60000;   // 超过 60 秒视为快照过期
   const UI_TREE_FOLD_DEPTH = 3; // depth>=此值的子树默认折叠（大树性能）
   const UI_MAX_BOXES = 200;     // 同屏高亮框上限，超出只画前 N 个并提示
+  const UI_MAX_BOUND = 100000;  // bounds 坐标合理上限（与后端 core.ui_dump.MAX_BOUND_COORD 对齐）；
+                                // 超过它的畸形坐标不参与画布比例计算与绘制，防撑破预览
 
   function syncUiSerial() {
     if (!els.uiSerial) return;
@@ -7964,14 +7966,16 @@
         w = 1; h = 1;
         uiState.flat.forEach((n) => {
           const b = n.bounds_list;
-          if (b && b.length === 4) { w = Math.max(w, b[2]); h = Math.max(h, b[3]); }
+          if (b && b.length === 4 && validUiBox(b)) {
+            w = Math.max(w, b[2]); h = Math.max(h, b[3]);
+          }
         });
       }
       // 大树性能：只画有 bounds 的节点，且优先可交互/有文字的框（用户最关心），
       // 总数封顶 UI_MAX_BOXES——几百个半透明框既遮挡画面也拖慢渲染。
       const drawable = uiState.flat.filter((n) => {
         const b = n.bounds_list;
-        return b && b.length === 4 && (b[2] > b[0]) && (b[3] > b[1]);
+        return b && b.length === 4 && validUiBox(b);
       });
       const q = uiState.search.trim().toLowerCase();
       // 选中 / 搜索命中的框加权置顶：哪怕大树封顶，也能在截图上看到「刚搜到/选中的那个在哪」。
@@ -8017,6 +8021,12 @@
     // 兜底：某些内核对 dataURL 不触发 load/complete（或解码失败），
     // 用微任务强制画一次，避免「树有了、框一个都不出现」。
     setTimeout(() => { if (!els.uiOverlay.querySelector(".ui-box")) draw(); }, 0);
+  }
+
+  /* bounds 是否可画：尺寸为正、四坐标均在合理范围内（畸形值不画，防撑破画布比例）。 */
+  function validUiBox(b) {
+    return b && b.length === 4 && b[2] > b[0] && b[3] > b[1] &&
+      b.every((v) => typeof v === "number" && isFinite(v) && Math.abs(v) <= UI_MAX_BOUND);
   }
 
   /* 渲染元素树：按 flat 的父子关系递归生成。每个可见节点一行 + 子节点容器。 */

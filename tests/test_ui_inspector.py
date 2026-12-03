@@ -48,6 +48,11 @@ def test_parse_bounds():
     assert u.parse_bounds("") is None
     assert u.parse_bounds("[1,2]") is None
     assert u.parse_bounds("garbage") is None
+    # 畸形超长坐标（手改 XML / 坏 dump）：拒绝，避免污染前端画布比例
+    assert u.parse_bounds("[0,0][999999999999999999999999,1]") is None
+    assert u.parse_bounds("[0,0][1,100001]") is None          # 超上限
+    assert u.parse_bounds("[0,0][1,100000]") == (0, 0, 1, 100000)  # 边界内保留
+    assert u.parse_bounds("[-3,-4][100,200]") == (-3, -4, 100, 200)  # 真机负数保留
 
 
 # ---------------- build_tree ----------------

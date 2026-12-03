@@ -555,6 +555,44 @@ async function openUi(d) {
     ok(count.hidden === true, "清空搜索后计数隐藏");
   }
 
+  // 18. 畸形 bounds 不画框：超长/超大坐标被过滤，正常框与画布比例不受影响
+  {
+    const malformedFlat = [
+      NODE({ order: 0, parent: -1, depth: 0, text: "",
+        class: "android.widget.FrameLayout", xpath: "/hierarchy/FrameLayout",
+        bounds_list: [0, 0, 200, 200] }),
+      // 正常框
+      NODE({ order: 1, parent: 0, depth: 1, text: "正常",
+        class: "android.widget.Button", xpath: "/hierarchy/FrameLayout/b",
+        bounds_list: [10, 20, 110, 60] }),
+      // 畸形：超大坐标（若被当成画布尺寸会让正常框缩成 0）
+      NODE({ order: 2, parent: 0, depth: 1, text: "畸形超大",
+        class: "android.widget.View", xpath: "/hierarchy/FrameLayout/x1",
+        bounds_list: [0, 0, 999999999999999999999999, 1] }),
+      // 畸形：Infinity（非法数）
+      NODE({ order: 3, parent: 0, depth: 1, text: "畸形Infinity",
+        class: "android.widget.View", xpath: "/hierarchy/FrameLayout/x2",
+        bounds_list: [0, 0, Infinity, 50] }),
+    ];
+    const dump = { ok: true, serial: "S1", flat: malformedFlat, count: malformedFlat.length,
+      image: "iVBORw0KGgo=", image_name: "m.png", error: "", partial: false };
+    const { d } = boot({ dumpResult: dump });
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-overlay .ui-box").length >= 1, 3000, "框渲染");
+    const boxes = d.querySelectorAll("#ui-overlay .ui-box");
+    ok(boxes.length === 2, "畸形 bounds 节点不画框，只剩根容器+正常框 2 个（实际 " + boxes.length + "）");
+    ok(!!d.querySelector('#ui-overlay .ui-box[data-order="1"]'), "正常节点框仍画出");
+    ok(!d.querySelector('#ui-overlay .ui-box[data-order="2"]') &&
+       !d.querySelector('#ui-overlay .ui-box[data-order="3"]'), "两个畸形节点框均被过滤");
+    const okBox = d.querySelector('#ui-overlay .ui-box[data-order="1"]');
+    // 无解码环境下画布尺寸取合法框最大值 200，正常框宽度 = (110-10)/200 = 50%；
+    // 若畸形超大坐标参与画布计算，这里会趋近 0。
+    const widthPct = parseFloat(okBox.style.width);
+    ok(widthPct > 40, "正常框宽度未被畸形坐标压成近 0（实际 " + okBox.style.width + "）");
+  }
+
   console.log("\n结果： " + pass + " 通过 / " + fail + " 失败");
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.log("ERR", e); process.exit(1); });

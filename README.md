@@ -597,7 +597,8 @@ git commit -am "第五十二轮：…" && git tag v<版本号> && git push --tag
   **搜索 / 选中的元素必定入画**：即使高亮框按可交互优先封顶 200 个，命中项与选中项也会强制置顶绘出并
   分别以青色（命中）/ 红色（选中）高亮，避免"树里搜到了、截图上却找不到在哪"。**搜索命中导航**：搜索框
   右侧显示「第 n/N 个」计数与 ‹/› 按钮，输入即定位首项、回车跳下一个、Shift+回车跳上一个，循环切换并
-  自动滚动树行到可视，多命中时逐个查看不用手动找。
+  自动滚动树行到可视，多命中时逐个查看不用手动找。健壮性：bounds 坐标绝对值超 10 万
+  （畸形 dump / 手改 XML）在解析层即判无效、不画框，避免异常坐标撑破截图预览比例。
   后端为 `core/ui_dump.py`（纯函数：双通道 dump `/dev/tty` → 设备落盘 + `cat`、XML 解析、bounds、
   XPath）+ `backend/controllers/uielements.py`（`ui_dump` / `ui_notes` API，复用 ScreenCapturer 取图、
   模块级锁串行化 dump）。**零新增依赖**：uiautomator 是 Android 自带 binary（API 16+），XML 解析
