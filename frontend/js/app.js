@@ -96,6 +96,26 @@
     appmgrLoad: $("appmgr-load"), appmgrSystem: $("appmgr-system"),
     appmgrSearch: $("appmgr-search"), appmgrCount: $("appmgr-count"),
     appmgrList: $("appmgr-list"),
+    // Monkey 压力测试
+    monkeyModeApp: $("monkey-mode-app"), monkeyModeAll: $("monkey-mode-all"),
+    monkeyAppArea: $("monkey-app-area"), monkeyLoad: $("monkey-load"),
+    monkeySystem: $("monkey-system"), monkeySearch: $("monkey-search"),
+    monkeyCount: $("monkey-count"), monkeyPicked: $("monkey-picked"),
+    monkeyList: $("monkey-list"), monkeyEvents: $("monkey-events"),
+    monkeyThrottle: $("monkey-throttle"), monkeySeed: $("monkey-seed"),
+    monkeyVerbose: $("monkey-verbose"),
+    monkeyPctTouch: $("monkey-pct-touch"), monkeyPctMotion: $("monkey-pct-motion"),
+    monkeyPctNav: $("monkey-pct-nav"), monkeyPctMajornav: $("monkey-pct-majornav"),
+    monkeyPctSyskeys: $("monkey-pct-syskeys"), monkeyPctAppswitch: $("monkey-pct-appswitch"),
+    monkeyIgnoreCrashes: $("monkey-ignore-crashes"),
+    monkeyIgnoreTimeouts: $("monkey-ignore-timeouts"),
+    monkeyIgnoreSecurity: $("monkey-ignore-security"),
+    monkeyMonitorNative: $("monkey-monitor-native"),
+    monkeyStart: $("monkey-start"), monkeyStop: $("monkey-stop"),
+    monkeyPreview: $("monkey-cmd-preview"),
+    monkeyStats: $("monkey-stats"), monkeyStatEvents: $("monkey-stat-events"),
+    monkeyStatCrashes: $("monkey-stat-crashes"), monkeyStatAnrs: $("monkey-stat-anrs"),
+    monkeyStatElapsed: $("monkey-stat-elapsed"), monkeyOutput: $("monkey-output"),
     // 工具区子 tab（截图 / 录屏 / 投屏 / 应用安装 / 应用管理 / 诊断包）：每项一个子 tab，
     // 整页展示该项全部功能；顺序可长按拖动调整，落盘 tool_tab_order。
     // 投屏（调用本机 scrcpy）
@@ -1411,6 +1431,7 @@
       case "shot_state": setShotRunning(!!p.running); break;
       case "apk_state": setApkRunning(!!p.running); break;
       case "diag_state": setDiagRunning(!!p.running); break;
+      case "monkey_state": onMonkeyState(p); break;
       case "update_state": setUpdateChecking(!!p.running); break;
       case "update": onUpdateResult(p); break;
       case "adb_info":
@@ -4569,6 +4590,213 @@
     }
   }
 
+  /* ---------------- Monkey 压力测试 ----------------
+     后端每台设备一条独立 adb shell monkey，状态经 monkey_state 事件广播。
+     前端做三件事：①维护「已选应用」集合（勾选即加入，可多包）；②把参数收集
+     后交给 monkey_start，命令预览由后端回显（不自行拼命令，单一真相源在
+     core.monkey）；③订阅 monkey_state 刷新按钮态与统计 —— 事件是最终对账，
+     不靠乐观猜测，所以不会「点停止后按钮一直是转圈」。 */
+  let monkeyPackages = [];        // 最近一次读到的应用包名列表
+  let monkeySelected = [];        // 已勾选的包名（有序、去重）
+  let monkeyRunning = false;      // 是否至少有一台设备在跑
+  const MONKEY_PCT_KEYS = [
+    ["monkeyPctTouch", "touch"], ["monkeyPctMotion", "motion"],
+    ["monkeyPctNav", "nav"], ["monkeyPctMajornav", "majornav"],
+    ["monkeyPctSyskeys", "syskeys"], ["monkeyPctAppswitch", "appswitch"],
+  ];
+
+  function monkeyIsAppMode() {
+    return !!(els.monkeyModeApp && els.monkeyModeApp.checked);
+  }
+
+  function syncMonkeyMode() {
+    const app = monkeyIsAppMode();
+    if (els.monkeyAppArea) els.monkeyAppArea.hidden = !app;
+  }
+
+  async function loadMonkeyPackages() {
+    if (!els.monkeyLoad) return;
+    markBtnBusy(els.monkeyLoad, true);
+    const includeSystem = !!(els.monkeySystem && els.monkeySystem.checked);
+    const res = await callApi(api.appmgr_list(null, includeSystem));
+    markBtnBusy(els.monkeyLoad, false);
+    if (!res) return;
+    if (res.ok === false) {
+      monkeyPackages = [];
+      renderMonkeyList();
+      return pushStatus("warn", "⚠ 读取应用列表失败：" + (res.reason || "未知原因"));
+    }
+    monkeyPackages = res.packages || [];
+    renderMonkeyList();
+    pushStatus("ok", "✓ 已读取 " + monkeyPackages.length + " 个应用（可勾选参与 Monkey 测试）");
+  }
+
+  function renderMonkeyPicked() {
+    if (!els.monkeyPicked) return;
+    els.monkeyPicked.textContent = "";
+    if (!monkeySelected.length) {
+      els.monkeyPicked.className = "monkey-picked dim";
+      els.monkeyPicked.textContent = monkeyIsAppMode()
+        ? "未选择应用（将按全系统运行）" : "全系统模式（忽略已选应用）";
+      return;
+    }
+    els.monkeyPicked.className = "monkey-picked";
+    monkeySelected.forEach((pkg) => {
+      const chip = document.createElement("span");
+      chip.className = "monkey-chip";
+      chip.textContent = pkg;
+      chip.title = "点击移除";
+      chip.addEventListener("click", () => {
+        monkeySelected = monkeySelected.filter((p) => p !== pkg);
+        renderMonkeyPicked();
+        renderMonkeyList();
+      });
+      els.monkeyPicked.appendChild(chip);
+    });
+  }
+
+  function renderMonkeyList() {
+    if (!els.monkeyList) return;
+    els.monkeyList.textContent = "";
+    const q = String(els.monkeySearch ? els.monkeySearch.value : "").trim().toLowerCase();
+    const shown = monkeyPackages.filter((p) => !q || p.toLowerCase().indexOf(q) >= 0);
+    if (els.monkeyCount) {
+      els.monkeyCount.textContent = monkeyPackages.length
+        ? (shown.length + " / " + monkeyPackages.length + " 个") : "";
+    }
+    if (!shown.length) {
+      const p = document.createElement("div");
+      p.className = "devinfo-empty dim";
+      p.textContent = monkeyPackages.length ? "没有匹配的应用" : "点「读取应用列表」开始";
+      els.monkeyList.appendChild(p);
+      return;
+    }
+    shown.forEach((pkg) => {
+      const row = document.createElement("label");
+      row.className = "monkey-row";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = monkeySelected.indexOf(pkg) >= 0;
+      cb.addEventListener("change", () => {
+        if (cb.checked) {
+          if (monkeySelected.indexOf(pkg) < 0) monkeySelected.push(pkg);
+        } else {
+          monkeySelected = monkeySelected.filter((p) => p !== pkg);
+        }
+        renderMonkeyPicked();
+      });
+      const name = document.createElement("span");
+      name.className = "monkey-row-pkg";
+      name.textContent = pkg;
+      name.title = pkg;
+      row.appendChild(cb);
+      row.appendChild(name);
+      els.monkeyList.appendChild(row);
+    });
+  }
+
+  function monkeyCollectParams() {
+    const pct = {};
+    MONKEY_PCT_KEYS.forEach(([elKey, apiKey]) => {
+      const raw = String((els[elKey] && els[elKey].value) || "").trim();
+      if (raw !== "") pct[apiKey] = raw;
+    });
+    return {
+      packages: monkeyIsAppMode() ? monkeySelected.slice() : [],
+      event_count: (els.monkeyEvents && els.monkeyEvents.value) || "",
+      throttle: (els.monkeyThrottle && els.monkeyThrottle.value) || "",
+      seed: (els.monkeySeed && els.monkeySeed.value || "").trim(),
+      verbose: (els.monkeyVerbose && els.monkeyVerbose.value) || "0",
+      pct: pct,
+      ignore_crashes: !!(els.monkeyIgnoreCrashes && els.monkeyIgnoreCrashes.checked),
+      ignore_timeouts: !!(els.monkeyIgnoreTimeouts && els.monkeyIgnoreTimeouts.checked),
+      ignore_security: !!(els.monkeyIgnoreSecurity && els.monkeyIgnoreSecurity.checked),
+      monitor_native_crashes: !!(els.monkeyMonitorNative && els.monkeyMonitorNative.checked),
+    };
+  }
+
+  function setMonkeyRunning(running) {
+    monkeyRunning = !!running;
+    if (els.monkeyStart) {
+      els.monkeyStart.disabled = monkeyRunning;
+      markBtnBusy(els.monkeyStart, monkeyRunning);
+    }
+    if (els.monkeyStop) els.monkeyStop.disabled = !monkeyRunning;
+  }
+
+  function onMonkeyState(p) {
+    const runs = p.runs || [];
+    // 「指定设备」参数当前未暴露，按第一台运行的设备展示统计（多设备时数一致）。
+    const main = runs[0] || null;
+    setMonkeyRunning(!!p.running);
+    if (!main) {
+      if (els.monkeyStats) els.monkeyStats.hidden = true;
+      if (els.monkeyOutput) els.monkeyOutput.hidden = true;
+      return;
+    }
+    if (els.monkeyCmdPreview) els.monkeyCmdPreview.textContent = main.script || "";
+    if (els.monkeyPreview) els.monkeyPreview.title = main.script || "";
+    if (els.monkeyStats) {
+      els.monkeyStats.hidden = false;
+      if (els.monkeyStatEvents) els.monkeyStatEvents.textContent = "事件 " + (main.events || 0);
+      if (els.monkeyStatCrashes) els.monkeyStatCrashes.textContent = "崩溃 " + (main.crashes || 0);
+      if (els.monkeyStatAnrs) els.monkeyStatAnrs.textContent = "ANR " + (main.anrs || 0);
+      if (els.monkeyStatElapsed) {
+        els.monkeyStatElapsed.textContent = Math.floor(main.elapsed || 0) + " 秒"
+          + (runs.length > 1 ? " · " + runs.length + " 台" : "");
+      }
+    }
+    if (els.monkeyOutput) {
+      els.monkeyOutput.hidden = false;
+      els.monkeyOutput.textContent = (main.output || []).join("\n");
+      els.monkeyOutput.scrollTop = els.monkeyOutput.scrollHeight;
+    }
+    // 结束且发现崩溃 / ANR：明确提示（避免用户盯着输出才看见）。
+    if (!p.running && ((main.crashes || 0) > 0 || (main.anrs || 0) > 0)) {
+      pushStatus("warn", "⚠ Monkey 结束：" + (main.crashes || 0) + " 次崩溃 / "
+        + (main.anrs || 0) + " 次 ANR，详见输出。");
+    }
+  }
+
+  async function refreshMonkeyState() {
+    const res = await callApi(api.monkey_state());
+    if (!res || res.ok === false) return;  // 关窗中 / 调用失败：静默，不动按钮态
+    onMonkeyState({ runs: res.runs || [], running: !!res.running });
+  }
+
+  async function startMonkey() {
+    if (monkeyRunning) return;
+    const params = monkeyCollectParams();
+    if (monkeyIsAppMode() && !params.packages.length) {
+      return pushStatus("warn", "⚠ 请先勾选至少一个应用，或切换到「全系统」模式。");
+    }
+    setMonkeyRunning(true);  // 乐观置按钮态，后端事件为最终对账
+    const res = await callApi(api.monkey_start(null, params.packages, params.event_count,
+      params.throttle, params.seed, params.verbose, params.pct,
+      params.ignore_crashes, params.ignore_timeouts, params.ignore_security,
+      params.monitor_native_crashes, false));
+    if (!res) { setMonkeyRunning(false); return; }
+    if (res.ok === false) {
+      setMonkeyRunning(false);
+      return pushStatus("err", "⚠ Monkey 启动失败：" + (res.reason || "未知原因"));
+    }
+    if (res.script && els.monkeyPreview) els.monkeyPreview.textContent = res.script;
+    if (els.monkeyStats) els.monkeyStats.hidden = false;
+    if (els.monkeyOutput) { els.monkeyOutput.hidden = false; els.monkeyOutput.textContent = ""; }
+    pushStatus("info", "已启动 Monkey：" + (res.desc || "") + "（" + (res.devices || []).length + " 台）");
+  }
+
+  async function stopMonkey() {
+    if (!monkeyRunning) return;
+    const res = await callApi(api.monkey_stop(null));
+    if (!res) return;
+    if (res.ok === false) {
+      return pushStatus("err", "⚠ Monkey 停止失败：" + (res.reason || "未知原因"));
+    }
+    setMonkeyRunning(false);
+    pushStatus("ok", "✓ 已请求停止 Monkey");
+  }
+
   function setApkRunning(running) {
     apkInFlight = !!running;
     syncToolButtons();
@@ -4984,6 +5212,11 @@
     // 「读-合并-写」；启动回填（persist:false）只更新内存值。
     if (changed && (!opts || opts.persist !== false)) {
       persistPref("tool_active_tab", key);
+    }
+    // 切回 Monkey 面板时主动拉一次状态：测试可能在别的 tab 跑完 / 起崩，
+    // 事件在离开期间已推送过，按钮态与输出面板此刻要重新对齐。
+    if (key === "monkey" && typeof refreshMonkeyState === "function") {
+      refreshMonkeyState();
     }
   }
 
@@ -10346,6 +10579,16 @@
     if (els.appmgrLoad) els.appmgrLoad.addEventListener("click", loadAppmgrPackages);
     if (els.appmgrSearch) els.appmgrSearch.addEventListener("input", renderAppmgrList);
     if (els.appmgrSystem) els.appmgrSystem.addEventListener("change", loadAppmgrPackages);
+    // Monkey 压力测试
+    if (els.monkeyModeApp) els.monkeyModeApp.addEventListener("change", () => { syncMonkeyMode(); renderMonkeyPicked(); });
+    if (els.monkeyModeAll) els.monkeyModeAll.addEventListener("change", () => { syncMonkeyMode(); renderMonkeyPicked(); });
+    if (els.monkeyLoad) els.monkeyLoad.addEventListener("click", loadMonkeyPackages);
+    if (els.monkeySystem) els.monkeySystem.addEventListener("change", loadMonkeyPackages);
+    if (els.monkeySearch) els.monkeySearch.addEventListener("input", renderMonkeyList);
+    if (els.monkeyStart) els.monkeyStart.addEventListener("click", startMonkey);
+    if (els.monkeyStop) els.monkeyStop.addEventListener("click", stopMonkey);
+    syncMonkeyMode();
+    renderMonkeyPicked();
     if (els.apkInstall) els.apkInstall.addEventListener("click", installApk);
     // 三个安装选项即时落盘（与截图/录屏开关同一套语义：改完下次启动沿用）
     [["apkReplace", "apk_replace"], ["apkDowngrade", "apk_downgrade"],

@@ -311,7 +311,7 @@ const saved = (calls, key) =>
 
   console.log("\n[5b] tool_tab_order：启动按保存顺序重排子 tab（读路径回填）");
   {
-    const savedOrder = "diag,apk,rec,scrcpy,shot,appmgr,ui";
+    const savedOrder = "diag,apk,rec,scrcpy,shot,appmgr,ui,monkey";
     const { window } = mkEnv({ settings: { tool_tab_order: savedOrder } });
     const doc = window.document;
     ok(await waitFor(() => {

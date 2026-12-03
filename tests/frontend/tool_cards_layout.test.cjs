@@ -3,8 +3,8 @@
 
    原先是五张卡竖排、各自可收起；现改成同层级的七个子 tab，点哪个就整页显示
    那一项功能，互不挤压。这里锁四件事：
-   1) 结构：#tool-subtabs 下 7 个 .tool-subtab 按钮（data-tool-tab=
-      shot/rec/scrcpy/apk/appmgr/diag/ui），#tool-panes 下 7 个对应的
+   1) 结构：#tool-subtabs 下 8 个 .tool-subtab 按钮（data-tool-tab=
+      shot/rec/scrcpy/apk/appmgr/monkey/diag/ui），#tool-panes 下 8 个对应的
       .tool-pane[data-tool-pane=...]；每张卡仍是 .tool-card（.tool-h + .tool-body），
       但标题栏不再可折叠（无 .tool-h--toggle / .collapsed / .tool-chevron）；
    2) 样式：没有两列网格（退回并排会在这里失败）；未激活的面板真的被
@@ -52,7 +52,7 @@ function block(selector) {
   return css.slice(i, end + 1);
 }
 
-const TABS = ["shot", "rec", "scrcpy", "apk", "appmgr", "diag", "ui"];
+const TABS = ["shot", "rec", "scrcpy", "apk", "appmgr", "monkey", "diag", "ui"];
 const PANE_OF = {
   shot: ["tool-shot"],
   rec: ["tool-rec"],
@@ -116,14 +116,14 @@ const pane = (doc, key) => doc.querySelector('.tool-pane[data-tool-pane="' + key
     ok(!!tools, "工具页 section 存在");
 
     const subtabs = Array.from(doc.querySelectorAll("#tool-subtabs .tool-subtab"));
-    ok(subtabs.length === 7, "7 个子 tab 都在 #tool-subtabs 内（实际 " + subtabs.length + "）");
+    ok(subtabs.length === 8, "8 个子 tab 都在 #tool-subtabs 内（实际 " + subtabs.length + "）");
     ok(subtabs.map((b) => b.dataset.toolTab).join(",") === TABS.join(","),
-       "自上而下：截图 → 录屏 → 投屏 → 应用安装 → 应用管理 → 诊断 → 元素审查（实际 " +
+       "自上而下：截图 → 录屏 → 投屏 → 应用安装 → 应用管理 → Monkey → 诊断 → 元素审查（实际 " +
        subtabs.map((b) => b.dataset.toolTab).join(",") + "）");
     ok(!tools.querySelector(".tool-pair"), "没有并排用的 .tool-pair 容器");
 
     const panes = Array.from(doc.querySelectorAll("#tool-panes .tool-pane"));
-    ok(panes.length === 7, "7 个面板都在 #tool-panes 内（实际 " + panes.length + "）");
+    ok(panes.length === 8, "8 个面板都在 #tool-panes 内（实际 " + panes.length + "）");
     ok(panes.map((p) => p.dataset.toolPane).join(",") === TABS.join(","),
        "面板顺序与子 tab 顺序对齐（实际 " +
        panes.map((p) => p.dataset.toolPane).join(",") + "）");

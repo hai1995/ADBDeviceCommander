@@ -367,6 +367,8 @@
                   aria-selected="false" aria-controls="tool-pane-apk" tabindex="-1">应用安装</button>
           <button class="tool-subtab" id="tool-tab-appmgr" data-tool-tab="appmgr" role="tab"
                   aria-selected="false" aria-controls="tool-pane-appmgr" tabindex="-1">应用管理</button>
+          <button class="tool-subtab" id="tool-tab-monkey" data-tool-tab="monkey" role="tab"
+                  aria-selected="false" aria-controls="tool-pane-monkey" tabindex="-1">Monkey 测试</button>
           <button class="tool-subtab" id="tool-tab-diag" data-tool-tab="diag" role="tab"
                   aria-selected="false" aria-controls="tool-pane-diag" tabindex="-1">诊断包</button>
           <button class="tool-subtab" id="tool-tab-ui" data-tool-tab="ui" role="tab"
@@ -578,6 +580,91 @@
                 <li>列表来自设备 <code>pm list packages</code>，与性能页「应用包名」下拉同源。</li>
                 <li>启动用 <code>monkey</code> 拉起 LAUNCHER，无需知道主 Activity 名，各家 ROM 通用。</li>
                 <li>操作作用于第一台受控设备；如需指定设备，请只勾选一台。</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <!-- Monkey 压力测试：对受控设备随机注入事件做稳定性测试。
+             两种模式：指定应用（可多选，逐包 -p）/ 全系统（不带 -p）。参数全部
+             经后端 core.monkey 白名单校验后才拼进 adb shell，杜绝注入。 -->
+        <div class="tool-pane" id="tool-pane-monkey" role="tabpanel" aria-labelledby="tool-tab-monkey" data-tool-pane="monkey" hidden>
+          <div class="tool-card" id="monkey-card">
+            <div class="tool-h" id="monkey-h">Monkey 测试 <span class="panel-sub">MONKEY</span></div>
+            <div class="tool-body" id="monkey-body">
+              <div class="tool-desc">对勾选设备随机注入触摸 / 滑动 / 按键等事件做稳定性压测。可选「指定应用」（可多选，逐包注入）或「全系统」；崩溃 / ANR 会被实时统计。所有参数经白名单校验后才下发，启动后可用「停止」随时终止。</div>
+
+              <div class="monkey-mode-row tool-row">
+                <label class="chk"><input type="radio" name="monkey-mode" id="monkey-mode-app" checked>指定应用</label>
+                <label class="chk"><input type="radio" name="monkey-mode" id="monkey-mode-all">全系统</label>
+              </div>
+
+              <div id="monkey-app-area" class="monkey-app-area">
+                <div class="tool-row">
+                  <button id="monkey-load" class="btn" data-icon="refresh">读取应用列表</button>
+                  <label class="chk"><input type="checkbox" id="monkey-system">含系统应用</label>
+                  <input type="text" id="monkey-search" class="monkey-search" placeholder="搜索包名…" aria-label="搜索包名">
+                  <span id="monkey-count" class="dim"></span>
+                </div>
+                <div id="monkey-picked" class="monkey-picked dim">未选择应用（将按全系统运行）</div>
+                <div id="monkey-list" class="monkey-list">
+                  <div class="devinfo-empty dim">点「读取应用列表」开始</div>
+                </div>
+              </div>
+
+              <div class="monkey-params tool-row">
+                <label class="lbl">事件数</label>
+                <input type="number" id="monkey-events" class="inp monkey-num" min="1" max="1000000" value="1000" aria-label="事件数">
+                <label class="lbl">间隔(ms)</label>
+                <input type="number" id="monkey-throttle" class="inp monkey-num" min="0" max="60000" value="100" aria-label="事件间隔毫秒">
+                <label class="lbl">种子</label>
+                <input type="text" id="monkey-seed" class="inp monkey-num" placeholder="随机" aria-label="随机种子">
+                <label class="lbl">详细</label>
+                <select id="monkey-verbose" class="inp sel-inp" aria-label="详细级别">
+                  <option value="0">0</option>
+                  <option value="1" selected>1</option>
+                  <option value="2">2</option>
+                  <option value="3">3</option>
+                </select>
+              </div>
+
+              <details class="monkey-advanced">
+                <summary>高级参数（事件占比 / 忽略选项）</summary>
+                <div class="monkey-pct-grid">
+                  <label class="lbl">触摸%</label><input type="number" id="monkey-pct-touch" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
+                  <label class="lbl">滑动%</label><input type="number" id="monkey-pct-motion" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
+                  <label class="lbl">导航%</label><input type="number" id="monkey-pct-nav" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
+                  <label class="lbl">主导航%</label><input type="number" id="monkey-pct-majornav" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
+                  <label class="lbl">系统键%</label><input type="number" id="monkey-pct-syskeys" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
+                  <label class="lbl">切应用%</label><input type="number" id="monkey-pct-appswitch" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
+                </div>
+                <div class="monkey-flag-row tool-row">
+                  <label class="chk"><input type="checkbox" id="monkey-ignore-crashes" checked>忽略崩溃</label>
+                  <label class="chk"><input type="checkbox" id="monkey-ignore-timeouts" checked>忽略 ANR</label>
+                  <label class="chk"><input type="checkbox" id="monkey-ignore-security">忽略安全异常</label>
+                  <label class="chk"><input type="checkbox" id="monkey-monitor-native">监控 native 崩溃</label>
+                </div>
+              </details>
+
+              <div class="tool-row monkey-actions">
+                <button id="monkey-start" class="btn accent" data-icon="play">启动测试</button>
+                <button id="monkey-stop" class="btn warn" data-icon="stop" disabled>停止</button>
+                <span id="monkey-cmd-preview" class="dim monkey-cmd-preview" title="实际下发的命令"></span>
+              </div>
+
+              <div id="monkey-stats" class="monkey-stats dim" hidden>
+                <span id="monkey-stat-events">事件 0</span>
+                <span id="monkey-stat-crashes" class="monkey-stat-bad">崩溃 0</span>
+                <span id="monkey-stat-anrs" class="monkey-stat-bad">ANR 0</span>
+                <span id="monkey-stat-elapsed">0 秒</span>
+              </div>
+              <pre id="monkey-output" class="monkey-output" hidden></pre>
+
+              <ul class="tool-tips">
+                <li>「指定应用」模式可勾选多个包，逐包注入；「全系统」模式不限制应用，覆盖桌面与所有进程。</li>
+                <li>相同种子 + 相同参数可复现同一测试序列；留空则每次随机。</li>
+                <li>多台设备勾选时逐台同时启动，每台各跑一条独立 <code>adb shell monkey</code>；「停止」会终止设备上正在运行的 monkey 进程。</li>
+                <li>高级参数里的事件占比之和不能超过 100；留空表示不指定，由系统自动分配。</li>
               </ul>
             </div>
           </div>
@@ -967,10 +1054,12 @@
             <ul class="feat-list">
               <li><b>设备指令</b>：多设备批量下发快捷命令（按标签分组）与自定义命令；
                 adb / scrcpy 自动按受控设备拼接 <code>-s</code>，彻底告别 more than one device。</li>
-              <li><b>工具</b>：截图 / 录屏 / 投屏 / 应用安装 / 诊断包 五项各占一个子 tab，
+              <li><b>工具</b>：截图 / 录屏 / 投屏 / 应用安装 / 应用管理 / Monkey 测试 / 诊断包 / 元素审查 各占一个子 tab，
                 一次整页显示该项全部功能（长按子 tab 可拖动排序，顺序与上次停留项都会记住）。
                 批量截图（screencap，可同步至系统粘贴板）、录屏（screenrecord；「同步录制 logcat」按全量抓取、不截断不过滤，「结束自动压缩为 zip」默认开启）、
-                投屏（一键调用本机已安装的 scrcpy，自动探测路径，一台设备一个窗口）。<b>保存目录</b>由 工具 / Logcat / 文件 三页共享同一设置。</li>
+                投屏（一键调用本机已安装的 scrcpy，自动探测路径，一台设备一个窗口）、
+                应用管理（启动 / 强停 / 清数据 / 启停 / 卸载）、Monkey 测试（指定多个应用或全系统随机压测，实时统计崩溃 / ANR，可随时停止）、
+                元素审查（界面树 + 截图框选联动）。<b>保存目录</b>由 工具 / Logcat / 文件 三页共享同一设置。</li>
               <li><b>性能监控</b>：类 PerfDog 的实时面板——CPU / 整机内存 / 应用 PSS / 帧率 / 电量 / 电池温度
                 六项指标实时曲线（点指标卡切换），一键导出 HTML 报告 + CSV（含统计与采样明细）。
                 数据全部来自设备自带的 /proc 与 dumpsys，不注入、不装 APK、不需 root。单设备。</li>

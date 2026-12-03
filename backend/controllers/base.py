@@ -84,6 +84,10 @@ class WebApiBase:
         # 会话对象在 perf_start 时创建，perf_stop / shutdown 时收尾。
         self._perfs = {}                        # serial -> PerfMonitor
         self._perf_lock = threading.Lock()
+        # Monkey 压力测试：serial -> 运行会话（proc / 统计 / 输出尾部）。每台
+        # 一条独立 Popen + 读线程；关闭窗口时 _monkey_cleanup 兜底收尾。
+        self._monkey_runs = {}
+        self._monkey_lock = threading.Lock()
         # 「应用包名」下拉框的已安装应用缓存：serial -> {at, data}。
         # pm list packages 在应用多的机器上要 1~3 秒，而下拉框每次打开都会问一次。
         self._perf_pkg_cache = {}
@@ -376,6 +380,12 @@ class WebApiBase:
         # 取消（杀进程+wait+删半成品）后，传输线程能及时看到取消标记自然收尾。
         with contextlib.suppress(Exception):
             self.file_svc.cancel_all_transfers()
+        # Monkey 压力测试：terminate 本地 adb 进程 + 通知设备端停止，必须在
+        # workers.shutdown 之前（让读线程能自然看到管道断开并收尾）。
+        cleanup = getattr(self, "_monkey_cleanup", None)
+        if callable(cleanup):
+            with contextlib.suppress(Exception):
+                cleanup()
         self.workers.shutdown(timeout=2.0)
         # 投屏窗口由本程序拉起，关闭时一并收掉（用户早已自己关掉的不会受影响）
         with contextlib.suppress(Exception):

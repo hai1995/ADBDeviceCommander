@@ -40,6 +40,7 @@ EXEMPT = {
     "import_commands_dialog": "前端 importCmdFromDialog 检查 data.ok",
     "load_commands": "前端 reloadCommands 只在 data.ok 时才应用",
     "logcat_packages": "serial 为空时前端自己先拦（后端只对空 serial 返 ok=False）",
+    "monkey_state": "仅 shutting_down 时返回 ok=False（关窗中无需打扰）；前端 refreshMonkeyState 检查 !res / res.ok",
     "logcat_pidof": "serial/package 为空时前端自己先拦",
     "perf_list_packages": "前端把失败原因显示在包名计数处",
     "refresh_devices": "前端检查 res.running / adbRes.ok",

@@ -126,12 +126,17 @@ console.log("\n[G] 日志级别 title 提示（一眼看懂 V/D/I/W/E/F）");
 console.log("\n[C] 结构完整性：复选框集合未被意外改动");
 {
   const boxes = html.match(/<input type="checkbox"/g) || [];
-  ok(boxes.length === 33,
-    "index.html 静态复选框为 33 个（keep-input×1 + 监控级别×6 + 抓取级别×6 + Logcat×3 + 录屏×5 + 工具×6 + APK 安装选项×3 + 应用管理「含系统应用」×1 + 诊断包×1 + 元素审查「自动刷新」×1 + 全选×1 + 命令编辑「仅输入」×1 + 应用包名「含系统应用」×1 + 关于页「自动检查更新」×1）"
+  ok(boxes.length === 38,
+    "index.html 静态复选框为 38 个（keep-input×1 + 监控级别×6 + 抓取级别×6 + Logcat×3 + 录屏×5 + 工具×6 + APK 安装选项×3 + 应用管理「含系统应用」×1 + Monkey「含系统应用」×1 + Monkey 忽略选项×4 + 诊断包×1 + 元素审查「自动刷新」×1 + 全选×1 + 命令编辑「仅输入」×1 + 应用包名「含系统应用」×1 + 关于页「自动检查更新」×1）"
     + " -> 实际 " + boxes.length);
   ok(!/appearance:\s*checkbox/.test(css),
     "没有任何地方把复选框退回原生 appearance:checkbox");
-  ok(!/type="radio"/.test(html), "未误把单选按钮带入本套复选框体系");
+  // radio 只允许用于「互斥模式」选择（Monkey 的指定应用 / 全系统），
+  // 不能把本套方块复选框体系里的功能项误写成单选按钮。
+  const radios = html.match(/<input type="radio"/g) || [];
+  const monkeyRadios = (html.match(/name="monkey-mode"/g) || []).length;
+  ok(radios.length === 2 && monkeyRadios === 2,
+    "radio 仅用于 Monkey 互斥模式切换（2 个），未混入复选框体系（实际 radio " + radios.length + "）");
   ok(/cb\.type = "checkbox"/.test(js), "app.js 动态复选框仍为原生 checkbox（全局方块样式自动生效）");
 }
 

@@ -6,7 +6,7 @@
 背景（为什么需要它）
 --------------------
 WebApi 的方法实现已物理拆分到 ``backend.controllers`` 的各个领域子模块
-（base / device / commands / autorefresh / logcat / settings / apk / appmgr /
+（base / device / commands / autorefresh / logcat / monkey / settings / apk / appmgr /
 deviceinfo / update / screenshot / record / perf / file / uielements）。每个子模块通过
 ``from backend.controller import X`` 拿到模块级名字的**副本**，方法运行时
 查找的是子模块自己的全局命名空间。
@@ -29,7 +29,7 @@ import pytest
 
 import backend.controller as ctrl
 from backend.controllers import (
-    base, device, commands, autorefresh, logcat, settings, apk, appmgr,
+    base, device, commands, autorefresh, logcat, monkey, settings, apk, appmgr,
     deviceinfo, update, screenshot, record, perf, file, uielements,
 )
 
@@ -48,7 +48,7 @@ def _stub_logcat_uptime_probe(monkeypatch):
     monkeypatch.setattr(ls, "_device_uptime", lambda *a, **k: None)
 
 # 所有承载 WebApi 方法的子模块（顺序即 WebApi 的 MRO 逆序，仅用于遍历）
-_MIXIN_MODS = [base, device, commands, autorefresh, logcat, settings, apk,
+_MIXIN_MODS = [base, device, commands, autorefresh, logcat, monkey, settings, apk,
                appmgr, deviceinfo, update, screenshot, record, perf, file,
                uielements]
 

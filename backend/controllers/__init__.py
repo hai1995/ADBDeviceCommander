@@ -9,6 +9,7 @@ from .device import DeviceMixin
 from .deviceinfo import DeviceInfoMixin
 from .file import FileMixin
 from .logcat import LogcatMixin
+from .monkey import MonkeyMixin
 from .perf import PerfMixin
 from .record import RecordMixin
 from .screenshot import ScreenshotMixin
@@ -22,6 +23,7 @@ __all__ = [
     "CommandMixin",
     "AutoRefreshMixin",
     "LogcatMixin",
+    "MonkeyMixin",
     "SettingsMixin",
     "ApkMixin",
     "AppManagerMixin",

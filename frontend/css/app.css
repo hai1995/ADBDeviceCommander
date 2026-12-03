@@ -3076,6 +3076,72 @@ body.tool-sorting, body.tool-sorting * {
 }
 .appmgr-ops { flex: none; display: flex; flex-wrap: nowrap; gap: 4px; }
 .appmgr-op { padding: 2px 7px; font-size: var(--fs-xs); }
+
+/* Monkey 压力测试：模式切换 + 应用多选 + 参数 + 实时输出 */
+.monkey-mode-row { gap: 18px; }
+.monkey-app-area { margin: 8px 0 4px; }
+.monkey-search {
+  flex: 1; min-width: 120px; padding: 5px 9px; color: var(--text);
+  background: var(--bg-2); border: 1px solid var(--line); border-radius: 4px;
+  font: 400 var(--fs-sm) var(--font-ui);
+}
+.monkey-search::placeholder { color: var(--muted); }
+.monkey-picked {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
+  min-height: 22px; margin: 6px 0; font-size: var(--fs-xs);
+}
+.monkey-chip {
+  display: inline-flex; align-items: center; padding: 2px 8px;
+  color: var(--accent, var(--text)); background: var(--bg-2);
+  border: 1px solid var(--line-strong, var(--line)); border-radius: 999px;
+  font: 500 var(--fs-xs) var(--font-mono); cursor: pointer; user-select: none;
+}
+.monkey-chip:hover { border-color: var(--accent, var(--line-strong)); }
+.monkey-list { max-height: 30vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 4px; }
+.monkey-row {
+  display: flex; align-items: center; gap: 9px; padding: 4px 9px;
+  border-bottom: 1px solid var(--line); cursor: pointer;
+}
+.monkey-row:last-child { border-bottom: none; }
+.monkey-row:hover { background: var(--bg-2); }
+.monkey-row-pkg {
+  flex: 1; min-width: 0; color: var(--text);
+  font: 500 var(--fs-sm)/1.5 var(--font-mono); word-break: break-all;
+  user-select: text; -webkit-user-select: text;
+}
+.monkey-params { flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.monkey-num { width: 96px; padding: 5px 8px; }
+.monkey-advanced { margin: 10px 0; }
+.monkey-advanced > summary {
+  cursor: pointer; color: var(--muted); font-size: var(--fs-sm);
+  padding: 4px 0; user-select: none;
+}
+.monkey-advanced > summary:hover { color: var(--text); }
+.monkey-pct-grid {
+  display: grid; grid-template-columns: repeat(3, 1fr); align-items: center;
+  gap: 8px; margin-top: 8px; padding: 10px;
+  background: var(--bg-2); border: 1px solid var(--line); border-radius: 4px;
+}
+.monkey-advanced .inp { width: 100%; padding: 4px 7px; }
+.monkey-flag-row { flex-wrap: wrap; gap: 14px; margin-top: 8px; }
+.monkey-actions { gap: 8px; margin-top: 12px; }
+.monkey-cmd-preview {
+  flex: 1; min-width: 0; font: 400 var(--fs-xs) var(--font-mono);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.monkey-stats {
+  display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px;
+  padding: 7px 10px; background: var(--bg-2);
+  border: 1px solid var(--line); border-radius: 4px; font-size: var(--fs-sm);
+}
+.monkey-stat-bad { color: #e5484d; }
+.monkey-output {
+  margin-top: 8px; padding: 9px 11px; max-height: 34vh; overflow: auto;
+  color: var(--text); background: var(--bg-1, var(--bg-2));
+  border: 1px solid var(--line); border-radius: 4px;
+  font: 400 var(--fs-xs)/1.55 var(--font-mono); white-space: pre-wrap;
+  word-break: break-all; user-select: text; -webkit-user-select: text;
+}
 /* 已选安装包：文件名可能很长，单行省略，完整路径放 title */
 .apk-file {
   font: 400 var(--fs-sm) var(--font-mono); color: var(--text);

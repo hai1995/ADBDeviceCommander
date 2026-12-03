@@ -46,7 +46,7 @@ dist/（与 exe 同目录），用户打开目录就能看到全部可配置项�
               serial -> "tty"/"file"）。车机 ROM 常见 /dev/tty 通道不通、每次都要
               先失败再降级，记住成功通道后下次直接走它；无效项 / 坏 JSON 容错跳过。
   * tool_tab_order  工具区子 tab 的顺序（逗号分隔的 tab key；留空 = 用 HTML
-              默认序：shot → rec → scrcpy → apk → appmgr → diag → ui）。
+              默认序：shot → rec → scrcpy → apk → appmgr → monkey → diag → ui）。
               前端按 DOM 的 data-tool-tab 推导 key，新增 tab 自动补到末尾。
               长按拖动子 tab 后写入。
   * tool_active_tab 上次停留的工具区子 tab（留空 = 兜底到 shot）。只记 key，

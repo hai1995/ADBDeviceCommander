@@ -1,0 +1,217 @@
+/* jsdom 前端测试：Monkey 压力测试面板
+ *
+ * 锁六件事：
+ *   1) 工具区有「Monkey 测试」子 tab 与面板，参数元素齐全；
+ *   2) 指定应用模式：读列表 → 渲染多选行 → 勾选多个包 → monkey_start 传多包；
+ *   3) 全系统模式：切 radio 后隐藏应用区，monkey_start 传空 packages；
+ *   4) 高级参数（事件占比 / 忽略选项）正确收集并透传；
+ *   5) monkey_state 事件刷新按钮态与统计；结束有崩溃/ANR 时提示；
+ *   6) 后端失败原因显示在界面（不静默）；切回 tab 主动拉取状态。
+ */
+const fs = require("fs");
+const path = require("path");
+const { JSDOM } = require("jsdom");
+
+const ROOT = path.join(__dirname, "..", "..");
+const html = fs.readFileSync(path.join(ROOT, "frontend/index.html"), "utf8");
+const js = fs.readFileSync(path.join(ROOT, "frontend/js/app.js"), "utf8");
+
+let pass = 0, fail = 0;
+function ok(c, n) {
+  if (c) { pass++; console.log("  ✓ " + n); }
+  else { fail++; console.log("  ✗ " + n); }
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitFor(fn, ms = 4000, label = "") {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    let v = false;
+    try { v = !!fn(); } catch (e) { v = false; }
+    if (v) return true;
+    await sleep(30);
+  }
+  console.log("    (waitFor 超时: " + label + ")");
+  return false;
+}
+const click = (w, el) => el.dispatchEvent(new w.Event("click", { bubbles: true }));
+
+function mkEnv(overrides, stateEvents) {
+  const dom = new JSDOM(html, {
+    runScripts: "outside-only", pretendToBeVisual: true, url: "http://localhost/",
+  });
+  const { window } = dom;
+  const calls = [];
+  const pending = [
+    { kind: "booted", payload: { version: "v-test", warnings: [], adb: "adb",
+                                 commands: [], settings: {} } },
+    { kind: "devices", payload: { items: [
+      { serial: "A1", model: "Pixel", ok: true, checked: true, state: "device" },
+    ] } },
+  ];
+  (stateEvents || []).forEach((e) => pending.push(e));
+  const impl = {
+    boot: () => Promise.resolve({ version: "v-test", warnings: [], adb: "adb",
+                                  commands: [], settings: {} }),
+    take_events: () => Promise.resolve(pending.splice(0)),
+    default_save_dir: () => Promise.resolve({ dir: "" }),
+    save_settings: () => Promise.resolve({ ok: true }),
+    appmgr_list: (serial, includeSystem) => {
+      calls.push({ fn: "appmgr_list", args: [serial, includeSystem] });
+      return Promise.resolve({ ok: true, serial: "A1",
+        packages: ["com.foo.bar", "com.baz.app", "com.third"], total: 3 });
+    },
+    monkey_start: (...args) => {
+      calls.push({ fn: "monkey_start", args });
+      return Promise.resolve({ ok: true, devices: ["A1"],
+        script: "monkey -p com.foo.bar 1000", desc: "指定应用(com.foo.bar)，1000 次事件" });
+    },
+    monkey_stop: (...args) => {
+      calls.push({ fn: "monkey_stop", args });
+      return Promise.resolve({ ok: true, stopped: ["A1"] });
+    },
+    monkey_state: (...args) => {
+      calls.push({ fn: "monkey_state", args });
+      return Promise.resolve({ ok: true, running: false, runs: [] });
+    },
+    ...(overrides || {}),
+  };
+  window.pywebview = {
+    api: new Proxy(impl, {
+      get(t, k) {
+        if (k === "then") return undefined;
+        if (k in t) return t[k];
+        return () => Promise.resolve({ ok: true });
+      },
+    }),
+  };
+  Object.defineProperty(window.document, "readyState", { value: "complete", configurable: true });
+  window.eval(js);
+  return { window, doc: window.document, calls };
+}
+
+const watchdog = setTimeout(() => {
+  console.log("    (看门狗触发：疑似断言抛错导致未收尾)");
+  process.exit(fail ? 1 : 0);
+}, 30000);
+
+(async () => {
+  console.log("[A] 结构：子 tab + 面板 + 参数元素");
+  {
+    ok(/id="tool-tab-monkey"[^>]*data-tool-tab="monkey"/.test(html), "工具区有 Monkey 测试子 tab");
+    ok(/id="tool-pane-monkey"[^>]*data-tool-pane="monkey"/.test(html), "Monkey 面板存在");
+    ["monkey-mode-app", "monkey-mode-all", "monkey-load", "monkey-system",
+     "monkey-search", "monkey-count", "monkey-picked", "monkey-list",
+     "monkey-events", "monkey-throttle", "monkey-seed", "monkey-verbose",
+     "monkey-pct-touch", "monkey-ignore-crashes", "monkey-ignore-timeouts",
+     "monkey-start", "monkey-stop", "monkey-stats", "monkey-output"].forEach((id) => {
+      ok(new RegExp('id="' + id + '"').test(html), "面板内有 #" + id);
+    });
+  }
+
+  console.log("[B] 指定应用：读列表 + 多选 + 启动传多包");
+  {
+    const { window, doc, calls } = mkEnv();
+    await waitFor(() => doc.getElementById("monkey-load"), 3000, "就绪");
+    click(window, doc.getElementById("monkey-load"));
+    ok(await waitFor(() => doc.querySelectorAll(".monkey-row").length === 3, 3000, "三行应用"),
+      "点读取 → 渲染 3 个应用");
+    // 勾选两个包
+    const rows = doc.querySelectorAll(".monkey-row");
+    const cb0 = rows[0].querySelector("input[type=checkbox]");
+    const cb1 = rows[1].querySelector("input[type=checkbox]");
+    cb0.checked = true; cb0.dispatchEvent(new window.Event("change", { bubbles: true }));
+    cb1.checked = true; cb1.dispatchEvent(new window.Event("change", { bubbles: true }));
+    ok(doc.querySelectorAll(".monkey-chip").length === 2, "勾选两个 → 两个已选 chip");
+    // 设置参数 + 高级参数
+    doc.getElementById("monkey-events").value = "500";
+    doc.getElementById("monkey-throttle").value = "50";
+    doc.getElementById("monkey-seed").value = "42";
+    doc.getElementById("monkey-verbose").value = "2";
+    doc.getElementById("monkey-pct-touch").value = "40";
+    doc.getElementById("monkey-ignore-crashes").checked = true;
+    click(window, doc.getElementById("monkey-start"));
+    await sleep(40);
+    const s = calls.filter((c) => c.fn === "monkey_start").pop();
+    ok(!!s, "调了 monkey_start");
+    ok(JSON.stringify(s.args[1]) === JSON.stringify(["com.foo.bar", "com.baz.app"]),
+      "多包正确透传：" + JSON.stringify(s.args[1]));
+    ok(s.args[2] === "500" && s.args[3] === "50" && s.args[4] === "42" && s.args[5] === "2",
+      "事件数/间隔/种子/详细级别透传");
+    ok(s.args[6].touch === "40", "事件占比 touch 透传");
+    ok(s.args[7] === true && s.args[8] === true, "忽略崩溃/ANR 透传");
+  }
+
+  console.log("[C] 全系统模式：隐藏应用区 + 传空 packages");
+  {
+    const { window, doc, calls } = mkEnv();
+    await waitFor(() => doc.getElementById("monkey-mode-all"), 3000, "就绪");
+    const all = doc.getElementById("monkey-mode-all");
+    all.checked = true; all.dispatchEvent(new window.Event("change", { bubbles: true }));
+    await sleep(20);
+    ok(doc.getElementById("monkey-app-area").hidden === true, "全系统模式隐藏应用区");
+    click(window, doc.getElementById("monkey-start"));
+    await sleep(40);
+    const s = calls.filter((c) => c.fn === "monkey_start").pop();
+    ok(JSON.stringify(s.args[1]) === JSON.stringify([]), "全系统模式传空 packages");
+  }
+
+  console.log("[D] 指定应用模式未选包：拦截且不下发");
+  {
+    const { window, doc, calls } = mkEnv();
+    await waitFor(() => doc.getElementById("monkey-start"), 3000, "就绪");
+    click(window, doc.getElementById("monkey-start"));
+    await sleep(40);
+    ok(calls.filter((c) => c.fn === "monkey_start").length === 0,
+      "未选应用且非全系统：不下发 monkey_start");
+  }
+
+  console.log("[E] monkey_state 事件刷新统计 / 崩溃提示 / 停止");
+  {
+    const ev = { kind: "monkey_state", payload: { running: true, runs: [
+      { serial: "A1", script: "monkey -p com.foo.bar 1000", events: 350,
+        crashes: 1, anrs: 0, output: ["Events injected: 350", "// CRASH: com.foo.bar"],
+        elapsed: 12, stopped: false, error: "" },
+    ] } };
+    const { window, doc, calls } = mkEnv({}, [ev]);
+    await waitFor(() => doc.getElementById("monkey-start"), 3000, "就绪");
+    await waitFor(() => doc.getElementById("monkey-stat-events").textContent === "事件 350", 3000, "统计");
+    ok(doc.getElementById("monkey-stat-events").textContent === "事件 350", "事件数刷新");
+    ok(doc.getElementById("monkey-stat-crashes").textContent === "崩溃 1", "崩溃数刷新");
+    ok(doc.getElementById("monkey-start").disabled === true, "运行中启动按钮禁用");
+    ok(doc.getElementById("monkey-stop").disabled === false, "运行中停止按钮可用");
+    ok(doc.getElementById("monkey-output").textContent.indexOf("CRASH") >= 0, "输出区显示 monkey 输出");
+    click(window, doc.getElementById("monkey-stop"));
+    await sleep(40);
+    ok(calls.filter((c) => c.fn === "monkey_stop").length === 1, "点停止调 monkey_stop");
+  }
+
+  console.log("[F] 后端失败原因不静默 / 切回 tab 主动拉取状态");
+  {
+    const { window, doc } = mkEnv({
+      monkey_start: () => Promise.resolve({ ok: false, reason: "请先勾选设备" }),
+    });
+    await waitFor(() => doc.getElementById("monkey-load"), 3000, "就绪");
+    const all = doc.getElementById("monkey-mode-all");
+    all.checked = true; all.dispatchEvent(new window.Event("change", { bubbles: true }));
+    click(window, doc.getElementById("monkey-start"));
+    await sleep(40);
+    ok(doc.body.textContent.indexOf("请先勾选设备") >= 0, "启动失败原因显示在界面");
+  }
+  {
+    const { window, doc, calls } = mkEnv();
+    await waitFor(() => doc.querySelector('.tool-subtab[data-tool-tab="monkey"]'), 3000, "就绪");
+    // 模拟从别的 tab 切回 monkey
+    click(window, doc.querySelector('.tool-subtab[data-tool-tab="monkey"]'));
+    await sleep(40);
+    ok(calls.filter((c) => c.fn === "monkey_state").length >= 1,
+      "切回 Monkey tab 主动拉取 monkey_state");
+  }
+
+  clearTimeout(watchdog);
+  console.log("\n==============================================");
+  console.log("结果：" + pass + " 通过 / " + fail + " 失败");
+  process.exit(fail ? 1 : 0);
+})().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
