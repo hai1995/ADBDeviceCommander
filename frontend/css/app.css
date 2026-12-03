@@ -3018,6 +3018,25 @@ body.tool-sorting, body.tool-sorting * {
 }
 .devinfo-empty { padding: 10px 0; font-size: var(--fs-sm); }
 .devinfo-empty.err { color: var(--err); }
+/* 全部属性面板：搜索栏固定、列表可滚动；属性名可能很长，用 mono + 省略号 */
+.devinfo-props-bar {
+  display: flex; align-items: center; gap: 10px; margin-bottom: 8px;
+}
+.devinfo-props-search {
+  flex: 1; min-width: 0; padding: 6px 9px; color: var(--text);
+  background: var(--bg-2); border: 1px solid var(--line); border-radius: 4px;
+  font: 400 var(--fs-sm) var(--font-ui);
+}
+.devinfo-props-search::placeholder { color: var(--muted); }
+.devinfo-props-count { flex: none; font-size: var(--fs-xs); white-space: nowrap; }
+.devinfo-props-list { max-height: 46vh; overflow-y: auto; }
+.devinfo-props-group {
+  padding: 8px 0 4px; color: var(--accent); font: 600 var(--fs-xs) var(--font-mono);
+  letter-spacing: .04em; border-bottom: 1px solid var(--line);
+}
+.devinfo-prop-row .k { width: 46%; white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; }
+.devinfo-prop-row .v { width: 54%; }
 
 /* 已选安装包：文件名可能很长，单行省略，完整路径放 title */
 .apk-file {

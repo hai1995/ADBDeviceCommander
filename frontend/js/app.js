@@ -89,6 +89,7 @@
     // 设备信息
     devinfoModal: $("devinfo-modal"), devinfoTitle: $("devinfo-title"),
     devinfoRows: $("devinfo-rows"), devinfoCopy: $("devinfo-copy"),
+    devinfoProps: $("devinfo-props"),
     devinfoRefresh: $("devinfo-refresh"),
     devinfoClose: $("devinfo-close"), devinfoClose2: $("devinfo-close2"),
     // 工具区子 tab（截图 / 录屏 / 投屏 / 应用安装 / 诊断包）：每项一个子 tab，
@@ -4481,11 +4482,16 @@
   /* ---------------- 设备信息快照 ---------------- */
   let devInfoSerial = "";
   let devInfoText = "";
+  let devInfoProps = null;       // 本次读取的全量属性 dict（null=未读/摘要态）
+  let devInfoPropsView = false;  // 当前是否正在看「全部属性」面板
 
   async function openDeviceInfo(serial) {
     if (!serial) return;
     devInfoSerial = serial;
     devInfoText = "";
+    devInfoProps = null;
+    devInfoPropsView = false;
+    setDevInfoPropsButton(false);
     els.devinfoTitle.textContent = "设备信息 · " + serial;
     els.devinfoRows.innerHTML = '<div class="devinfo-empty dim">读取中…</div>';
     els.devinfoModal.classList.remove("hidden");
@@ -4506,6 +4512,7 @@
     }
     if (res.ok === false) {
       if (els.devinfoRefresh) markBtnBusy(els.devinfoRefresh, false);
+      devInfoProps = null;
       els.devinfoRows.innerHTML = "";
       const p = document.createElement("div");
       p.className = "devinfo-empty err";
@@ -4514,8 +4521,10 @@
       return;
     }
     devInfoText = res.text || "";
+    devInfoProps = (res.props && typeof res.props === "object") ? res.props : {};
+    devInfoRowsCache = res.rows || [];
     els.devinfoRows.innerHTML = "";
-    (res.rows || []).forEach(([k, v]) => {
+    (devInfoRowsCache).forEach(([k, v]) => {
       const row = document.createElement("div");
       row.className = "devinfo-row";
       const kk = document.createElement("span");
@@ -4540,11 +4549,125 @@
       els.devinfoRows.appendChild(p);
     }
     if (els.devinfoRefresh) markBtnBusy(els.devinfoRefresh, false);
+    // 刷新时若正在看属性面板，重绘它以吃到最新数据；否则保持摘要视图。
+    if (devInfoPropsView) renderDevInfoProps("");
+  }
+
+  function setDevInfoPropsButton(on) {
+    if (!els.devinfoProps) return;
+    els.devinfoProps.textContent = on ? "返回摘要" : "全部属性";
+    els.devinfoProps.classList.toggle("accent", !!on);
+  }
+
+  // 全部属性面板：按 key 前缀分组、可搜索、单项/拖选复制。
+  // 数据来自 device_info 同一次 adb 读回的 props，不额外请求后端。
+  // 搜索框只建一次，输入时只重绘列表容器 —— 否则每敲一个字符就整体重建，
+  // input 失焦、光标跳到末尾，根本没法连续输入。
+  function renderDevInfoProps(query) {
+    els.devinfoRows.innerHTML = "";
+    const props = devInfoProps || {};
+    const bar = document.createElement("div");
+    bar.className = "devinfo-props-bar";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "devinfo-props-search";
+    input.placeholder = "搜索属性名或值…";
+    input.value = String(query || "");
+    input.setAttribute("aria-label", "搜索属性");
+    const count = document.createElement("span");
+    count.className = "devinfo-props-count dim";
+    bar.appendChild(input); bar.appendChild(count);
+    const list = document.createElement("div");
+    list.className = "devinfo-props-list";
+    els.devinfoRows.appendChild(bar);
+    els.devinfoRows.appendChild(list);
+
+    const draw = (q) => {
+      const needle = String(q || "").trim().toLowerCase();
+      list.innerHTML = "";
+      const entries = Object.keys(props)
+        .filter((k) => !needle || k.toLowerCase().indexOf(needle) >= 0 ||
+                String(props[k]).toLowerCase().indexOf(needle) >= 0)
+        .sort();
+      count.textContent = entries.length + " / " + Object.keys(props).length + " 项";
+      if (!entries.length) {
+        const p = document.createElement("div");
+        p.className = "devinfo-empty dim";
+        p.textContent = needle ? "没有匹配的属性" : "设备未返回属性数据";
+        list.appendChild(p);
+        return;
+      }
+      // 按前缀分段（ro. / persist. / sys. / vendor. / 其它），段间插小标题。
+      let lastGroup = null;
+      entries.forEach((k) => {
+        const dot = k.indexOf(".");
+        const prefix = dot > 0 ? k.slice(0, dot) : "其它";
+        const group = ["ro", "persist", "sys", "vendor"].indexOf(prefix) >= 0
+          ? prefix : "其它";
+        if (group !== lastGroup) {
+          const h = document.createElement("div");
+          h.className = "devinfo-props-group";
+          h.textContent = group;
+          list.appendChild(h);
+          lastGroup = group;
+        }
+        const row = document.createElement("div");
+        row.className = "devinfo-row devinfo-prop-row";
+        const kk = document.createElement("span");
+        kk.className = "k";
+        kk.textContent = k;
+        kk.title = k;
+        const vv = document.createElement("span");
+        vv.className = "v";
+        const val = String(props[k]);
+        vv.textContent = val;
+        vv.title = "单击复制整项，拖动可选中部分复制";
+        vv.addEventListener("mouseup", (e) => onDevInfoValueMouseUp(e, vv, val));
+        row.appendChild(kk); row.appendChild(vv);
+        list.appendChild(row);
+      });
+    };
+    input.addEventListener("input", () => draw(input.value));
+    draw(query);
+  }
+
+  function toggleDevInfoProps() {
+    if (!devInfoSerial) return;
+    devInfoPropsView = !devInfoPropsView;
+    setDevInfoPropsButton(devInfoPropsView);
+    if (devInfoPropsView) {
+      renderDevInfoProps("");
+    } else {
+      // 切回摘要：重新走 load 把 9 项摘要画回去（不重新 adb，devInfoText/rows
+      // 缓存在内存里；直接复用最近一次 res 更省事，这里用缓存的 rows 重绘）。
+      renderDevInfoSummary();
+    }
+  }
+
+  // 从缓存重绘摘要（结构必须与 loadDeviceInfo 里的摘要渲染一致）。
+  let devInfoRowsCache = [];
+  function renderDevInfoSummary() {
+    els.devinfoRows.innerHTML = "";
+    (devInfoRowsCache || []).forEach(([k, v]) => {
+      const row = document.createElement("div");
+      row.className = "devinfo-row";
+      const kk = document.createElement("span");
+      kk.className = "k"; kk.textContent = k;
+      const vv = document.createElement("span");
+      vv.className = "v"; vv.textContent = v;
+      vv.title = "单击复制整项，拖动可选中部分复制";
+      vv.addEventListener("mouseup", (e) => onDevInfoValueMouseUp(e, vv, String(v)));
+      row.appendChild(kk); row.appendChild(vv);
+      els.devinfoRows.appendChild(row);
+    });
   }
 
   function closeDevInfo() {
     els.devinfoModal.classList.add("hidden");
     devInfoSerial = "";
+    devInfoProps = null;
+    devInfoPropsView = false;
+    setDevInfoPropsButton(false);
   }
 
   function copyDevInfo() {
@@ -10056,6 +10179,7 @@
     if (els.devinfoClose2) els.devinfoClose2.addEventListener("click", closeDevInfo);
     if (els.devinfoRefresh) els.devinfoRefresh.addEventListener("click", loadDeviceInfo);
     if (els.devinfoCopy) els.devinfoCopy.addEventListener("click", copyDevInfo);
+    if (els.devinfoProps) els.devinfoProps.addEventListener("click", toggleDevInfoProps);
     if (els.devinfoModal) {
       els.devinfoModal.addEventListener("click", (e) => {
         if (e.target === els.devinfoModal) closeDevInfo();

@@ -449,6 +449,29 @@ def test_device_info_returns_rows_and_text(api, monkeypatch):
     assert "型号: MI 11" in res["text"]
 
 
+def test_device_info_exposes_full_props(api, monkeypatch):
+    """全量 getprop 解析结果要随 device_info 一起带给前端（属性浏览器用）。
+
+    弹窗只展示 _PROP_ROWS 那 9 项，其余几十条属性此前被 parse_info 丢弃；
+    后端一次 adb 已把它们都读回来了，不该再为「看全部属性」多跑一次 adb。
+    """
+    raw = _INFO_RAW.replace(
+        "[ro.build.version.release]: [13]",
+        "[ro.build.version.release]: [13]\n"
+        "[vendor.my.device.id]: [abc123]\n"
+        "[persist.sys.locale]: [zh-CN]")
+    _patch_run(monkeypatch, lambda cmd, **kw: _R(raw))
+    res = api.device_info("A1")
+    assert res["ok"] is True
+    props = res.get("props")
+    assert isinstance(props, dict), "device_info 应返回全量属性字典 props"
+    assert props.get("ro.product.model") == "MI 11"
+    assert props.get("vendor.my.device.id") == "abc123"
+    assert props.get("persist.sys.locale") == "zh-CN"
+    # 9 项摘要仍要在，不能因为加了 props 就破坏原有弹窗
+    assert ["型号", "MI 11"] in res["rows"]
+
+
 def test_device_info_requires_serial(api):
     assert api.device_info("")["ok"] is False
 

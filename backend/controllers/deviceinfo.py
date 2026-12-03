@@ -40,6 +40,9 @@ class DeviceInfoMixin:
         rows = devinfo.rows(info)
         return {"ok": True, "serial": s, "info": info,
                 "rows": [[k, v] for k, v in rows],
+                # 全量属性：同一次 adb 已读回，前端「查看全部属性」直接用，
+                # 不再单独跑一次 getprop（耗时且会在设备上多开一个进程）。
+                "props": devinfo.all_props(r.stdout or ""),
                 "text": devinfo.as_text(info)}
 
     def diag_options(self):

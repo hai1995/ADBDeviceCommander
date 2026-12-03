@@ -75,6 +75,19 @@ def _parse_props(block):
     return out
 
 
+def all_props(raw):
+    """从 SCRIPT 的原始输出里取出**全量** getprop 键值（属性浏览器用）。
+
+    parse_info 只保留 _PROP_ROWS 那 9 项给弹窗摘要，其余几十条（vendor.*/
+    persist.*/sys.* 等排查系统行为时最关键的属性）都被丢弃了。本函数复用
+    同一段 @@PROP 数据与 _parse_props，不再多跑一次 adb；按 key 排序返回，
+    前端可直接渲染。raw 无该段时返回空 dict，绝不抛异常。
+    """
+    return dict(sorted(_parse_props(
+        _section(raw, MARK_PROP, (MARK_WM, MARK_BATT, MARK_DF, MARK_MEM, MARK_UP))
+    ).items()))
+
+
 def _parse_wm(block):
     """`wm size` / `wm density` → {physical, override, density}。"""
     physical = override = density = ""
