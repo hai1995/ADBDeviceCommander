@@ -7,6 +7,7 @@ from backend.controller import (
     get_pref,
     subprocess,
 )
+from core import screenparams
 
 
 class DeviceInfoMixin:
@@ -44,6 +45,67 @@ class DeviceInfoMixin:
                 # 不再单独跑一次 getprop（耗时且会在设备上多开一个进程）。
                 "props": devinfo.all_props(r.stdout or ""),
                 "text": devinfo.as_text(info)}
+
+    def _screen_target(self, serial):
+        """屏幕参数作用的目标设备：指定优先，否则第一台受控设备。"""
+        target = (serial or "").strip()
+        if target:
+            return target
+        selected = self._target_serials(None)
+        return selected[0] if selected else ""
+
+    def screen_params_set(self, serial=None, size=None, density=None):
+        """临时改分辨率 / 密度（wm size / wm density）；参数严格白名单校验。
+
+        改动是临时的（重启或 wm reset 即恢复物理值），不写设备任何分区。
+        size 形如 720x1280，density 是 48~640 的整数，至少一个非空。
+        """
+        if self.state.shutting_down:
+            return {"ok": False, "reason": "shutting_down"}
+        script = screenparams.build(size, density)
+        if script is None:
+            return {"ok": False, "reason": "参数不合法：分辨率需形如 720x1280，密度需为 48~640 的整数"}
+        target = self._screen_target(serial)
+        if not target:
+            return {"ok": False, "reason": "请先勾选设备"}
+        try:
+            r = subprocess.run(
+                [self._adb_argv(), "-s", target, "shell", script],
+                **adb_kwargs(15))
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "reason": "操作超时（设备可能无响应）"}
+        except Exception as e:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
+            return {"ok": False, "reason": f"设置屏幕参数失败：{e}"}
+        if getattr(r, "returncode", 0) != 0:
+            detail = ((r.stderr or "").strip() or (r.stdout or "").strip())
+            if detail:
+                return {"ok": False, "reason": detail[:160]}
+        return {"ok": True, "serial": target, "size": size or "",
+                "density": density or "", "changed": True}
+
+    def screen_params_reset(self, serial=None):
+        """恢复物理分辨率与密度（wm size reset / wm density reset）。
+
+        两条都是系统原生 reset，不需要记住改之前的值。
+        """
+        if self.state.shutting_down:
+            return {"ok": False, "reason": "shutting_down"}
+        target = self._screen_target(serial)
+        if not target:
+            return {"ok": False, "reason": "请先勾选设备"}
+        try:
+            r = subprocess.run(
+                [self._adb_argv(), "-s", target, "shell", screenparams.RESET_SCRIPT],
+                **adb_kwargs(15))
+        except subprocess.TimeoutExpired:
+            return {"ok": False, "reason": "操作超时（设备可能无响应）"}
+        except Exception as e:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
+            return {"ok": False, "reason": f"恢复屏幕参数失败：{e}"}
+        if getattr(r, "returncode", 0) != 0:
+            detail = ((r.stderr or "").strip() or (r.stdout or "").strip())
+            if detail:
+                return {"ok": False, "reason": detail[:160]}
+        return {"ok": True, "serial": target, "reset": True}
 
     def diag_options(self):
         """诊断包卡的默认值（来自 config.json，单一数据源）。"""

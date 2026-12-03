@@ -89,7 +89,7 @@
     // 设备信息
     devinfoModal: $("devinfo-modal"), devinfoTitle: $("devinfo-title"),
     devinfoRows: $("devinfo-rows"), devinfoCopy: $("devinfo-copy"),
-    devinfoProps: $("devinfo-props"),
+    devinfoProps: $("devinfo-props"), devinfoScreen: $("devinfo-screen"),
     devinfoRefresh: $("devinfo-refresh"),
     devinfoClose: $("devinfo-close"), devinfoClose2: $("devinfo-close2"),
     // 应用管理
@@ -4578,15 +4578,21 @@
   let devInfoSerial = "";
   let devInfoText = "";
   let devInfoProps = null;       // 本次读取的全量属性 dict（null=未读/摘要态）
+  let devInfoInfo = null;        // 本次读取的 device_info.info（含当前分辨率/密度）
   let devInfoPropsView = false;  // 当前是否正在看「全部属性」面板
+  let devInfoScreenView = false; // 当前是否正在看「屏幕参数」面板
+  // 两个视图布尔互斥：进 A 必须退 B，否则 renderDevInfo 末尾会画到已隐藏的面板。
 
   async function openDeviceInfo(serial) {
     if (!serial) return;
     devInfoSerial = serial;
     devInfoText = "";
     devInfoProps = null;
+    devInfoInfo = null;
     devInfoPropsView = false;
+    devInfoScreenView = false;
     setDevInfoPropsButton(false);
+    setDevInfoScreenButton(false);
     els.devinfoTitle.textContent = "设备信息 · " + serial;
     els.devinfoRows.innerHTML = '<div class="devinfo-empty dim">读取中…</div>';
     els.devinfoModal.classList.remove("hidden");
@@ -4608,6 +4614,7 @@
     if (res.ok === false) {
       if (els.devinfoRefresh) markBtnBusy(els.devinfoRefresh, false);
       devInfoProps = null;
+      devInfoInfo = null;
       els.devinfoRows.innerHTML = "";
       const p = document.createElement("div");
       p.className = "devinfo-empty err";
@@ -4617,6 +4624,7 @@
     }
     devInfoText = res.text || "";
     devInfoProps = (res.props && typeof res.props === "object") ? res.props : {};
+    devInfoInfo = (res.info && typeof res.info === "object") ? res.info : {};
     devInfoRowsCache = res.rows || [];
     els.devinfoRows.innerHTML = "";
     (devInfoRowsCache).forEach(([k, v]) => {
@@ -4644,8 +4652,9 @@
       els.devinfoRows.appendChild(p);
     }
     if (els.devinfoRefresh) markBtnBusy(els.devinfoRefresh, false);
-    // 刷新时若正在看属性面板，重绘它以吃到最新数据；否则保持摘要视图。
+    // 刷新时若正在看子面板，重绘它以吃到最新数据；否则保持摘要视图。
     if (devInfoPropsView) renderDevInfoProps("");
+    else if (devInfoScreenView) renderDevInfoScreen();
   }
 
   function setDevInfoPropsButton(on) {
@@ -4729,12 +4738,12 @@
   function toggleDevInfoProps() {
     if (!devInfoSerial) return;
     devInfoPropsView = !devInfoPropsView;
+    if (devInfoPropsView) devInfoScreenView = false;  // 互斥
     setDevInfoPropsButton(devInfoPropsView);
+    setDevInfoScreenButton(devInfoScreenView);
     if (devInfoPropsView) {
       renderDevInfoProps("");
     } else {
-      // 切回摘要：重新走 load 把 9 项摘要画回去（不重新 adb，devInfoText/rows
-      // 缓存在内存里；直接复用最近一次 res 更省事，这里用缓存的 rows 重绘）。
       renderDevInfoSummary();
     }
   }
@@ -4757,12 +4766,117 @@
     });
   }
 
+  function setDevInfoScreenButton(on) {
+    if (!els.devinfoScreen) return;
+    els.devinfoScreen.textContent = on ? "返回摘要" : "屏幕参数";
+    els.devinfoScreen.classList.toggle("accent", !!on);
+  }
+
+  // 屏幕参数面板：显示当前分辨率/密度，预设一键填入 + 自定义输入，应用/恢复。
+  // 改的是临时值（wm size/density），恢复走系统原生 wm reset，无需记原值。
+  const DEV_SCREEN_SIZES = ["720x1280", "1080x1920", "1920x1080", "1280x720"];
+  const DEV_SCREEN_DENSITIES = ["320", "480"];
+  function renderDevInfoScreen() {
+    els.devinfoRows.innerHTML = "";
+    const info = devInfoInfo || {};
+    const curSize = info.resolution_override || info.resolution || "—";
+    const curDen = info.density || "—";
+
+    const cur = document.createElement("div");
+    cur.className = "devinfo-screen-cur";
+    cur.textContent = "当前：分辨率 " + curSize + " · 密度 " + curDen + " dpi";
+    els.devinfoRows.appendChild(cur);
+
+    const mkRow = (label, presets, inputId) => {
+      const row = document.createElement("div");
+      row.className = "devinfo-screen-row";
+      const lab = document.createElement("span");
+      lab.className = "devinfo-screen-label"; lab.textContent = label;
+      row.appendChild(lab);
+      presets.forEach((v) => {
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "btn tiny devinfo-preset";
+        b.textContent = v;
+        b.addEventListener("click", () => {
+          const inp = els.devinfoRows.querySelector("#" + inputId);
+          if (inp) inp.value = v;
+        });
+        row.appendChild(b);
+      });
+      const inp = document.createElement("input");
+      inp.type = "text"; inp.className = "devinfo-screen-input";
+      inp.id = inputId;
+      inp.placeholder = inputId === "devinfo-size-in" ? "如 720x1280" : "如 320";
+      inp.setAttribute("aria-label", label);
+      row.appendChild(inp);
+      els.devinfoRows.appendChild(row);
+    };
+    mkRow("分辨率", DEV_SCREEN_SIZES, "devinfo-size-in");
+    mkRow("密度", DEV_SCREEN_DENSITIES, "devinfo-density-in");
+
+    const acts = document.createElement("div");
+    acts.className = "devinfo-screen-acts";
+    const apply = document.createElement("button");
+    apply.type = "button"; apply.className = "btn accent";
+    apply.textContent = "应用设置";
+    apply.addEventListener("click", applyDevScreen);
+    const reset = document.createElement("button");
+    reset.type = "button"; reset.className = "btn";
+    reset.textContent = "恢复物理值";
+    reset.addEventListener("click", resetDevScreen);
+    acts.appendChild(apply); acts.appendChild(reset);
+    els.devinfoRows.appendChild(acts);
+
+    const tip = document.createElement("div");
+    tip.className = "devinfo-screen-tip dim";
+    tip.textContent = "改动为临时值，重启设备或「恢复物理值」即还原；作用于当前弹窗设备。";
+    els.devinfoRows.appendChild(tip);
+  }
+
+  function toggleDevInfoScreen() {
+    if (!devInfoSerial) return;
+    devInfoScreenView = !devInfoScreenView;
+    if (devInfoScreenView) devInfoPropsView = false;  // 互斥
+    setDevInfoScreenButton(devInfoScreenView);
+    setDevInfoPropsButton(devInfoPropsView);
+    if (devInfoScreenView) renderDevInfoScreen();
+    else renderDevInfoSummary();
+  }
+
+  async function applyDevScreen() {
+    if (!devInfoSerial) return;
+    const size = (els.devinfoRows.querySelector("#devinfo-size-in") || {}).value || "";
+    const density = (els.devinfoRows.querySelector("#devinfo-density-in") || {}).value || "";
+    if (!size.trim() && !density.trim()) {
+      return pushStatus("warn", "请填写分辨率或密度");
+    }
+    const res = await callApi(api.screen_params_set(devInfoSerial, size.trim(), density.trim()));
+    if (!res) return;
+    if (res.ok === false) {
+      return pushStatus("err", "⚠ 设置屏幕参数失败：" + (res.reason || "未知原因"));
+    }
+    pushStatus("ok", "✓ 屏幕参数已应用，点刷新看当前值");
+  }
+
+  async function resetDevScreen() {
+    if (!devInfoSerial) return;
+    const res = await callApi(api.screen_params_reset(devInfoSerial));
+    if (!res) return;
+    if (res.ok === false) {
+      return pushStatus("err", "⚠ 恢复屏幕参数失败：" + (res.reason || "未知原因"));
+    }
+    pushStatus("ok", "✓ 已恢复物理分辨率与密度，点刷新看当前值");
+  }
+
   function closeDevInfo() {
     els.devinfoModal.classList.add("hidden");
     devInfoSerial = "";
     devInfoProps = null;
+    devInfoInfo = null;
     devInfoPropsView = false;
+    devInfoScreenView = false;
     setDevInfoPropsButton(false);
+    setDevInfoScreenButton(false);
   }
 
   function copyDevInfo() {
@@ -10279,6 +10393,7 @@
     if (els.devinfoRefresh) els.devinfoRefresh.addEventListener("click", loadDeviceInfo);
     if (els.devinfoCopy) els.devinfoCopy.addEventListener("click", copyDevInfo);
     if (els.devinfoProps) els.devinfoProps.addEventListener("click", toggleDevInfoProps);
+    if (els.devinfoScreen) els.devinfoScreen.addEventListener("click", toggleDevInfoScreen);
     if (els.devinfoModal) {
       els.devinfoModal.addEventListener("click", (e) => {
         if (e.target === els.devinfoModal) closeDevInfo();

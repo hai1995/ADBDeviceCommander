@@ -3037,6 +3037,24 @@ body.tool-sorting, body.tool-sorting * {
 .devinfo-prop-row .k { width: 46%; white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; }
 .devinfo-prop-row .v { width: 54%; }
+/* 屏幕参数面板 */
+.devinfo-screen-cur {
+  padding: 8px 0; margin-bottom: 6px; font: 500 var(--fs-sm) var(--font-mono);
+  color: var(--accent); border-bottom: 1px solid var(--line);
+}
+.devinfo-screen-row {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 7px 0;
+}
+.devinfo-screen-label { flex: none; width: 52px; color: var(--muted); font-size: var(--fs-sm); }
+.devinfo-preset { padding: 2px 6px; font-size: var(--fs-xs); }
+.devinfo-screen-input {
+  flex: 1; min-width: 90px; padding: 4px 8px; color: var(--text);
+  background: var(--bg-2); border: 1px solid var(--line); border-radius: 4px;
+  font: 400 var(--fs-sm) var(--font-mono);
+}
+.devinfo-screen-input::placeholder { color: var(--muted); }
+.devinfo-screen-acts { display: flex; gap: 8px; margin-top: 10px; }
+.devinfo-screen-tip { margin-top: 10px; font-size: var(--fs-xs); line-height: 1.6; }
 
 /* 应用管理：包名 + 一排操作按钮，包名可长，操作区不换行 */
 .appmgr-search {
