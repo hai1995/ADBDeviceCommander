@@ -111,6 +111,15 @@ class UiElementsMixin:
             _remember_channel(s, used_ch)
 
             parsed = build_tree(xml)
+            # dump 拿到了内容、但 Hierarchy 解析失败（畸形/损坏 XML / 超深度 /
+            # 带实体等）时，必须如实报失败。早前不看 parsed["ok"]，把空树当成
+            # 「采集成功」返回，前端只显示「树为空」——用户以为界面没有可识别
+            # 元素，而不是这次 dump 坏了，白白排查半天。
+            if not parsed.get("ok"):
+                return {"ok": False, "serial": s, "reason": "parse_failed",
+                        "error": parsed.get("error") or "hierarchy 解析失败",
+                        "partial": False, "tree": [], "flat": [], "count": 0,
+                        "rotation": 0, "image": "", "image_name": ""}
             image, image_name, image_err = "", "", ""
             if with_image:
                 image, image_name, image_err = self._ui_capture_image(adb, s)

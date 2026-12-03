@@ -478,6 +478,26 @@ def test_ui_dump_dump_failure(api):
     assert "权限不足" in r["error"]
 
 
+def test_ui_dump_parse_failure_returns_error_not_empty_tree(api):
+    """dump 到了内容但 build_tree 解析失败（畸形 XML）时必须返回失败。
+
+    早前 ui_dump 不检查 build_tree 的 ok：畸形 hierarchy 被当成「采集成功」
+    却给出空树，前端显示「树为空」，用户以为是界面本身没元素，而非 dump 坏了。
+    """
+    # 畸形 XML：有 </hierarchy> 能过 extract_xml，但节点标签不闭合 -> 解析失败
+    broken = ('<?xml version="1.0"?><hierarchy rotation="0">'
+              '<node class="android.widget.Button"')
+    with patch("backend.controllers.uielements.dump_hierarchy_ex", return_value=(broken, "", "tty")), \
+         patch("backend.controllers.uielements._remembered_channel", return_value=""), \
+         patch("backend.controllers.uielements._remember_channel"), \
+         patch.object(api, "_target_serials", return_value=["S1"]), \
+         patch.object(api, "_adb_argv", return_value="adb"):
+        r = api.ui_dump("S1")
+    assert r["ok"] is False
+    assert r.get("reason") == "parse_failed"
+    assert r.get("error")
+
+
 def test_ui_dump_has_capture_timestamp_and_seq(api):
     with patch("backend.controllers.uielements.dump_hierarchy_ex", return_value=(_xml(), "", "tty")), \
          patch("backend.controllers.uielements._remembered_channel", return_value=""), \
