@@ -7776,7 +7776,10 @@
     shotSeq: 0,          // 采集序号：丢弃迟到的旧结果
     capturedAt: 0,       // 最近一次采集完成时刻（毫秒），用于快照新鲜度提示
     captureSeq: 0,       // 后端采集版本序号
+    stable: null,        // 树/图是否同一帧：true=静止对齐，false=界面变化中框可能偏移，null=未检测
+    captureMs: 0,        // 本次采集耗时毫秒
     metaBase: "",        // 截图元信息基串（新鲜度相对时间追加在其后）
+    overlayCap: "",      // 高亮框封顶提示（draw 时填，统一在此拼接避免相互覆盖）
     freshTimer: null,    // 新鲜度刷新定时器
   };
   const UI_STALE_MS = 60000;   // 超过 60 秒视为快照过期
@@ -7865,6 +7868,10 @@
     // 快照新鲜度：记下后端采集完成的时刻（后端 time.time() 为秒），无该字段时退化为本地时间
     uiState.capturedAt = typeof res.captured_at === "number" ? res.captured_at * 1000 : Date.now();
     uiState.captureSeq = res.capture_seq || 0;
+    // 对齐质量：后端二次 dump 比对界面指纹得出；老版本无该字段时记 null（不提示）
+    uiState.stable = typeof res.stable === "boolean" ? res.stable : null;
+    uiState.captureMs = typeof res.capture_ms === "number" ? res.capture_ms : 0;
+    uiState.overlayCap = "";
     renderUiTree();
     renderUiImage(res);
     const n = res.count || uiState.flat.length;
@@ -7880,10 +7887,13 @@
   function renderUiFreshness() {
     if (!els.uiScreenMeta) return;
     const at = uiState.capturedAt;
-    if (!at) { els.uiScreenMeta.textContent = uiState.metaBase || ""; return; }
+    if (!at) {
+      els.uiScreenMeta.textContent = (uiState.metaBase || "") + (uiState.overlayCap || "");
+      return;
+    }
     const ageSec = Math.max(0, Math.floor((Date.now() - at) / 1000));
     const stamp = new Date(at).toLocaleTimeString("zh-CN", { hour12: false });
-    let text = uiState.metaBase + " · 采集于 " + stamp;
+    let text = uiState.metaBase + (uiState.overlayCap || "") + " · 采集于 " + stamp;
     const stale = ageSec >= UI_STALE_MS / 1000;
     if (stale) {
       const ago = ageSec >= 60 ? Math.floor(ageSec / 60) + " 分钟前" : ageSec + " 秒前";
@@ -7905,6 +7915,7 @@
     if (!res.image) {
       img.removeAttribute("src");
       els.uiScreenInner.classList.add("ui-empty-mode");
+      els.uiScreenInner.classList.remove("ui-unstable");
       if (els.uiScreenEmpty) els.uiScreenEmpty.hidden = false;
       if (els.uiScreenMeta) els.uiScreenMeta.textContent = res.image_error ? "截图失败" : "";
       return;
@@ -7914,8 +7925,16 @@
     if (els.uiScreenEmpty) els.uiScreenEmpty.hidden = true;
     if (els.uiScreenMeta) {
       uiState.metaBase = (res.image_name || "截图") + " · " + uiState.flat.length + " 框";
-      els.uiScreenMeta.textContent = uiState.metaBase;
+      if (uiState.captureMs > 0) {
+        uiState.metaBase += " · 耗时 " + (uiState.captureMs / 1000).toFixed(1) + "s";
+      }
+      // 对齐质量：stable=false 表示截图夹在两次 dump 之间时界面在动，树与图不同帧，
+      // 覆盖框可能错位——把「不准」明确显示出来，而不是假装对齐。
+      if (uiState.stable === false) {
+        uiState.metaBase += " · ⚠ 界面变化中，框可能偏移";
+      }
     }
+    els.uiScreenInner.classList.toggle("ui-unstable", uiState.stable === false);
     renderUiFreshness();
     // 需要图片自然宽高来把像素 bounds 转成百分比。图片可能还没 load 完，
     // 用 onload 回调里再画；缓存命中时 complete=true 立即画。
@@ -7940,10 +7959,11 @@
         (n.resource_id ? 1 : 0) + (n.enabled ? 1 : 0);
       drawable.sort((a, b) => score(b) - score(a) || a.order - b.order);
       const shown = drawable.slice(0, UI_MAX_BOXES);
-      if (els.uiScreenMeta && drawable.length > shown.length) {
-        uiState.metaBase += " · 仅显示 " + shown.length + "/" + drawable.length + " 个框（优先可交互）";
-        els.uiScreenMeta.textContent = uiState.metaBase;
-      }
+      // 框数封顶提示存到独立字段，交给 renderUiFreshness 统一拼接，避免
+      // 直接写 textContent 冲掉对齐/新鲜度提示，也避免 draw 重入时重复累加。
+      uiState.overlayCap = drawable.length > shown.length
+        ? " · 仅显示 " + shown.length + "/" + drawable.length + " 个框（优先可交互）" : "";
+      renderUiFreshness();
       shown.forEach((node) => {
         const b = node.bounds_list;
         const box = document.createElement("div");
@@ -8191,6 +8211,7 @@
       // 换设备不自动采（避免误触发 adb），只清状态提示
       uiState.flat = []; uiState.byOrder = new Map(); uiState.selected = -1;
       uiState.capturedAt = 0; uiState.captureSeq = 0; uiState.metaBase = "";
+      uiState.overlayCap = ""; uiState.stable = null; uiState.captureMs = 0;
       if (els.uiTree) els.uiTree.innerHTML = '<div class="ui-empty">设备已切换，点「获取当前界面」开始审查</div>';
       if (els.uiOverlay) els.uiOverlay.innerHTML = "";
       if (els.uiProps) els.uiProps.hidden = true;
@@ -8198,7 +8219,10 @@
         els.uiScreenMeta.textContent = "";
         els.uiScreenMeta.classList.remove("is-stale");
       }
-      if (els.uiScreenInner) els.uiScreenInner.classList.remove("ui-stale");
+      if (els.uiScreenInner) {
+        els.uiScreenInner.classList.remove("ui-stale");
+        els.uiScreenInner.classList.remove("ui-unstable");
+      }
       uiSetStatus("已选设备，等待采集", "warn");
     });
     if (els.uiSearch) els.uiSearch.addEventListener("input", () => {

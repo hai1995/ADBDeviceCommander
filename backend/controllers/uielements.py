@@ -15,7 +15,12 @@ import time
 
 from backend.controller import ScreenCapturer, os
 from core.longpath import long_path, path_isfile
-from core.ui_dump import build_tree, dump_hierarchy, notes_payload
+from core.ui_dump import (
+    build_tree,
+    dump_hierarchy,
+    hierarchy_fingerprint,
+    notes_payload,
+)
 
 # 同一进程内并发 dump 会争抢设备端 uiautomator 进程；用模块级锁串行化。
 # 单实例 WebApi 下等价于实例锁；多实例（测试）下也安全。
@@ -32,11 +37,15 @@ class UiElementsMixin:
         """返回结构化「已知限制 / 优化切入点」清单，供界面展示。"""
         return {"ok": True, "notes": notes_payload()}
 
-    def ui_dump(self, serial=None, with_image=True):
+    def ui_dump(self, serial=None, with_image=True, check_stability=True):
         """采集指定设备的界面元素树（含截图 base64）。
 
         :param serial: 设备序列号；留空时取当前勾选的第一台（前端一般显式传）。
         :param with_image: 是否同时抓当前截图用于框选；默认 True。
+        :param check_stability: 是否在截图后再取一次 hierarchy 比对「树/图是否
+            同一帧」；默认 True。界面正在动画/滚动/刷新时两次指纹不同，回传
+            ``stable=False`` 让前端提示框可能偏移。多花一次 dump（约 0.3~1s），
+            高频自动刷新场景可传 False 关掉。
         :return: dict::
 
             {
@@ -48,6 +57,8 @@ class UiElementsMixin:
               "partial": bool,         # 树成功但截图失败（或反之）
               "captured_at": float,    # 采集完成时刻（time.time()），供前端提示快照新鲜度
               "capture_seq": int,      # 采集版本序号，单调递增
+              "stable": bool,          # 树/图是否同一帧；False=界面变化中框可能偏移
+              "capture_ms": int,       # 本次采集总耗时毫秒
             }
         """
         if getattr(self.state, "shutting_down", False):
@@ -62,6 +73,7 @@ class UiElementsMixin:
         adb = self._adb_argv()
         # 串行化：两台设备连点也逐个采，避免争抢设备端 uiautomator
         with _UI_DUMP_LOCK:
+            t0 = time.time()
             xml, dump_err = dump_hierarchy(adb, s)
             if not xml:
                 return {"ok": False, "serial": s, "reason": "dump_failed",
@@ -74,6 +86,18 @@ class UiElementsMixin:
             if with_image:
                 image, image_name, image_err = self._ui_capture_image(adb, s)
 
+            # 稳定性检测：截图夹在两次 dump 之间。若两次 hierarchy 指纹一致，
+            # 说明整个采集窗口内界面静止，树与图来自同一帧、框选可信；指纹不同
+            # 则界面在动（动画/滚动/刷新），提示框可能偏移、建议静止后重采。
+            # 二次 dump 失败时不误报为「不稳定」（首帧已成功，保守记 True）。
+            stable = True
+            if check_stability:
+                xml2, _ = dump_hierarchy(adb, s)
+                if xml2:
+                    stable = (hierarchy_fingerprint(xml) ==
+                              hierarchy_fingerprint(xml2))
+            capture_ms = int((time.time() - t0) * 1000)
+
             result = {
                 "ok": True,
                 "serial": s,
@@ -85,6 +109,8 @@ class UiElementsMixin:
                 "image_name": image_name,
                 "error": "",
                 "partial": bool(image_err),
+                "stable": bool(stable),
+                "capture_ms": capture_ms,
                 "captured_at": time.time(),
                 "capture_seq": next(_CAPTURE_SEQ),
             }

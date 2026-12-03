@@ -192,6 +192,83 @@ def test_dump_error_hints():
     assert u._dump_error_text("some random output", "") == ""
 
 
+def test_dump_error_hints_uiautomator_busy():
+    # 设备端 uiautomator 被自动化脚本占用时的几种典型报错都要翻成明确提示
+    for raw in ("ERROR: could not get idle state. Unexpected error",
+                "already connected to device",
+                "uiautomator is already running"):
+        tip = u._dump_error_text(raw, "")
+        assert "占用" in tip or "忙碌" in tip, (raw, tip)
+
+
+# ---------------- 界面指纹 / 稳定性 ----------------
+def test_hierarchy_fingerprint_stable_and_sensitive():
+    fp1 = u.hierarchy_fingerprint(_xml())
+    fp2 = u.hierarchy_fingerprint(_xml())
+    assert fp1 and len(fp1) == 32
+    assert fp1 == fp2                       # 同一界面指纹稳定
+    # 文案变化 → 指纹变化
+    changed = u.hierarchy_fingerprint(_xml(text_child='text="另一个按钮" '
+        'resource-id="com.x:id/btn" clickable="true"'))
+    assert changed != fp1
+    # 位置变化 → 指纹变化
+    moved = u.hierarchy_fingerprint(_xml(bounds="[12,22][112,62]"))
+    assert moved != fp1
+    # 空 / 坏 XML → 空指纹
+    assert u.hierarchy_fingerprint("") == ""
+    assert u.hierarchy_fingerprint("<hierarchy><node broken") == ""
+
+
+def test_ui_dump_stable_when_two_dumps_match(api):
+    with patch("backend.controllers.uielements.dump_hierarchy",
+               side_effect=[(_xml(), ""), (_xml(), "")]), \
+         patch.object(api, "_target_serials", return_value=["S1"]), \
+         patch.object(api, "_adb_argv", return_value="adb"), \
+         patch.object(api, "_ui_capture_image", return_value=("IMG", "s.png", "")):
+        r = api.ui_dump("S1")
+    assert r["ok"] is True
+    assert r["stable"] is True
+    assert isinstance(r["capture_ms"], int) and r["capture_ms"] >= 0
+
+
+def test_ui_dump_unstable_when_interface_changed(api):
+    # 两次 dump 之间界面文案变了 → 判定不同帧
+    with patch("backend.controllers.uielements.dump_hierarchy",
+               side_effect=[(_xml(text_child='text="旧" resource-id="" clickable="false"'), ""),
+                            (_xml(text_child='text="新" resource-id="" clickable="false"'), "")]), \
+         patch.object(api, "_target_serials", return_value=["S1"]), \
+         patch.object(api, "_adb_argv", return_value="adb"), \
+         patch.object(api, "_ui_capture_image", return_value=("IMG", "s.png", "")):
+        r = api.ui_dump("S1")
+    assert r["ok"] is True
+    assert r["stable"] is False
+
+
+def test_ui_dump_stability_defaults_true_when_second_dump_fails(api):
+    # 二次 dump 失败不误报为不稳定
+    with patch("backend.controllers.uielements.dump_hierarchy",
+               side_effect=[(_xml(), ""), (None, "busy")]), \
+         patch.object(api, "_target_serials", return_value=["S1"]), \
+         patch.object(api, "_adb_argv", return_value="adb"), \
+         patch.object(api, "_ui_capture_image", return_value=("IMG", "s.png", "")):
+        r = api.ui_dump("S1")
+    assert r["ok"] is True
+    assert r["stable"] is True
+
+
+def test_ui_dump_skip_stability_check_when_disabled(api):
+    # 关闭检测时只 dump 一次（高频自动刷新场景省一次开销）
+    with patch("backend.controllers.uielements.dump_hierarchy",
+               side_effect=[(_xml(), "")]) as dump:
+        with patch.object(api, "_target_serials", return_value=["S1"]), \
+             patch.object(api, "_adb_argv", return_value="adb"), \
+             patch.object(api, "_ui_capture_image", return_value=("IMG", "s.png", "")):
+            r = api.ui_dump("S1", check_stability=False)
+    assert r["ok"] is True
+    assert dump.call_count == 1
+    assert r["stable"] is True
+
+
 # ---------------- notes ----------------
 def test_notes_payload_stable_ids():
     notes = u.notes_payload()

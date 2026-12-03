@@ -375,6 +375,61 @@ async function openUi(d) {
     ok(/200\/260/.test(d.getElementById("ui-screen-meta").textContent), "元信息提示框数量上限");
   }
 
+  // 14. 对齐质量：stable=false 提示框可能偏移 + 画面虚线标记；耗时显示
+  {
+    const align = { ok: true, serial: "S1", flat: FLAT, count: 3,
+      image: "iVBORw0KGgo=", image_name: "shot.png", error: "", partial: false,
+      stable: false, capture_ms: 2340,
+      captured_at: Date.now() / 1000, capture_seq: 11 };
+    const { d } = boot({ dumpResult: align });
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length >= 2, 3000, "树就绪");
+    const meta = d.getElementById("ui-screen-meta");
+    ok(/界面变化中/.test(meta.textContent) && /框可能偏移/.test(meta.textContent),
+       "界面变化中提示树/图不同帧、框可能偏移");
+    ok(/耗时 2\.3s/.test(meta.textContent), "元信息显示采集耗时");
+    ok(d.getElementById("ui-screen-inner").classList.contains("ui-unstable"),
+       "不同帧时画面加 ui-unstable 标记");
+  }
+  // 15. stable=true 正常对齐：无偏移提示、无不稳定标记
+  {
+    const align = { ok: true, serial: "S1", flat: FLAT, count: 3,
+      image: "iVBORw0KGgo=", image_name: "shot.png", error: "", partial: false,
+      stable: true, capture_ms: 920,
+      captured_at: Date.now() / 1000, capture_seq: 12 };
+    const { d } = boot({ dumpResult: align });
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length >= 2, 3000, "树就绪");
+    const meta = d.getElementById("ui-screen-meta");
+    ok(!/框可能偏移/.test(meta.textContent), "同帧时不显示偏移提示");
+    ok(/耗时 0\.9s/.test(meta.textContent), "显示采集耗时（四舍五入）");
+    ok(!d.getElementById("ui-screen-inner").classList.contains("ui-unstable"),
+       "同帧时不加不稳定标记");
+  }
+  // 16. 换设备后清除不稳定标记
+  {
+    const align = { ok: true, serial: "S1", flat: FLAT, count: 3,
+      image: "iVBORw0KGgo=", image_name: "shot.png", error: "", partial: false,
+      stable: false, capture_ms: 2000,
+      captured_at: Date.now() / 1000, capture_seq: 13 };
+    const { d } = boot({ dumpResult: align });
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length >= 2, 3000, "树就绪");
+    ok(d.getElementById("ui-screen-inner").classList.contains("ui-unstable"), "采集后标记不稳定");
+    const sel = d.getElementById("ui-serial");
+    sel.value = "S2";
+    sel.dispatchEvent(new d.defaultView.Event("change", { bubbles: true }));
+    await sleep(60);
+    ok(!d.getElementById("ui-screen-inner").classList.contains("ui-unstable"),
+       "换设备后清除不稳定标记");
+  }
+
   console.log("\n结果： " + pass + " 通过 / " + fail + " 失败");
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.log("ERR", e); process.exit(1); });

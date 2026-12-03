@@ -1812,6 +1812,10 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
 .ui-screen-inner.ui-stale img, .ui-screen-inner.ui-stale .ui-overlay {
   filter: grayscale(.55) opacity(.72); transition: filter .3s ease;
 }
+/* 树/图不同帧（界面变化中）：覆盖框用虚线描边提示「位置可能偏移」，
+   与「过期」的灰化区分开——这是对齐问题，不是时间问题，仍可按框操作。 */
+.ui-screen-inner.ui-unstable .ui-box { border-style: dashed; }
+.ui-screen-inner.ui-unstable .ui-overlay { outline: 1px dashed var(--warn); outline-offset: -2px; }
 /* 属性面板 */
 .ui-props {
   margin-top: 10px; border: 1px solid var(--line); border-radius: var(--r-sm);

@@ -18,6 +18,7 @@ PC 侧只发 adb shell 命令，零新增依赖、零体积增量。
 透出给前端展示，将来每项优化都能对应到这里的一个 id，避免「限制只在某次
 聊天里提过、后来没人记得」。
 """
+import hashlib
 import re
 import subprocess
 import xml.etree.ElementTree as ET
@@ -28,7 +29,13 @@ from core.constants import adb_kwargs
 _DEVICE_DUMP_PATH = "/sdcard/window_dump.xml"
 
 # 设备端报错特征：这些文案出现在 stdout 里时说明 dump 没成功，而不是空界面。
+# 顺序即优先级——更具体的特征（如占用冲突）必须排在泛化词（error:/could not）之前，
+# 否则会被前者抢先匹配、丢失准确原因。
 _DUMP_ERROR_HINTS = (
+    # 设备端 uiautomator 正被自动化脚本/另一进程占用时的典型报错。
+    ("could not get idle state", "设备端 uiautomator 忙碌（可能被自动化脚本占用）"),
+    ("already connected", "设备端 uiautomator 已被其他进程占用"),
+    ("uiautomator is already running", "设备端 uiautomator 已在运行（被其他进程占用）"),
     ("permission", "设备拒绝访问（权限不足）"),
     ("not found", "设备上没有 uiautomator 命令（该 ROM 可能已裁剪）"),
     ("error:", "uiautomator 报错"),
@@ -338,6 +345,40 @@ def build_tree(xml_text):
             "rotation": rotation, "error": ""}
 
 
+def hierarchy_fingerprint(xml_text):
+    """给一份 hierarchy 算「界面指纹」，用于判断两次采集是否来自同一帧。
+
+    只取对「界面是否变化」敏感、且自身稳定的字段：class / resource-id /
+    text / content-desc / bounds 及关键状态位。顺序即深度优先遍历顺序，
+    任何节点增删、文案变化、位移、滚动都会改变指纹；单次采集的抖动
+    （如 1px 内的抗锯齿）不进入该信号，故静止界面两次 dump 指纹一致。
+
+    动态 id（btn_12345 尾缀）若两次之间变化，会被视为界面变化——这类
+    变化通常确实伴随列表重绘，判为「不稳定」是保守且安全的。
+
+    :return: 32 位十六进制指纹串；无有效节点时返回 ""
+    """
+    if not xml_text or not xml_text.strip():
+        return ""
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return ""
+    parts = []
+    for elem in root.iter("node"):
+        a = elem.attrib
+        parts.append("|".join((
+            a.get("class", ""), a.get("resource-id", ""),
+            a.get("text", ""), a.get("content-desc", ""),
+            a.get("bounds", ""),
+            "1" if _attr_bool(a.get("clickable")) else "0",
+            "1" if _attr_bool(a.get("checked")) else "0",
+            "1" if _attr_bool(a.get("selected")) else "0",
+            "1" if _attr_bool(a.get("enabled")) else "0",
+        )))
+    return hashlib.md5("\n".join(parts).encode("utf-8", "replace")).hexdigest()
+
+
 def _dump_error_text(stdout, stderr):
     """把设备端输出里的报错翻译成人话；看不出问题返回空串。"""
     text = ((stderr or "") + "\n" + (stdout or "")).strip()
@@ -435,6 +476,10 @@ NOTES = [
         "detail": "若同一台设备正在跑 UiAutomator 自动化脚本，两者可能互斥导致 dump 失败。"
                   "本功能单次采集即释放，不做常驻占用。",
         "angle": "可加设备端互斥锁 / 采集前提示，或改用 accessibility dump 通道避开冲突。",
+        "status": "done",
+        "done": "已实现：进程内模块锁串行化多台并发 dump；设备端互斥报错"
+                "（could not get idle state / already connected / already running）"
+                "翻译成明确中文提示，失败时点名原因而非笼统报错。",
     },
     {
         "id": "rom-shell-blocked",
@@ -475,10 +520,16 @@ NOTES = [
     },
     {
         "id": "screenshot-fallback",
-        "topic": "截图与 hierarchy 复用同一套取图通道",
-        "detail": "截图沿用 ScreenCapturer（exec-out → 降级 pull），与元素树分别采集，"
-                  "极端情况（采树耗时几秒）下截图与树可能来自略微不同的界面状态。",
-        "angle": "可把「截屏 + dump」合并为一次设备端调用，尽量对齐到同一帧。",
+        "topic": "树与截图可能来自不同帧（框选偏移）",
+        "detail": "截图与元素树分别采集，界面正在动画/滚动/刷新时，树与图可能"
+                  "来自不同瞬间，覆盖框会与画面错位。这是 Inspector 类工具最难"
+                  "根治的痛点（adb 下 dump 与 screencap 是两条独立命令）。",
+        "angle": "可把「截屏 + dump」合并为一次设备端调用对齐同一帧（adb 层难以原子化）。",
+        "status": "done",
+        "done": "已实现：截图夹在两次 dump 之间，用界面结构指纹比对两次 hierarchy——"
+                "一致则判定同帧（stable=true），不一致则 stable=false，界面明确提示"
+                "「界面变化中，框可能偏移，建议静止后重采」并显示采集耗时，让不准"
+                "被看见而不是假装对齐；高频自动刷新可关闭此检测省一次 dump。",
     },
 ]
 
