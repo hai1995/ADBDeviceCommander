@@ -1441,7 +1441,16 @@
         markWsBusy(ws);
         break;
       }
-      case "rec_state": setRecRunning(!!p.running); break;
+      case "rec_state":
+        /* 后端权威录制态。不能只靠 screen_record_start 的返回值：启动要串
+           「建 native 会话 → 拉起设备端 screenrecord → 等首帧 → 开 overlay/logcat」，
+           真机 8~23s，慢盘 / 车机首帧 / 首次 MF 初始化更久，前端请求可能先超时，
+           而设备端其实已经在录。事件一到就把界面拉回「录制中」，用户才不会在
+           "界面说没录、后端在录" 的状态里反复点按钮（见 recBusRunning 说明）。 */
+        recBusRunning = !!p.running;
+        recBusStarted = p.started || null;
+        setRecRunning(recBusRunning, recBusStarted || undefined);
+        break;
       case "shot_state": setShotRunning(!!p.running); break;
       case "apk_state": setApkRunning(!!p.running); break;
       case "diag_state": setDiagRunning(!!p.running); break;
@@ -4242,6 +4251,17 @@
      收尾转码打包），点击后立刻把两个按钮一起禁用，等真正完成/失败后才恢复，
      避免用户以为没点上而连点出并发请求。收尾由点击处理函数统一对账。 */
   let recInFlight = false;
+
+  /* 后端最近一次 rec_state 事件里的 running（权威录制态）。
+     为什么需要它：screen_record_start 是**同步**接口，真机启动要 8~23s（建 native
+     会话 → 拉起设备端 screenrecord → 等首帧 → 开 overlay/logcat），慢盘或车机首帧
+     更久。前端请求一旦先超时，handler 会把界面切回「未录制」，而设备端其实已经在
+     录：用户再点「开始」被后端守卫挡回「正在录屏中」，点「停止」又没有会话可停，
+     只能重启程序。后端在会话登记成功那一刻会广播 rec_state running=true，这里记住
+     它，超时分支据此判定"其实已经录上了"。 */
+  let recBusRunning = false;
+  // 同一条事件里的会话开始时刻（秒）：启动请求超时后靠它把已录时长补对。
+  let recBusStarted = null;
 
   function setRecInFlight(busy) {
     recInFlight = busy;
@@ -11213,24 +11233,47 @@
          已并行化），这段时间界面除了按钮变灰没有任何动静，用户很容易以为
          点空了又去点第二次。先落一条状态，说明正在进行什么。 */
       pushStatus("info", "▶ 正在启动录屏…");
+      recBusRunning = false;   // 上一次会话的权威态作废：只认本次启动期间的事件
+      recBusStarted = null;
       let res = null;
       try {
+        /* 超时给足 120s（默认 15s 太短）：启动链路是「建 native 会话 → 拉起设备端
+           screenrecord → 等首帧 → 开指针位置/触摸圆点 → 起 logcat」，真机实测
+           8~23s，慢盘 / 车机首帧慢 / 首次 MF 初始化更久。用默认超时会在后端**已经
+           录上**之后先报一条「请求超时（15s）」+「录屏未能启动」，界面与设备端
+           状态就此分叉（真机日志：16:55:38 启动 → 16:55:53 超时 → 16:56:01
+           后端成功）。后端每一步都有硬超时（麦克风 3s、首帧 6s/台），必然落定，
+           120s 足够覆盖最坏情况；万一仍超时，下面按 rec_state 事件对账。 */
         res = await callApi(api.screen_record_start(
           null, false, !!(els.recMic && els.recMic.checked), saveDir(),
           els.recLogcat.checked, els.recZip.checked, null,
-          !!els.recPointerLocation.checked, !!els.recShowTouches.checked));
+          !!els.recPointerLocation.checked, !!els.recShowTouches.checked), 120);
       } finally {
         setRecInFlight(false);
         if (els.toolRec) els.toolRec.title = "";
       }
-      if (!res || res.ok === false) {
+      if (!res) {
+        /* 超时 / 调用异常：**后端可能只是慢**，绝不能一律判失败。
+           若启动期间已收到 rec_state running=true，说明会话真的建起来了 ——
+           以后端事件为准，把界面切到「录制中」，否则用户点停止会拿不到会话。 */
+        if (recBusRunning) {
+          pushStatus("info", "ℹ 启动较慢，但已在后台开始录制（可直接点「停止录制」）");
+          setRecRunning(true, recBusStarted || undefined);
+          return;
+        }
+        pushStatus("err", "⚠ 录屏未能启动（启动超时；若稍后状态栏出现「已开始同源录制」，"
+          + "说明后端已在录制，请直接点「停止录制」）");
+        setRecRunning(false);
+        return;
+      }
+      if (res.ok === false) {
         /* 后端在全部设备启动失败时会自动撤销会话残留并返回 ok:false；
            这里回滚按钮态，避免 UI 卡在“录制中”却没有任何会话可停。
            原因优先用后端给的 message（人话）。reason 是机器码
            （recording / no_device / start_failed …）：直接拼给用户就是
            「⚠ 录屏未能启动（recording）」，既看不懂又说不出下一步；
            而这些分支后端都已各自播报过一句人话，故不再重复贴代码。 */
-        const why = res && res.message;
+        const why = res.message;
         pushStatus("err", "⚠ 录屏未能启动" + (why ? "：" + why : ""));
         setRecRunning(false);
         return;

@@ -156,7 +156,15 @@
 //   ④ finalize()/close_writer() 照常 Finalize + 发布：单视频流 MP4 合法可播。
 // 带声路径（arate>0）行为与 v35 完全一致，一行未动。长视频靠 v24 续流 +
 // v25 单文件（MF_SINGLE_FILE）写成 1 个完整 MP4，不需要 ffmpeg 分段合并。
-static const char* const kBuildId = "mf-20261127-nofilemux-v36";
+// v37: 麦克风声道下混 —— 真机 48000Hz/**4 声道**阵列麦（双麦 + 双参考通道）
+// 在 Python 侧被 AAC 的「1/2/6 声道」校验直接拒掉，用户勾了麦克风就整场录不了像
+// （"录屏未能启动"、一个文件都没有）。根因是原生层把 WASAPI mix format 的声道数
+// 原样上报/原样打包：AAC MFT 不支持 4 声道，就算放行也会 0xC00D4A45。
+// 现在原生统一 aac_out_channels()：非 1/2/6 一律下混为立体声（同名左右折叠取
+// 均值，不削顶），并把**下混后**的声道数报给 Python，保证声明格式 = 写入格式。
+// 采集循环的 float32→PCM16 与位深分支合并进 convert_to_pcm16()（一次成型，
+// 顺带消除"下混了却按原声道数打包"这类错位风险）。
+static const char* const kBuildId = "mf-20261204-downmix-v37";
 
 extern "C" const char* adc_build_id(void) { return kBuildId; }
 
@@ -413,6 +421,79 @@ static void float32_to_pcm16(const BYTE* src, size_t frames, int channels,
     }
 }
 
+/* [v37 声道下混] AAC 编码器只接受 1/2/6 声道（见 config_audio_stream 的说明）。
+ * WASAPI mix format 的声道数由**设备**决定，不是我们能选的：真机实测存在
+ * 48000Hz/4 声道的阵列麦（双麦 + 双参考通道）。旧实现把源声道数原样上报给
+ * Python 并原样打包 PCM，Python 侧校验 1/2/6 后直接拒绝启动 —— 用户勾了
+ * 「同步录制电脑麦克风」就整场录不了像（"录屏未能启动"，一个文件都没有）。
+ * 现在统一按「AAC 不支持的声道数一律下混为立体声」处理，并且**上报给 Python 的
+ * 也是下混后的声道数**：声明格式必须与真正写入的 PCM 完全一致，否则
+ * MF_MT_AUDIO_NUM_CHANNELS / BLOCK_ALIGNMENT 与实际样本错位，AAC 照样报
+ * 0xC00D4A45、甚至写坏音轨。 */
+static int aac_out_channels(int src_ch) {
+    if (src_ch == 1 || src_ch == 2 || src_ch == 6) return src_ch;   // AAC 原生支持
+    return 2;                                                       // 4/8/… → 立体声
+}
+
+/* 源 PCM（float32 / 16-bit）→ PCM16 交错，必要时同时把声道数折到 out_ch。
+ *
+ * 下混规则：目标声道 c 取源声道 c%src_ch, c%src_ch+out_ch, … 的**均值**。
+ *   * 4 声道（Windows 排列为 FL/FR/BL/BR）：L=(0+2)/2、R=(1+3)/2，后环绕按
+ *     同名左右折叠，语音场景足够；
+ *   * 取均值而非求和：多路同相叠加会削顶失真，均值保持原始音量；
+ *   * 单声道 → 立体声（目标声道比源多）：c%src_ch 让左右都取源 0，等价左右复制。
+ * 原位深（24/32-bit 整型等）返回 false，由调用方静音降级 —— 绝不把错位深的
+ * 字节直接喂给 AAC。采样率不在这里处理（由 Python 启动前校验兜底）。 */
+static bool convert_to_pcm16(const BYTE* src, size_t frames, int src_ch, int src_bits,
+                             bool src_float, int out_ch,
+                             std::vector<unsigned char>& out) {
+    if (!src || src_ch <= 0 || out_ch <= 0) return false;
+    const bool is_f32 = (src_float && src_bits == 32);
+    if (!is_f32 && src_bits != 16) return false;   // 不支持的源位深
+    out.assign(frames * (size_t)out_ch * 2, 0);
+    if (src_ch == out_ch) {
+        // 声道数一致（绝大多数设备）：走原有路径，float32 转换 / 16-bit 原样拷贝。
+        if (is_f32) float32_to_pcm16(src, frames, src_ch, out);
+        else memcpy(out.data(), src, frames * (size_t)src_ch * 2);
+        return true;
+    }
+    for (size_t f = 0; f < frames; ++f) {
+        const size_t base = f * (size_t)src_ch;
+        for (int c = 0; c < out_ch; ++c) {
+            float acc = 0.0f;
+            int n = 0;
+            // 起点取 c%src_ch：目标声道多于源声道时（单声道→立体声）也落到源 0 上，
+            // 不会出现"右声道永远静音"的半边空。
+            for (int s = c % src_ch; s < src_ch; s += out_ch) {
+                const size_t idx = base + (size_t)s;
+                float v;
+                if (is_f32) {
+                    // 不做 float* 解引用：管道缓冲区不保证 4 字节对齐。
+                    memcpy(&v, src + idx * 4, 4);
+                    if (!(v > -1.0f)) v = -1.0f;   // NaN / 越界下界
+                    else if (v > 1.0f) v = 1.0f;
+                } else {
+                    short iv;
+                    memcpy(&iv, src + idx * 2, 2);
+                    v = (float)iv / 32768.0f;
+                }
+                acc += v;
+                ++n;
+            }
+            if (n > 1) acc /= (float)n;
+            short iv2;
+            if (!(acc > -1.0f)) iv2 = -32768;
+            else if (acc > 1.0f) iv2 = 32767;
+            else iv2 = (short)(acc < 0 ? acc * 32768.0f : acc * 32767.0f);
+            // 用 memcpy 落盘而不是 short* 解引用：vector<unsigned char> 的缓冲区
+            // 只保证 1 字节对齐，按 short 写入属于严格别名/对齐违规（x64 能跑，
+            // 但没必要留这种 UB）。
+            memcpy(out.data() + (f * (size_t)out_ch + (size_t)c) * 2, &iv2, 2);
+        }
+    }
+    return true;
+}
+
 /* 订阅者：每个 RecordSession 一个，采集到的 PCM 广播给所有订阅者。 */
 class AudioSink {
 public:
@@ -528,7 +609,11 @@ private:
                             // [修复-0xC00D4A45] 对外统一报告 16-bit PCM：采集线程
                             // 会把 float32 mix 转成 PCM16 再写入 AAC 编码器，Python
                             // 用这里回读的格式建会话音频流，必须与写入样本一致。
-                            rate_ = f->nSamplesPerSec; bits_ = 16; channels_ = f->nChannels;
+                            // [v37] 声道数同样要报**下混后**的值（4 声道阵列麦
+                            // → 2），否则 Python 按 4 声明音频流、native 却写 2
+                            // 声道 PCM，AAC 报 0xC00D4A45。
+                            rate_ = f->nSamplesPerSec; bits_ = 16;
+                            channels_ = aac_out_channels((int)f->nChannels);
                         }
                         fmt_ready_.store(true);   // 唤醒等待中的 format()
                         CoTaskMemFree(f);
@@ -563,10 +648,12 @@ private:
         const bool src_float = is_ieee_float_format(fmt);
         const int src_bits = (int)fmt->wBitsPerSample;
         const int src_channels = (int)fmt->nChannels;
-        const UINT32 src_align = (UINT32)(src_channels * src_bits / 8);
+        // [v37 声道下混] AAC 只吃 1/2/6 声道；4 声道阵列麦在这里就折成立体声，
+        // 并对 Python 上报下混后的声道数（声明格式 = 实际写入格式）。
+        const int out_ch = aac_out_channels(src_channels);
         {
             std::lock_guard<std::mutex> lk(fmt_mtx_);
-            rate_ = fmt->nSamplesPerSec; bits_ = 16; channels_ = src_channels;
+            rate_ = fmt->nSamplesPerSec; bits_ = 16; channels_ = out_ch;
         }
         fmt_ready_.store(true);   // 唤醒等待中的 format()
         REFERENCE_TIME dur = 10000000; // 1s 缓冲（共享模式）
@@ -594,18 +681,14 @@ private:
                 blk.ts_hns = qpc_now_hns();
                 blk.dur_hns = (LONGLONG)n * 10000000LL / rate_;
                 if (flags & AUDCLNT_BUFFERFLAGS_SILENT) {
-                    // 静音帧：直接产出 PCM16 全零（2 字节/样本）
-                    blk.pcm.assign((size_t)n * (size_t)src_channels * 2, 0);
-                } else if (src_float && src_bits == 32) {
-                    float32_to_pcm16(data, n, src_channels, blk.pcm);
-                } else if (src_bits == 16) {
-                    // 设备本来就是 16-bit PCM：原样拷贝
-                    blk.pcm.assign(data, data + (size_t)n * src_align);
-                } else {
+                    // 静音帧：直接产出 PCM16 全零（2 字节/样本，按**下混后**声道数）
+                    blk.pcm.assign((size_t)n * (size_t)out_ch * 2, 0);
+                } else if (!convert_to_pcm16(data, n, src_channels, src_bits,
+                                             src_float, out_ch, blk.pcm)) {
                     // 其它位深（24/32-bit 整型等）：本编码器不支持的源，
                     // 静音代替并计数，绝不把错位深的字节喂给 AAC 触发 Finalize 失败。
                     unsupported_src_.store(true);
-                    blk.pcm.assign((size_t)n * (size_t)src_channels * 2, 0);
+                    blk.pcm.assign((size_t)n * (size_t)out_ch * 2, 0);
                 }
                 cap->ReleaseBuffer(n);
                 publish(blk);   // 广播：每个订阅会话自行判 5s 上限

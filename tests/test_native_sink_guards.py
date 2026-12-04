@@ -206,12 +206,54 @@ def test_wasapi_float_converted_to_pcm16():
     src = _cpp()
     assert "static bool is_ieee_float_format" in src
     assert "static void float32_to_pcm16" in src
-    # 采集循环里必须同时具备 float32 转换分支和 16-bit PCM 原样分支
+    assert "static bool convert_to_pcm16" in src
+    # 采集循环里统一走 convert_to_pcm16（float32 转换 + 位深判定 + 声道下混一次成型）
     loop = src[src.index("HRESULT capture_until_change"):
                src.index("std::atomic<bool> running_, stop_;")]
-    assert "src_float && src_bits == 32" in loop
-    assert "float32_to_pcm16(data, n, src_channels, blk.pcm)" in loop
-    assert "src_bits == 16" in loop
+    assert "convert_to_pcm16(data, n, src_channels, src_bits" in loop
+    assert "AUDCLNT_BUFFERFLAGS_SILENT" in loop
+    # 不支持的源位深必须落到静音降级分支，而不是把错位深字节直接喂 AAC
+    assert "unsupported_src_.store(true)" in loop
+
+
+def test_wasapi_multichannel_downmixed_to_aac_supported():
+    """[v37 真机 4 声道阵列麦] AAC 只吃 1/2/6 声道，其余必须下混成 2 声道。
+
+    用户实报：48000Hz/4 声道麦克风让整场录屏启动失败（"录屏未能启动"、零文件）。
+    根因是 native 把设备原始声道数原样上报，Python 按 1/2/6 校验后直接拒绝。
+    这里静态锁定三件事：①有下混函数且非 1/2/6 一律折成 2；②两处上报给 Python 的
+    声道数都用下混后的值（声明格式必须等于写入格式）；③采集循环按下混后的声道数
+    打包 PCM（否则 AUDIO_NUM_CHANNELS 与实际样本错位 → 0xC00D4A45）。
+    """
+    src = _cpp()
+    assert "static int aac_out_channels" in src
+    fn = src[src.index("static int aac_out_channels"):
+             src.index("static bool convert_to_pcm16")]
+    assert "src_ch == 1 || src_ch == 2 || src_ch == 6" in fn, "1/2/6 原样保留"
+    assert "return 2;" in fn, "4/8… 下混为立体声"
+    # ② 两处上报点（capture_loop 的预读 + capture_until_change 的正式读）都必须下混
+    assert "channels_ = aac_out_channels((int)f->nChannels);" in src
+    assert "channels_ = out_ch;" in src
+    assert "const int out_ch = aac_out_channels(src_channels);" in src
+    # ③ 静音帧与降级帧的 PCM 长度也按下混后的声道数
+    loop = src[src.index("HRESULT capture_until_change"):
+               src.index("std::atomic<bool> running_, stop_;")]
+    assert "(size_t)n * (size_t)out_ch * 2" in loop
+    assert "(size_t)src_channels * 2" not in loop, "不得再按源声道数打包 PCM"
+
+
+def test_downmix_averages_instead_of_summing():
+    """下混必须取均值：多路同相求和会削顶失真（语音场景尤其明显）。"""
+    src = _cpp()
+    fn = src[src.index("static bool convert_to_pcm16"):
+             src.index("/* 订阅者：每个 RecordSession 一个")]
+    assert "acc += v;" in fn and "if (n > 1) acc /= (float)n;" in fn
+    # 源声道按 out_ch 步进折叠；起点用 c%src_ch 覆盖"目标多于源"的情形
+    assert "for (int s = c % src_ch; s < src_ch; s += out_ch)" in fn
+    # 落盘走 memcpy：vector<unsigned char> 的缓冲区不保证 short 对齐
+    assert "reinterpret_cast<short*>" not in fn
+    assert "memcpy(out.data() + (f * (size_t)out_ch + (size_t)c) * 2, &iv2, 2);" in fn
+
 
 
 def test_push_sample_discards_on_lock_failure():
@@ -256,10 +298,12 @@ def test_wasapi_float_guid_offset_is_correct():
 
 
 def test_mic_format_reports_pcm16():
-    """回读给 Python 的麦克风格式必须报告 16-bit（与采集写入、AAC 输入一致）。"""
+    """回读给 Python 的麦克风格式必须报告 16-bit（与采集写入、AAC 输入一致），
+    声道数必须是**下混后**的值（见 test_wasapi_multichannel_downmixed_to_aac_supported）。"""
     src = _cpp()
-    assert "rate_ = f->nSamplesPerSec; bits_ = 16; channels_ = f->nChannels;" in src
-    assert "rate_ = fmt->nSamplesPerSec; bits_ = 16; channels_ = src_channels;" in src
+    assert "rate_ = f->nSamplesPerSec; bits_ = 16;" in src
+    assert "channels_ = aac_out_channels((int)f->nChannels);" in src
+    assert "rate_ = fmt->nSamplesPerSec; bits_ = 16; channels_ = out_ch;" in src
 
 
 def test_aac_stream_declares_payload_type_and_pcm16_input():
@@ -688,18 +732,20 @@ def test_finalize_stops_producer_then_drains_bounded():
     assert "drain_audio_queued() == 0" in code, "队列见底即提前退出"
 
 
-def test_build_id_v36():
-    """native 指纹升到 v36，真机据此确认整包含 v24~v36 全部录制/收尾修复。
+def test_build_id_v37():
+    """native 指纹升到 v37，真机据此确认整包含 v24~v37 全部录制/收尾修复。
 
-    v36 native 真语义改动（全走 MF / 去 ffmpeg）：arate<=0 表示无音轨纯视频——
-    create() 不订阅 WASAPI、ensure_writer() 不建 AAC 轨、drain_audio() 跳过
-    排空与补静音，输出单视频流 MP4。带声路径（arate>0）行为同 v35。
-    历史：v35 收尾卡死根治（禁用 SinkWriter 默认节流 + 音频时间戳门控 +
-    dropped_/queue_peak_ms_ 原子化）；v34 带外 phase 探针；v33 屏障不当唯一
-    判据；v32 adb 自愈守卫；v31 stop_all 两阶段收尾；v30 IDR 打 CleanPoint。
+    v37 native 真语义改动（麦克风声道下混）：AAC 只接受 1/2/6 声道，WASAPI mix
+    format 的 4 声道阵列麦（真机 48000Hz/4 声道）必须下混为立体声后再上报/打包，
+    否则 Python 侧校验直接拒绝启动（整场录不了像）或按 4 声道声明 AAC 流
+    （Finalize 0xC00D4A45，无声坏片）。带声路径其余行为同 v36。
+    历史：v36 全走 MF（arate<=0 无音轨纯视频）；v35 收尾卡死根治（禁用 SinkWriter
+    默认节流 + 音频时间戳门控 + dropped_/queue_peak_ms_ 原子化）；v34 带外 phase
+    探针；v33 屏障不当唯一判据；v32 adb 自愈守卫；v31 stop_all 两阶段收尾；
+    v30 IDR 打 CleanPoint。
     """
     src = _cpp()
-    assert 'kBuildId = "mf-20261127-nofilemux-v36"' in src, "native 指纹须为 v36"
+    assert 'kBuildId = "mf-20261204-downmix-v37"' in src, "native 指纹须为 v37"
 
 
 def test_no_audio_mode_skips_subscribe_stream_and_silence():

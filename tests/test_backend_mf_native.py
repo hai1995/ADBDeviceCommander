@@ -270,59 +270,114 @@ def test_h264_cmd_has_no_ffmpeg_and_explicit_format():
 
 # ------------------------- 第三轮审查修复回归 ---------------------------
 
-def test_mic_format_zero_rejected(monkeypatch):
-    """native 回读 (0,0,0)（格式未就绪/无设备）时必须明确失败，不建会话。"""
+class _MicDegradeCase:
+    """「麦克风不可用 → 降级纯视频」的公共断言夹具。
+
+    v37 语义变更（真机 48000Hz/4 声道阵列麦）：麦克风侧的任何问题都**不再让
+    整场录制失败**，而是录画面不录声、并在 degrade_note 里给出原因。旧断言
+    （ok=False、不建会话）反过来把用户坑成"一分钟视频都拿不到"。
+    仍然必须守住的三条不变量：
+      ① 绝不用不可用的音频格式建会话（否则 Finalize 0xC00D4A45 出无声坏片）；
+      ② 失败/降级路径必须停麦克风采集，不留常驻 WASAPI 线程；
+      ③ 降级原因必须暴露给上层（用户勾了麦克风却没声音，不能一声不吭）。
+    """
+
+    def __init__(self, monkeypatch, fake):
+        self.fake = fake
+        self.calls = fake.calls
+
+        def fake_popen(cmd, **kw):
+            return FakeProc([b"\x00\x00\x01\x65" + b"\xaa" * 8])
+
+        monkeypatch.setattr(mcs.subprocess, "Popen", fake_popen)
+
+    def run(self):
+        svc = mcs.MFCaptureService(native=self.fake)
+        self.svc = svc
+        ok, reason, firsts = svc.start_all(["s1"], "/tmp", {}, {}, None)
+        return svc, ok, reason, firsts
+
+    def assert_degraded(self, svc, ok, firsts):
+        assert ok is True, "麦克风不可用不应拖垮整场录制"
+        assert firsts, "至少要有一台设备真的开始录"
+        assert svc.degrade_note, "降级原因必须上报（用户勾了麦克风却没声音）"
+        creates = [c for c in self.calls if c[0] == "session_create"]
+        assert creates, "降级后仍要建会话（纯视频）"
+        # ① 会话的音频参数必须是 arate=0/无音轨，绝不用坏格式建 AAC 流
+        assert all(c[4] == 0 for c in creates), creates
+        # ② 降级前必须停采集
+        assert any(c[0] == "mic_stop" for c in self.calls)
+
+
+def test_mic_format_zero_degrades_to_silent_video(monkeypatch):
+    """native 回读 (0,0,0)（格式未就绪/无设备）→ 降级纯视频，不再整场失败。"""
     fake = FakeNative(available=True)
     fake.mic = (0, 0, 0)
-
-    def fake_popen(cmd, **kw):
-        return FakeProc([b"\x00\x00\x01\x65" + b"\xaa" * 8])
-
-    monkeypatch.setattr(mcs.subprocess, "Popen", fake_popen)
-    svc = mcs.MFCaptureService(native=fake)
-    ok, reason, firsts = svc.start_all(["s1"], "/tmp", {}, {}, None)
-    assert ok is False
-    assert "麦克风格式" in reason
-    assert not any(c[0] == "session_create" for c in fake.calls)
-    # 失败路径必须停麦克风 + 停 worker，不能留后台采集线程
-    assert any(c[0] == "mic_stop" for c in fake.calls)
+    case = _MicDegradeCase(monkeypatch, fake)
+    svc, ok, _reason, firsts = case.run()
+    case.assert_degraded(svc, ok, firsts)
+    assert "麦克风格式" in svc.degrade_note
 
 
-def test_mic_format_exception_becomes_reason(monkeypatch):
-    """native mic_format 抛异常（错误码）要转成可读 reason，不冒泡成 500。"""
+def test_mic_format_exception_degrades(monkeypatch):
+    """native mic_format 抛异常（错误码）→ 降级纯视频，异常不冒泡成 500。"""
     fake = FakeNative(available=True)
 
     def boom():
         raise RuntimeError("native 3s 内无 PCM 格式")
 
     fake.mic_format = boom
-    svc = mcs.MFCaptureService(native=fake)
-    ok, reason, firsts = svc.start_all(["s1"], "/tmp", {}, {}, None)
-    assert ok is False
-    assert "读取麦克风格式失败" in reason
+    case = _MicDegradeCase(monkeypatch, fake)
+    svc, ok, _reason, firsts = case.run()
+    case.assert_degraded(svc, ok, firsts)
+    assert "读取麦克风格式失败" in svc.degrade_note
 
 
-def test_unsupported_aac_sample_rate_rejected():
-    """96000Hz 等 AAC 不支持的采样率必须启动前拒绝，避免 Finalize 0xC00D4A45。"""
+def test_unsupported_aac_sample_rate_degrades(monkeypatch):
+    """96000Hz 等 AAC 不支持的采样率 → 纯视频降级（否则 Finalize 0xC00D4A45）。"""
     fake = FakeNative(available=True)
     fake.mic = (96000, 16, 2)
-    svc = mcs.MFCaptureService(native=fake)
-    ok, reason, firsts = svc.start_all(["s1"], "/tmp", {}, {}, None)
-    assert ok is False
-    assert "AAC 编码器支持范围" in reason
-    assert not any(c[0] == "session_create" for c in fake.calls)
-    assert any(c[0] == "mic_stop" for c in fake.calls)
+    case = _MicDegradeCase(monkeypatch, fake)
+    svc, ok, _reason, firsts = case.run()
+    case.assert_degraded(svc, ok, firsts)
+    assert "采样率 96000Hz" in svc.degrade_note
+    assert "44.1/48kHz" in svc.degrade_note
 
 
-def test_unsupported_aac_channels_rejected():
-    """非 1/2/6 声道必须启动前拒绝（AAC MFT 不支持，会导致音频流 0 sample）。"""
+def test_unsupported_aac_channels_degrades(monkeypatch):
+    """[真机 48000Hz/4 声道] 非 1/2/6 声道 → 纯视频降级。
+
+    这是用户实报的「录屏不能正常运行」：4 声道阵列麦让整场录制启动失败。
+    老 DLL 仍会把 4 声道上报上来（v37 native 已下混成 2 声道再报），此处作为
+    兼容兜底：不能整场失败，但绝不能按 4 声道声明 AAC 输入流。
+    """
     fake = FakeNative(available=True)
     fake.mic = (48000, 16, 4)
+    case = _MicDegradeCase(monkeypatch, fake)
+    svc, ok, _reason, firsts = case.run()
+    case.assert_degraded(svc, ok, firsts)
+    assert "声道数 4" in svc.degrade_note
+    # 文案不能再说"请把设备改成 48kHz"——采样率本来就是 48k，问题在声道数
+    assert "48kHz 后重试" not in svc.degrade_note
+
+
+def test_mic_ok_keeps_audio_track(monkeypatch):
+    """正常 48kHz/2 声道：必须仍建带声会话（降级逻辑不能误伤正常路径）。"""
+    fake = FakeNative(available=True)
+    fake.mic = (48000, 16, 2)
+
+    def fake_popen(cmd, **kw):
+        return FakeProc([b"\x00\x00\x01\x65" + b"\xaa" * 8])
+
+    monkeypatch.setattr(mcs.subprocess, "Popen", fake_popen)
     svc = mcs.MFCaptureService(native=fake)
-    ok, reason, firsts = svc.start_all(["s1"], "/tmp", {}, {}, None)
-    assert ok is False
-    assert "AAC 编码器支持范围" in reason
-    assert not any(c[0] == "session_create" for c in fake.calls)
+    ok, _reason, firsts = svc.start_all(["s1"], "/tmp", {}, {}, None)
+    assert ok is True and firsts
+    assert svc.degrade_note == ""
+    creates = [c for c in fake.calls if c[0] == "session_create"]
+    assert creates and creates[0][4] == 48000, "带声会话必须用真实采样率建 AAC 流"
+    assert creates[0][6] == 2
+    assert not any(c[0] == "mic_stop" for c in fake.calls)
 
 
 def test_write_video_error_is_reported(monkeypatch):
@@ -451,35 +506,54 @@ def test_normal_stop_does_not_report_stderr_as_error(monkeypatch):
     assert err == "", f"正常停止不应有错误提示，实际: {err!r}"
 
 
-def test_mic_start_failure_stops_worker(monkeypatch):
-    """mic_start 失败（错误码/异常）必须停掉 worker，不能留常驻 MTA 线程。"""
+def test_mic_start_failure_degrades_and_keeps_worker(monkeypatch):
+    """mic_start 失败（错误码）→ 降级纯视频；worker 必须留着给会话用。
+
+    旧语义是「停 worker + 整场失败」。v37 起麦克风只是可选音轨：失败就降级，
+    worker（常驻 MTA 线程）此时**必须保留**——纯视频会话还挂在它上面，停掉等于
+    自己把刚建好的会话废掉（后续 write_video/finalize 全超时）。
+    """
     fake = FakeNative(available=True)
 
     def fail_mic(endpoint, rate, bits, channels):
         fake.calls.append(("mic_start", endpoint, rate, bits, channels))
         return 0x80070005  # E_ACCESSDENIED
 
+    def fake_popen(cmd, **kw):
+        return FakeProc([b"\x00\x00\x01\x65" + b"\xaa" * 8])
+
     fake.mic_start = fail_mic
+    monkeypatch.setattr(mcs.subprocess, "Popen", fake_popen)
     svc = mcs.MFCaptureService(native=fake)
-    ok, reason, firsts = svc.start_all(["s1"], "/tmp", {}, {}, None)
-    assert ok is False
-    assert "worker_stop" in [c[0] for c in fake.calls], "失败路径必须停 worker"
-    assert fake.worker is None
+    ok, _reason, firsts = svc.start_all(["s1"], "/tmp", {}, {}, None)
+    assert ok is True and firsts
+    assert svc.degrade_note, "必须说明本次没有声音"
+    assert "麦克风不可用" in svc.degrade_note
+    assert any(c[0] == "mic_stop" for c in fake.calls), "降级前必须停采集"
+    assert "worker_stop" not in [c[0] for c in fake.calls], "降级路径不能停 worker"
+    assert fake.worker is not None
+    creates = [c for c in fake.calls if c[0] == "session_create"]
+    assert creates and all(c[4] == 0 for c in creates), "降级会话必须 arate=0（无音轨）"
+    svc.stop_all()
 
 
-def test_mic_start_exception_stops_worker(monkeypatch):
-    """mic_start 抛异常同样要停 worker + 停麦克风。"""
+def test_mic_start_exception_degrades(monkeypatch):
+    """mic_start 抛异常 → 同样降级纯视频，异常不冒泡成 API 500。"""
     fake = FakeNative(available=True)
 
     def boom(endpoint, rate, bits, channels):
         raise RuntimeError("native 崩溃")
 
+    def fake_popen(cmd, **kw):
+        return FakeProc([b"\x00\x00\x01\x65" + b"\xaa" * 8])
+
     fake.mic_start = boom
+    monkeypatch.setattr(mcs.subprocess, "Popen", fake_popen)
     svc = mcs.MFCaptureService(native=fake)
-    ok, reason, firsts = svc.start_all(["s1"], "/tmp", {}, {}, None)
-    assert ok is False
-    assert "启动麦克风采集失败" in reason
-    assert "worker_stop" in [c[0] for c in fake.calls]
+    ok, _reason, firsts = svc.start_all(["s1"], "/tmp", {}, {}, None)
+    assert ok is True and firsts
+    assert "麦克风采集启动异常" in svc.degrade_note
+    svc.stop_all()
 
 
 # ------------------------- 第五轮：音频排空定时器（真机 overflow 修复） ------

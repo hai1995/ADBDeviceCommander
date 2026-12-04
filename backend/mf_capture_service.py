@@ -874,6 +874,9 @@ class MFCaptureService:
         self._sessions = {}          # serial -> MFCaptureSession
         self._lock = threading.Lock()
         self._mic_started = False
+        # [v37] 最近一次 start_all 的降级说明（麦克风不可用 → 本次纯视频）。
+        # 空串 = 没有降级：带声录制或用户本来就没勾麦克风。
+        self.degrade_note = ""
         # [EDR 误报缓解] 本次录制共用的系统 TEMP 工作目录（所有设备会话共享，
         # 各设备 stem 不同天然隔离）。收尾不删，留待下次启动 sweep_workdirs 清理。
         self._work_dir = None
@@ -901,61 +904,19 @@ class MFCaptureService:
         `stems`/`sizes` 是与 serials 等长的序列或 serial->值 的字典。
         [v36 全走 MF] with_audio=False 表示纯视频录制：不启动 WASAPI 麦克风、
         不校验音频格式，给会话传 mic_fmt=None（→ native arate=0 无音轨模式）。
-        默认 True 保持既有带声调用方零改动。
+        [v37 麦克风降级] with_audio=True 但麦克风不可用 / 格式超出 AAC 支持范围时，
+        **不再让整场录制失败**，而是降级为纯视频并把原因放进 self.degrade_note，
+        由 controller 大声播报。详见 _start_mic_checked 的说明。
         """
+        self.degrade_note = ""      # 每次启动都重置：不留上一次的降级说明
         if not self.available:
             return False, self.error or "同源录制不可用", {}
         worker = self.native.start_worker()
         mic_fmt = None
         if with_audio:
-            # 麦克风：native 内部采集；先启动并用其回读的真实格式建会话。
-            # [修复] 失败路径必须与下方 mic_format 失败分支一样停掉 worker：
-            # worker 是常驻 MTA 线程（已 MFStartup）。这里若直接 return，controller
-            # 侧因会话尚未登记不会调 stop_all/cancel_all，worker 会一直挂到进程退出。
-            try:
-                rc = self.native.mic_start(mic_endpoint, *DEFAULT_MIC)
-                if rc != 0:
-                    reason = self.native.last_error()   # 先取，stop 可能覆盖 native 末次错误
-                    worker.stop()
-                    self.native.worker = None
-                    return False, reason, {}
-                self._mic_started = True
-            except Exception as ex:  # noqa: BLE001
-                self._stop_mic()
-                worker.stop()
-                self.native.worker = None
-                return False, f"启动麦克风采集失败：{ex}", {}
-            # native 回读真实 mix format，顺序 (rate, bits, channels) 原样传给会话，
-            # 保证音频流媒体类型与实际采集一致（否则 Finalize 0xC00D4A45）。
-            # [修复] native 在无设备/未就绪时会报错误码，MFNative.mic_format 抛
-            # MFNativeError；这里必须接住并转成可读 reason，否则异常冒泡到
-            # controller 的 start_all 调用点（无 try）会变成 API 500。0 值同样
-            # 是非法的（会让 AddStream 失败），一并拦截。
-            try:
-                mic_fmt = self.native.mic_format()
-            except Exception as ex:  # noqa: BLE001
-                self._stop_mic()
-                worker.stop()
-                self.native.worker = None
-                return False, f"读取麦克风格式失败：{ex}", {}
-            if not mic_fmt or any(not isinstance(x, int) or x <= 0 for x in mic_fmt):
-                self._stop_mic()
-                worker.stop()
-                self.native.worker = None
-                return False, f"麦克风格式非法（{mic_fmt}），无法建音频流", {}
-            # [修复-0xC00D4A45 第三根因] 系统 AAC 编码器只接受 44100/48000 Hz、
-            # 1/2/6 声道。WASAPI mix format 若为 96000/192000 等或非常规声道数，
-            # SetInputMediaType/WriteSample 会失败 → 音频流 0 sample → Finalize
-            # 生成不了 esds box 报 0xC00D4A45。与其静默录出无声坏片，不如启动前
-            # 明确拒绝并给出可读原因（native 已把位深统一为 16，这里只校验 rate/ch）。
-            mic_rate, _mic_bits, mic_ch = mic_fmt
-            if mic_rate not in (44100, 48000) or mic_ch not in (1, 2, 6):
-                self._stop_mic()
-                worker.stop()
-                self.native.worker = None
-                return False, (
-                    f"麦克风格式 {mic_rate}Hz/{mic_ch}声道 超出系统 AAC 编码器支持范围"
-                    "（44.1/48kHz、1/2/6 声道），请在系统声音设置里把输入设备改为 48kHz 后重试"), {}
+            mic_fmt, note = self._start_mic_checked(mic_endpoint)
+            if note:
+                self.degrade_note = note
         # [EDR 误报缓解] 建系统 TEMP 工作目录：native 的所有 .tmp.mp4 写入、
         # 改名、取消删除都落这里，用户保存目录不再出现勒索特征文件操作。
         # 所有设备会话共享一个目录（stem 不同天然隔离）；收尾不删，留待下次
@@ -1068,6 +1029,87 @@ class MFCaptureService:
             with contextlib.suppress(Exception):
                 self.native.mic_stop()
             self._mic_started = False
+
+    def _start_mic_checked(self, mic_endpoint=None):
+        """启动 WASAPI 麦克风并校验 AAC 可接受性；不可用时**降级为纯视频**。
+
+        返回 (mic_fmt, note)：
+          * (rate, bits, ch) + 空串 —— 带声录制，会话按该格式建 AAC 流；
+          * None + 非空串 —— 本次降级纯视频，note 是给用户看的原因。
+
+        为什么改成降级而不是拒绝启动
+        ----------------------------
+        旧实现在这条链路上有四道「直接 return False」：mic_start 失败、mic_format
+        抛错、格式为 0、rate/ch 超出 AAC 支持范围。任何一道命中，用户点「开始录屏」
+        得到的都是「⚠ 录屏未能启动（本次未产生视频）」——画面和声音**一起**没了。
+        真机日志（48000Hz/**4 声道**阵列麦）就是这条路径：4 声道只是 AAC 编码器
+        不接受的一种混音格式，却让一整场录制无法开始。
+        画面才是录制的主体：声音拿不到应当降级 + 大声说明，而不是让用户一分钟
+        视频都拿不到。
+
+        降级前必须把已起来的采集停掉：不停会留下常驻 WASAPI 采集线程，下次录制
+        复用它、格式还是上一次的（串味）。
+
+        格式校验保留（而不是直接信任 native）：老 DLL 仍然会把设备的原始声道数
+        （4/8…）原样报上来，不做校验就会按 4 声道声明 AAC 输入流，最终在
+        Finalize 报 0xC00D4A45 —— 那才是真正的「无声坏片」。v37 的 native 已把
+        非 1/2/6 声道下混成立体声后再上报，正常不会走到这里。
+        """
+        # 麦克风：native 内部采集；先启动并用其回读的真实格式建会话。
+        # 降级路径**只停麦克风、绝不停 worker**：worker 是常驻 MTA 线程（已
+        # MFStartup），紧接着就要用它建纯视频会话；停掉的话 write_video /
+        # finalize 全部会超时，等于把刚降级救回来的录制又废掉。
+        def _drop_mic():
+            # 幂等停采集：mic_start 未成功时 native 侧是 no-op，调用安全。
+            with contextlib.suppress(Exception):
+                self.native.mic_stop()
+            self._mic_started = False
+
+        try:
+            rc = self.native.mic_start(mic_endpoint, *DEFAULT_MIC)
+        except Exception as ex:  # noqa: BLE001  异常转成降级说明，绝不冒泡成 500
+            _drop_mic()
+            return None, f"麦克风采集启动异常（{ex}），本次只录画面、不含声音"
+        if rc != 0:
+            # 先取原因再停：mic_stop 可能覆盖 native 的末次错误文本。
+            reason = self.native.last_error() or f"错误码 {rc}"
+            _drop_mic()
+            return None, (
+                f"麦克风不可用（{reason}），本次只录画面、不含声音"
+                "；请在系统声音设置里确认输入设备可用后重试")
+        self._mic_started = True
+        # native 回读真实 mix format，顺序 (rate, bits, channels) 原样传给会话，
+        # 保证音频流媒体类型与实际采集一致（否则 Finalize 0xC00D4A45）。
+        try:
+            mic_fmt = self.native.mic_format()
+        except Exception as ex:  # noqa: BLE001
+            _drop_mic()
+            return None, f"读取麦克风格式失败（{ex}），本次只录画面、不含声音"
+        if (not isinstance(mic_fmt, (tuple, list)) or len(mic_fmt) != 3
+                or any(not isinstance(x, int) or x <= 0 for x in mic_fmt)):
+            _drop_mic()
+            return None, (
+                f"麦克风格式非法（{mic_fmt}），无法建音频流，"
+                "本次只录画面、不含声音")
+        # [修复-0xC00D4A45 第三根因] 系统 AAC 编码器只接受 44100/48000 Hz、
+        # 1/2/6 声道。WASAPI mix format 若为 96000/192000 等或非常规声道数，
+        # SetInputMediaType/WriteSample 会失败 → 音频流 0 sample → Finalize
+        # 生成不了 esds box 报 0xC00D4A45。故启动前先判，命中则纯视频降级
+        # （native 已把位深统一为 16，这里只校验 rate/ch）。
+        mic_rate, _mic_bits, mic_ch = tuple(mic_fmt)[:3]
+        if mic_rate not in (44100, 48000):
+            _drop_mic()
+            return None, (
+                f"麦克风采样率 {mic_rate}Hz 超出系统 AAC 编码器支持范围"
+                "（44.1/48kHz），本次只录画面、不含声音"
+                "；可在系统声音设置里把输入设备改为 48kHz 后重试")
+        if mic_ch not in (1, 2, 6):
+            _drop_mic()
+            return None, (
+                f"麦克风声道数 {mic_ch} 超出系统 AAC 编码器支持范围"
+                "（1/2/6 声道），本次只录画面、不含声音"
+                "；如需带声录制，请在系统声音设置里改用双声道输入设备")
+        return tuple(mic_fmt)[:3], ""
 
     @staticmethod
     def _value(src, key, default):

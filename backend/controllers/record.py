@@ -112,17 +112,44 @@ class RecordMixin:
             self._push_toast(
                 "err", f"⚠ 同源录制启动失败：{reason}（本次未产生视频）")
             return {"ok": False, "reason": "mf_start_failed", "error": reason}
+        # [v37 麦克风降级] 勾了麦克风但本机拿不到可用的带声格式（4 声道阵列麦 /
+        # 无输入设备 / 96kHz 混音）时，start_all 已改为**录画面不录声**并在
+        # degrade_note 里给出原因。会话的 with_mic 必须记成实际生效值：
+        #   * 决定收尾提示说「带声视频」还是「视频」（据实说话，不谎报有声音）；
+        #   * 决定 _rec_session["mic_started"]，避免上层以为在录音。
+        # 这条原因必须**显式播报**：用户勾了麦克风却没声音，是我们替他做的降级，
+        # 不说明清楚等于骗他"这次录到声音了"。
+        degrade = str(getattr(self.mf_capture, "degrade_note", "") or "")
+        eff_mic = bool(with_mic) and not degrade
+        if degrade:
+            self._push_status("warn", f"⚠ 已降级为纯视频录制：{degrade}")
+            # 用 alert 而不是 toast：toast 6 秒后自己消失，而"这场录进去没有声音"
+            # 必须让用户当场确认一次 —— 等他录完 20 分钟再看回放才发现没声音，
+            # 那段时间已经补不回来了。同 _push_logcat_notes 的取舍。
+            self._push_alert("warn", f"⚠ 本次录屏不含声音：{degrade}",
+                             title="⚠ 麦克风不可用，本次录屏无声音")
         # 会话结构对齐老路径：videos 登记第一段占位路径，收尾统一由 MF 产出。
         self._rec_session = {
             "ts": sess_ts, "dir": save_dir, "mf": True,
             "start_host": time.time(), "video_start_host": time.time(),
-            "with_devaudio": bool(with_devaudio), "with_mic": bool(with_mic),
+            "with_devaudio": bool(with_devaudio), "with_mic": eff_mic,
             "with_logcat": bool(with_logcat), "with_zip": bool(zip_on_stop),
-            "mic_path": None, "mic_started": bool(with_mic),
+            "mic_path": None, "mic_started": eff_mic,
             "videos": {s: firsts.get(s) for s in serials},
             "devaudio": {}, "logcat_captures": {},
             "pointer_location_prev": {}, "show_touches_prev": {},
         }
+        # [启动慢≠失败] 录屏启动要串起「建 native 会话 → 拉起设备端 screenrecord
+        # → 等首帧 → 开 overlay/logcat」，真机实测 8~23s（慢盘 / 车机首帧慢 /
+        # 首次 MR 初始化）。前端 API 调用若先超时，界面会停在「未录制」而设备端
+        # 其实已经在录：用户再点「开始」被守卫挡回"正在录屏中"，点「停止」又找不到
+        # 会话，只能重启程序。这里会话一登记就广播 running=true，前端以事件为准
+        # 自愈（见 frontend rec_state 处理），再慢也不会被误判成失败。
+        with contextlib.suppress(Exception):
+            self.bus.push("rec_state", {
+                "running": True, "started": self._rec_session["video_start_host"],
+                "serial": serials[0] if len(serials) == 1 else None,
+                "serials": list(serials)})
         # overlay 与 logcat 与老路径一致（同源录制只替换视频/音频合成）。
         for s in serials:
             if pointer_location:
@@ -159,8 +186,12 @@ class RecordMixin:
             bid = self.mf_capture.build_id or ""
         native_tag = (f"，native 构建 {bid}" if bid else
                       "，native 构建未知(旧DLL? 0xC00D4A45 修复需重新编译 dll)")
-        audio_tag = (" + 麦克风语音由系统媒体基础合成带声 MP4" if with_mic
+        audio_tag = (" + 麦克风语音由系统媒体基础合成带声 MP4" if eff_mic
                      else "，纯视频 MP4（未勾选麦克风）")
+        if degrade:
+            # 勾了麦克风但降级：文案必须说清"这是纯视频、为什么没声音"，
+            # 不能沿用"未勾选麦克风"（用户明明勾了，会以为程序读错了选项）。
+            audio_tag = "，纯视频 MP4（麦克风不可用，已降级·不含声音）"
         self._push_status(
             "ok", f"✓ 已开始同源录制（H264 画面{audio_tag}{native_tag}）")
         return {"ok": True, "mic": None, "ts": sess_ts,
@@ -200,6 +231,10 @@ class RecordMixin:
         # 已保存」把成片丢失伪装成成功。err 也单独收集，供上层据实上报。
         videos = []
         errors = []
+        # [文案据实] 未勾麦克风（或麦克风降级纯视频）时产出的是单视频流 MP4，
+        # 旧实现一律播报「带声视频已保存」，用户去核对才发现根本没有音轨 ——
+        # 而"有没有声音"正是这类录屏最常被追问的一点，不能靠猜。
+        video_kind = "带声视频" if (sess or {}).get("with_mic") else "视频"
         for s, (paths, err) in results.items():
             if err:
                 errors.append(f"{s} {err}")
@@ -208,7 +243,7 @@ class RecordMixin:
                 if p and path_exists(p):
                     videos.append(p)
                     files.append(p)
-                    self._push_status("ok", f"✓ {s} 带声视频已保存: {p}")
+                    self._push_status("ok", f"✓ {s} {video_kind}已保存: {p}")
         sess["mf_videos"] = videos
         sess["mf_errors"] = errors
         # logcat 文件一并进产物列表

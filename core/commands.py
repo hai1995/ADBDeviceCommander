@@ -273,6 +273,30 @@ def primary_command_path(directory=None):
 
 
 
+_MAX_GROUP_DEPTH = 4
+
+
+def _flatten_groups(pairs, depth=0):
+    """把「分组 → 命令数组」的嵌套结构摊平成 (分组名, 条目) 序列。
+
+    真机用户的命令文件就是这种形状（automation_rules (8).json / TDP-UAT-中台.json
+    / TSP-UAT-中台.json）：顶层是一个对象，键是分组名、值是命令数组；有的文件
+    还混着一个纯字符串（标题 / 备注）。旧实现只取字典的 values() 当命令列表，
+    于是每个数组都被判成「不是对象」整组丢弃 —— 启动日志里
+    「第 1 条命令不是对象（实际：list），已跳过」连刷 8 条，用户 4 个命令文件
+    一条命令都没加载进来，界面上只剩内置默认，还以为是程序把他的命令弄丢了。
+
+    这里递归摊平：数组元素仍是数组就继续展开，分组名作为该组命令的**默认标签**
+    （命令自己写了 labels 则以自己为准），既不丢命令也不丢分组信息。
+    depth 上限只为防病态嵌套（数组套数组套到几千层）把启动拖死。
+    """
+    for label, item in pairs:
+        if isinstance(item, (list, tuple)) and depth < _MAX_GROUP_DEPTH:
+            yield from _flatten_groups([(label, sub) for sub in item], depth + 1)
+        else:
+            yield label, item
+
+
 def normalize_commands(raw):
     """把各种 electerm 快捷命令导出格式归一化为程序内部格式：
         [{"id": str, "name": str, "labels": [str],
@@ -280,6 +304,8 @@ def normalize_commands(raw):
 
     兼容小伙伴文件的常见差异：
       - 顶层：list 或 dict（取字典的 values）
+      - 顶层 / 条目内**嵌套数组**视为「分组」：摊平后把分组名当默认标签
+        （见 _flatten_groups —— 真机用户的命令文件正是这种形状）
       - 分组字段：`labels` / `tags` / `group`
       - commands：`字符串` 或 `数组`
       - 数组元素：dict（`command` / `cmd` / `script` 字段都认）或 纯字符串
@@ -294,16 +320,18 @@ def normalize_commands(raw):
     文件的字段做类型规整：非字符串一律转成字符串或跳过并告警，绝不外抛。
     """
     warnings = []
-    items = raw
     if isinstance(raw, dict):
-        items = list(raw.values())
-    elif not isinstance(raw, list):
+        # 字典两种形状都认：{分组名: [命令…]}（分组文件）与 {"id": {命令}}(极少数)
+        pairs = [(str(k), v) for k, v in raw.items()]
+    elif isinstance(raw, list):
+        pairs = [(None, v) for v in raw]
+    else:
         warnings.append(f"快捷命令顶层结构既不是数组也不是对象（实际：{type(raw).__name__}），已全部忽略")
         return [], warnings
 
     out = []
     used_ids = set()
-    for idx, c in enumerate(items):
+    for idx, (group, c) in enumerate(_flatten_groups(pairs)):
         if not isinstance(c, dict):
             warnings.append(f"第 {idx + 1:d} 条命令不是对象（实际：{type(c).__name__}），已跳过")
             continue
@@ -339,7 +367,9 @@ def normalize_commands(raw):
         else:
             labels = []
         if not labels:
-            labels = ["其他"]
+            # 分组文件（{分组名: [命令…]}）里的命令默认落在它所属分组下：
+            # 分组名本身就是最准确的标签，比一律塞进「其他」有用得多。
+            labels = [group] if group else ["其他"]
 
         # commands：字符串 / 数组 都兼容
         raw_cmds = c.get("commands")
@@ -484,9 +514,19 @@ def save_click_deltas(deltas):
     items = list(raw.values()) if isinstance(raw, dict) else raw
     if not isinstance(items, list):
         return
+    # [分组文件修复] {分组名: [命令…]} 形状下，命令对象在 values 的数组里，必须先
+    # 摊平再找 id —— 否则这些命令的点击计数永远写不回去（「常用命令靠前」静默
+    # 失效：用户点了十次，下次启动排序还是原样）。原地改 c 再整份写回，不改变
+    # 用户的文件结构（分组名、数组顺序一字不动）。
+    flat = []
+    for v in items:
+        if isinstance(v, (list, tuple)):
+            flat.extend(v)
+        else:
+            flat.append(v)
     changed = False
     applied = set()
-    for c in items:
+    for c in flat:
         if not isinstance(c, dict):
             continue
         cid = c.get("id")

@@ -1066,3 +1066,56 @@ def test_cross_file_same_id_same_content_is_not_renamed(tmp_path):
     cmds, warns, _files = _two_files(tmp_path, a, b)
     assert [c["id"] for c in cmds] == ["x"]
     assert not any("已自动改名" in w for w in warns), warns
+
+
+def test_grouped_file_loads_all_commands():
+    """[真机用户文件] 「分组 → 命令数组」形状必须整组加载，不能整组丢弃。
+
+    用户实报启动日志：
+        automation_rules (8).json：第 1 条命令不是对象（实际：list），已跳过
+        TDP-UAT-中台.json：第 1 条命令不是对象（实际：list），已跳过
+        TSP-UAT-中台.json：第 2 条命令不是对象（实际：list），已跳过
+    这三份文件是「{分组名: [命令…]}」形状，旧实现只把字典的 values() 当命令
+    列表，每个数组都被判成"不是对象"整组丢掉 —— 4 个命令文件一条都没加载进来，
+    用户以为程序把他的命令弄丢了。
+    """
+    raw = {
+        "登录流程": [
+            {"name": "打开设置", "commands": [{"command": "adb shell am start -a android.settings.SETTINGS"}]},
+            {"name": "点关于", "commands": ["adb shell input tap 100 200"]},
+        ],
+        "媒体": [
+            {"name": "播放", "commands": [{"command": "adb shell input keyevent 126"}]},
+        ],
+        "说明": "这份文件由测试同事维护",   # 顶层混入的纯字符串：跳过但不影响其他组
+    }
+    cmds, warns = _load_via_file(raw)
+    names = [c["name"] for c in cmds]
+    assert "打开设置" in names and "点关于" in names and "播放" in names, names
+    # 分组名成为默认标签（命令自己没写 labels 时）
+    by_name = {c["name"]: c for c in cmds}
+    assert by_name["打开设置"]["labels"] == ["登录流程"], by_name["打开设置"]
+    assert by_name["播放"]["labels"] == ["媒体"], by_name["播放"]
+    # 纯字符串那条只告警，不能带崩整次加载
+    assert any("不是对象" in w for w in warns), warns
+
+
+def test_nested_groups_flatten():
+    """数组套数组（分组里再分组）也要摊平，且不至于无限递归。"""
+    raw = [[
+        {"name": "内层A", "commands": [{"command": "echo a"}]},
+    ], [
+        {"name": "内层B", "commands": [{"command": "echo b"}]},
+    ], "误入的字符串"]
+    cmds, warns = normalize_commands(raw)
+    names = [c["name"] for c in cmds]
+    assert names == ["内层A", "内层B"], names
+    assert any("不是对象" in w for w in warns), warns
+
+
+def test_group_depth_limit_does_not_recurse_forever():
+    """病态深嵌套（数组套 20 层）必须有深度上限，不能把启动拖死。"""
+    raw = {"组": [[[[[[[[[[{"name": "深", "commands": "echo x"}]]]]]]]]]]}
+    cmds, warns = normalize_commands(raw)      # 不抛异常即达标
+    assert isinstance(cmds, list)
+    assert warns, "超深嵌套应告警，而不是静默展开"

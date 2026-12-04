@@ -1,5 +1,22 @@
 # 修复说明
 
+- **录屏「不能正常运行」四项真机缺陷（v37，最新一轮）**：用户日志暴露 4 个问题：
+  ①前端 15s 默认超时把**已经启动**的录屏判成失败（16:55:38 启动 → 16:55:53
+  「调用后端失败：请求超时（15s）」+「录屏未能启动」→ 16:56:01 后端其实已
+  「✓ 已开始同源录制」），界面与设备端状态就此分叉：再点开始被守卫挡回"正在录屏中"、
+  点停止又没有会话，只能重启程序；②48000Hz/**4 声道**阵列麦被 AAC「1/2/6 声道」
+  校验直接拒掉，整场录制**一分钟视频都拿不到**，且文案误导（提示"请把输入设备改为
+  48kHz"——采样率本来就是 48k，问题在声道数）；③未勾麦克风时收尾仍播「带声视频
+  已保存」，与启动时的「纯视频 MP4（未勾选麦克风）」自相矛盾；④4 份命令文件是
+  「{分组名: [命令…]}」形状，被整组判成"不是对象"丢弃，用户一条命令都没加载进来
+  （日志里连刷 8 行「第 N 条命令不是对象（实际：list），已跳过」）。
+  修复：前端启动超时 120s + 后端 `rec_state {running:true}` 事件对账；native 新增
+  `aac_out_channels()` 把非 1/2/6 声道**下混为立体声**（同名左右折叠取均值）并上报
+  下混后的声道数（声明格式必须等于写入格式）；麦克风侧任何问题**降级纯视频 + 弹窗
+  告警**而不是整场失败；收尾文案按实际是否带声说话；命令解析支持嵌套分组并摊平
+  （分组名成为默认标签）。指纹 mf-20261127-nofilemux-v36 →
+  **mf-20261204-downmix-v37**（native 真语义改动，须 CI 重新编译）。详见文末 v37 节。
+
 - **彻底移除 ffmpeg 依赖·录屏全走 MF（v36，最新一轮）**：录屏不再有任何 ffmpeg
   兜底/合成/分段合并路径，勾不勾麦克风都走系统媒体基础 SinkWriter 同源写入。
   native 新增**无音轨纯视频模式**（`arate<=0`：不订阅 WASAPI、不建 AAC 轨、
@@ -9515,3 +9532,65 @@ perf 快照（islice 增量）、后端 `stop_monitors` 两阶段停止等**此�
   跑该测试 2 项失败、修复版 4 项全过，确认是有效回归门禁。
 - logcat 相关回归全过：pkg_search 30 / presets 50 / filter_syntax 26 /
   bg_event_and_clear_counter 15，node --check 通过。
+
+## 2026-12-04 录屏启动超时假失败 / 4 声道麦克风整场录不了 / 收尾谎报带声 / 命令分组文件整组丢失
+
+现象（用户日志，同一台机器一次会话内）：
+1. `[16:55:38] ▶ 正在启动录屏…` → `[16:55:53] 调用后端失败：请求超时（15s）` →
+   `[16:55:53] ⚠ 录屏未能启动` → `[16:56:01] ✓ 已开始同源录制（…带声 MP4…）`。
+   界面判定失败、后端其实在录。
+2. `[17:01:34] ▶ 正在启动录屏…` → `[17:01:42] ⚠ 同源录制启动失败：麦克风格式
+   48000Hz/4声道 超出系统 AAC 编码器支持范围（44.1/48kHz、1/2/6 声道），请在系统
+   声音设置里把输入设备改为 48kHz 后重试（本次未产生视频）`。
+3. `[17:00:04] ✓ 已开始同源录制（H264 画面，纯视频 MP4（未勾选麦克风）…）` 之后
+   `[17:00:12] ✓ G6ZXHQAIU4GMX8YD 带声视频已保存: …mp4`。
+4. 启动时 `automation_rules (8).json / TDP-UAT-中台.json / TSP-UAT-中台.json`
+   各刷「第 N 条命令不是对象（实际：list），已跳过」，最后仍说「已合并 4 个命令文件」。
+
+根因：
+1. **15s 超时 vs 20s+ 启动**：`screen_record_start` 是同步接口，链路为「启动 WASAPI
+   麦克风并等它回读格式（≤3s）→ 建 native 会话 → 拉起设备端 `screenrecord` → 等首帧
+   （≤6s/台）→ 开指针位置/触摸圆点 → 起 logcat」。真机本次 23s，前端 `API_TIMEOUT_S`
+   默认 15s 先到点，`callApi` 直接 reject。更糟的是后端**没有**任何"我已开始"的广播
+   （`rec_state` 只在录屏意外死亡时推 `running:false`），前端只能据这次调用返回值判断，
+   于是 timeout 就等于"没录上"。
+2. **4 声道是设备给的，不是我们能选的**：`AudioCapture::capture_until_change` 把
+   `WAVEFORMATEX::nChannels` 原样回读给 Python，Python 按「AAC 只吃 1/2/6 声道」直接
+   return False。而 AAC MFT 也确实不接受 4 声道——所以正确的做法不是放行，而是
+   **下混成立体声**后再上报/打包。旧文案把"声道数不支持"错写成"请改成 48kHz"，
+   用户按提示去改采样率（本来就是 48k）永远不可能好。
+3. **收尾文案没看会话**：`_mf_teardown` 里写死 `f"✓ {s} 带声视频已保存: {p}"`。
+4. **只取 values、不认分组**：`normalize_commands` 对 dict 只做
+   `list(raw.values())`，每个 value 是命令数组 → 落到「不是对象」分支整组丢弃。
+   用户三份文件 + automation_rules 全是这个形状，实际一条命令都没加载（只剩内置默认）。
+
+修复：
+- `frontend/js/app.js`：`screen_record_start` 超时 120s；新增 `recBusRunning /
+  recBusStarted` 记住后端 `rec_state` 权威态，超时分支据此判定"其实已录上"并把界面
+  切回录制中（含补对已录时长），不再出现"界面说没录、设备端在录"的分叉。
+- `backend/controllers/record.py`：会话登记成功即 `bus.push("rec_state",
+  {running:true, started})`；收尾文案按 `sess["with_mic"]` 说「带声视频 / 视频」。
+- `backend/mf_capture_service.py`：新增 `_start_mic_checked()`，把原来四道
+  「直接 return False」全部改成**降级纯视频 + `degrade_note`**（不再整场失败），
+  由 controller 用 `_push_alert` 弹「不点不消失」的告警说明没有声音；`start_all`
+  暴露 `degrade_note`，并保证降级时**只停麦克风、绝不停 worker**（worker 紧接着要用
+  来建纯视频会话）。
+- `native/adc_mf_sink.cpp`：新增 `aac_out_channels()`（1/2/6 原样，其余 → 2）与
+  `convert_to_pcm16()`（float32/16-bit → PCM16，顺便按 `out_ch` 下混，同名左右折叠
+  **取均值**防削顶，落盘用 `memcpy` 避免 short 对齐 UB）；两处回读 mix format 都上报
+  下混后的声道数；采集循环的静音/位深分支共用同一套声道数。指纹升 v37。
+- `core/commands.py`：新增 `_flatten_groups()`，把「分组 → 命令数组」（含数组套数组，
+  深度上限 4）摊平，分组名成为该组命令的**默认标签**；`save_click_deltas` 同步摊平，
+  否则这些命令的点击计数永远写不回文件（「常用靠前」静默失效）。顶层纯字符串仍只告警，
+  不影响其它命令加载。
+
+验证：
+- 新增/改写 8 项用例：`test_backend_record_mf_path.py` 3 项（降级标记会话+告警、
+  `rec_state` 广播、收尾文案带声/不带声对照）；`test_backend_mf_native.py` 6 项由
+  「必须失败」改写为「必须降级且 arate=0、停麦不停 worker」，另加正常 48k/2ch 不误伤；
+  `test_native_sink_guards.py` 加 2 项源码守卫（下混映射/上报点/取均值/memcpy）；
+  `test_load_commands.py` 3 项（分组文件全量加载、嵌套摊平、深度上限）。
+- native 下混算法单独抽出用 g++ -std=c++17 -Wall -Wextra 编译并跑数值用例：4 声道
+  [0.8,-0.4,0.2,-0.2] → L=0.5 / R=-0.3，单声道→立体声左右复制，24-bit 源正确拒绝，
+  6 声道直通；全部通过（Windows 侧仍需 CI 编译 DLL 验证）。
+- 全量 1929 passed / 1 skipped；`pyflakes` + `ruff check .` 全绿。

@@ -316,3 +316,98 @@ def test_mf_start_exception_cancels_native_resources(monkeypatch, tmp_path):
     assert res["ok"] is False and res["reason"] == "start_error"
     assert any(c[0] == "cancel_all" for c in fake.calls), "异常撤销未清理 MF native 会话"
     assert api._rec_session == {}
+
+
+# ------------------------- v37：麦克风降级 / 启动慢≠失败 / 文案据实 ---------
+
+def _api_with_status(monkeypatch, tmp_path):
+    """返回 (api, statuses)：statuses 收集所有 _push_status / _push_toast。"""
+    api = _api(monkeypatch, tmp_path)
+    statuses = []
+    api._push_status = lambda level, text, *a, **k: statuses.append((level, text))
+    api._push_toast = lambda level, text, *a, **k: statuses.append((level, text))
+    return api, statuses
+
+
+def test_mic_degrade_marks_session_silent_and_warns(monkeypatch, tmp_path):
+    """[真机 48000Hz/4 声道] 麦克风降级时：会话记成无麦 + 大声说明没声音。
+
+    旧行为是整场失败（"录屏未能启动"、零文件）。降级后必须做到三件事：
+      ① 录制照常开始（res.ok=True）；
+      ② _rec_session["with_mic"] 记实际生效值 False（否则收尾会谎报"带声视频"）；
+      ③ 启动提示明确说"纯视频/不含声音"，不能沿用"未勾选麦克风"。
+    """
+    api, statuses = _api_with_status(monkeypatch, tmp_path)
+
+    class DegradedFake(FakeMFCapture):
+        def __init__(self):
+            super().__init__(available=True)
+            self.degrade_note = "麦克风声道数 4 超出系统 AAC 编码器支持范围（1/2/6 声道）"
+
+    api.mf_capture = DegradedFake()
+    res = api.screen_record_start(serial="SER1", with_mic=True, save_dir=str(tmp_path))
+    assert res["ok"] is True, "麦克风不可用不该拖垮整场录制"
+    assert api._rec_session["with_mic"] is False
+    assert api._rec_session["mic_started"] is False
+    texts = " | ".join(t for _lvl, t in statuses)
+    assert "已降级为纯视频录制" in texts, texts
+    assert "不含声音" in texts, texts
+    oks = [t for lvl, t in statuses if lvl == "ok" and "同源录制" in t]
+    assert oks and "已降级" in oks[-1], f"启动提示须说明降级，实际: {oks}"
+    assert "未勾选麦克风" not in oks[-1], "用户明明勾了麦克风，不能说未勾选"
+
+
+def test_start_pushes_rec_state_running(monkeypatch, tmp_path):
+    """[启动慢≠失败] 会话登记后必须广播 rec_state running=true。
+
+    真机日志：16:55:38 开始 → 16:55:53 前端 15s 超时报「录屏未能启动」→
+    16:56:01 后端其实已经录上。前端只能靠这条事件把界面拉回「录制中」，
+    否则用户点开始被守卫挡回、点停止又没有会话，只能重启程序。
+    """
+    api, _statuses = _api_with_status(monkeypatch, tmp_path)
+    pushed = []
+    api.bus.push = lambda kind, payload=None, *a, **k: pushed.append((kind, payload))
+    api.mf_capture = FakeMFCapture(available=True)
+    api.screen_record_start(serial="SER1", with_mic=False, save_dir=str(tmp_path))
+    recs = [p for k, p in pushed if k == "rec_state"]
+    assert recs and recs[-1].get("running") is True, f"未广播 rec_state: {pushed}"
+    assert recs[-1].get("started"), "事件须带真实开始时刻（前端据此补计时）"
+
+
+def test_teardown_reports_silent_video_when_mic_off(monkeypatch, tmp_path):
+    """收尾文案据实：没开麦克风就说「视频已保存」，不能谎报「带声视频」。
+
+    真机日志 17:00:04 启动时明知是「纯视频 MP4（未勾选麦克风）」，17:00:12 收尾
+    却播「带声视频已保存」——用户去核对音轨才发现没有声音。
+    """
+    api, statuses = _api_with_status(monkeypatch, tmp_path)
+
+    class RealFileFake(FakeMFCapture):
+        """收尾返回**真实存在**的成片文件（path_exists 过滤会丢掉占位路径）。"""
+
+        def start_all(self, serials, save_dir, stems, sizes, endpoint,
+                      with_audio=True):
+            self.save_dir = save_dir
+            return super().start_all(serials, save_dir, stems, sizes,
+                                     endpoint, with_audio)
+
+        def stop_all(self):
+            p = os.path.join(self.save_dir, "rec.mp4")
+            with open(p, "wb") as f:
+                f.write(b"\x00" * 64)
+            return {s: ([p], "") for s in self.started}
+
+    api.mf_capture = RealFileFake(available=True)
+    api.screen_record_start(serial="SER1", with_mic=False, save_dir=str(tmp_path))
+    api.screen_record_stop()
+    saved = [t for lvl, t in statuses if lvl == "ok" and t.startswith("✓ SER1")]
+    assert saved, statuses
+    assert all("带声" not in t for t in saved), f"未开麦克风却谎报带声: {saved}"
+
+    # 对照组：开了麦克风仍要说「带声视频」
+    api2, statuses2 = _api_with_status(monkeypatch, tmp_path)
+    api2.mf_capture = RealFileFake(available=True)
+    api2.screen_record_start(serial="SER1", with_mic=True, save_dir=str(tmp_path))
+    api2.screen_record_stop()
+    saved2 = [t for lvl, t in statuses2 if lvl == "ok" and t.startswith("✓ SER1")]
+    assert saved2 and all("带声视频" in t for t in saved2), saved2
