@@ -74,6 +74,33 @@ def test_needs_device():
     assert needs_device({"commands": [{"command": "adb devices"}]}) is False
 
 
+def test_taskkill_adb_exe_not_injected():
+    """回归：taskkill /F /IM adb.exe 里的 adb.exe 是**进程名参数**，不是 adb 命令，
+    绝不注入 -s —— 注入会把 taskkill 破坏成 `adb.exe -s SERIAL 2>$null`，强杀失效。
+    """
+    cmd = "taskkill /F /IM adb.exe 2>$null"
+    assert transform(cmd, "AE86EE") == cmd
+
+
+def test_restart_adb_builtin_needs_no_device():
+    """回归：「重启ADB」是 adb 服务端运维，未连设备时也必须能点执行。
+
+    旧实现把 taskkill 的 adb.exe 误判为需设备命令，needs_device 返回 True，
+    无设备时直接拒绝执行。修复后整条命令（含 no_device 标记）不依赖设备。
+    """
+    obj = {"commands": [
+        {"command": "taskkill /F /IM adb.exe 2>$null"},
+        {"command": "adb kill-server"},
+        {"command": "adb start-server"},
+        {"command": "adb devices"},
+    ]}
+    assert needs_device(obj) is False
+    # 显式标记：即便命令内容变化（未来加入其它 adb 命令）也保持无需设备
+    obj2 = dict(obj, no_device=True,
+                commands=[{"command": "adb shell getprop"}, {"command": "adb reboot"}])
+    assert needs_device(obj2) is False
+
+
 def test_merge_interactive_adb_shell():
     # 基本合并：adb shell + cd + ls
     assert merge_adb_shell_commands(

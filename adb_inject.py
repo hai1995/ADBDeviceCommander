@@ -77,12 +77,36 @@ def _adb_subcommand(cmd: str, match: re.Match) -> str:
     return m.group(0) if m else ""
 
 
+# adb 作为「命令」出现时的前置边界：行首，或管道/分号/逻辑符/括号/花括号/
+# PowerShell 反引号续行之后。adb 只有处于这些位置才是要下发的 adb 命令；
+# 出现在别的命令的参数位（如 `taskkill /F /IM adb.exe` 的进程名）时不能注入 -s。
+_CMD_BOUNDARY = set("|;&({`\r\n")
+
+
+def _is_command_position(cmd: str, start: int) -> bool:
+    """判断 cmd[start:] 处的 adb 是否处于「命令起始位置」而非某个命令的参数。
+
+    从 start 往前跳过空白，看第一个非空白字符：
+      * 没有（行首）→ 是命令位置；
+      * 属于 _CMD_BOUNDARY（| ; & ( { ` 换行）→ 是命令位置；
+        （&& / || 的末字符 & / | 已覆盖，无需单独处理）
+      * 其它（如 `/IM ` 的 M）→ adb 是前一个命令的参数，不是命令本身。
+    """
+    i = start - 1
+    while i >= 0 and cmd[i].isspace():
+        i -= 1
+    if i < 0:
+        return True
+    return cmd[i] in _CMD_BOUNDARY
+
+
 def transform(cmd: str, serial: str) -> str:
     """
     把一条命令里的 **所有** adb / adb.exe / scrcpy 自动拼上 `-s <serial>`。
 
     - serial 为空 -> 原样返回（不需要指定设备）。
     - 全局子命令（devices / kill-server ...）-> 不注入 -s。
+    - 处于其它命令参数位的 adb（如 taskkill /IM adb.exe）-> 不注入 -s。
     - 已带 -s 的（如 adb -s 0612333…）-> 替换为所选设备序列号。
     - 非 adb / 非 scrcpy 命令 -> 原样返回，逻辑零改动。
 
@@ -94,6 +118,9 @@ def transform(cmd: str, serial: str) -> str:
 
     def _replace_adb(m: re.Match) -> str:
         token = m.group(0).split()[0]  # 'adb' 或 'adb.exe'
+        # 参数位的 adb.exe（如 taskkill /IM adb.exe）是进程名，不是命令
+        if not _is_command_position(cmd, m.start()):
+            return m.group(0)
         sub = _adb_subcommand(cmd, m)
         if sub in NO_SERIAL_SUBCOMMANDS:
             return m.group(0)
@@ -118,7 +145,12 @@ def needs_device(cmd_obj) -> bool:
     """
     该快捷指令是否包含「需要指定设备」的命令（adb/scrcpy 且会被注入 -s）。
     用于决定：点击时是按所选设备循环下发，还是只执行一次（PC 侧脚本）。
+
+    ``no_device: True`` 显式声明该命令无需设备（如「重启ADB」这类 adb 服务端
+    运维），即使命令内容里含 adb 也不按设备循环、无设备时照常执行。
     """
+    if cmd_obj.get("no_device"):
+        return False
     for e in cmd_obj.get("commands", []):
         if transform(e.get("command", ""), "__DUMMY__") != e.get("command", ""):
             return True

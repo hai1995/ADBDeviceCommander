@@ -140,6 +140,8 @@ BUILTIN_COMMANDS = [
     {
         "id": "bi.restart-adb", "name": "重启ADB", "labels": ["内置"], "section": "连接与投屏",
         "clickCount": 0, "builtin": True,
+        # adb 服务端级运维，与具体设备无关：未连接/未勾选任何设备时也必须能点执行。
+        "no_device": True,
         # 先 taskkill 强杀 adb.exe 进程：adb kill-server 只是发指令，进程卡死时不响应，
         # 服务永远起不来；用 taskkill /F 强杀进程才真正重启。2>$null 压掉「找不到进程」的报错；
         # 之后 kill-server 兜底清残留、start-server 拉新服务、devices 确认设备在线。

@@ -489,6 +489,31 @@ def test_run_command_needs_device_but_none_selected():
                for p in by_kind.get("status", []))
 
 
+def test_run_command_no_device_flag_runs_without_any_device():
+    """回归：「重启ADB」带 no_device 标记，未勾选任何设备时仍须执行。
+
+    且 taskkill 里的 adb.exe 是进程名参数，不得被注入 -s。
+    """
+    api = _make_api()
+    api.state.commands = [
+        {"id": "bi.restart-adb", "name": "重启ADB", "no_device": True,
+         "commands": [
+             {"command": "taskkill /F /IM adb.exe 2>$null", "delay": 0},
+             {"command": "adb kill-server", "delay": 0},
+             {"command": "adb start-server", "delay": 0},
+         ]},
+    ]
+    api.devices.device_checked = {"A1": False, "B2": False, "C3": False}
+    assert api.run_command("bi.restart-adb") == {"ok": True}
+    assert wait_until(lambda: len(api.session.calls) == 3)
+    scripts = [c["script"] for c in api.session.calls]
+    assert scripts == [
+        "taskkill /F /IM adb.exe 2>$null",
+        "adb kill-server",
+        "adb start-server",
+    ], scripts
+
+
 def test_run_command_unknown_id():
     api = _make_api()
     assert api.run_command("nope") == {"ok": False}
