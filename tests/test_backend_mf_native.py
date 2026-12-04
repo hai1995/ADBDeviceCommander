@@ -7,6 +7,10 @@
 import importlib
 import os
 import sys
+import threading
+import time
+
+import pytest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
@@ -153,6 +157,54 @@ def test_mf_native_unavailable_on_non_windows(monkeypatch):
     n = mn.MFNative()
     assert n.available is False
     assert "Windows" in n.error
+
+
+def test_service_defers_native_load_until_first_access(monkeypatch):
+    """[启动提速] 构造 MFCaptureService 不加载 DLL，首次访问 native 才加载。
+
+    WebApi 在启动同步路径上构造本服务，旧实现直接 MFNative()→ctypes.CDLL，
+    Windows 上加载含 MF/WASAPI 依赖的 DLL 可达数百 ms，而启动期无人读它。
+    延迟后：构造零加载；首次 .native 才构造一次；后续访问复用同一实例。
+    """
+    calls = []
+
+    class CountingNative:
+        def __init__(self):
+            calls.append(1)
+
+    import backend.mf_native as mf_native_mod
+    monkeypatch.setattr(mf_native_mod, "MFNative", CountingNative)
+
+    svc = mcs.MFCaptureService()
+    assert calls == [], "构造时就加载了 DLL，启动提速失效"
+    first = svc.native
+    assert calls == [1], "首次访问应加载一次"
+    assert svc.native is first, "后续访问应复用同一实例"
+    assert calls == [1], "后续访问不应重复加载"
+
+
+def test_service_native_load_is_thread_safe(monkeypatch):
+    """两台设备并发首次访问 native 时，双检锁保证只加载一次。"""
+    calls = []
+
+    class SlowNative:
+        def __init__(self):
+            calls.append(1)
+            time.sleep(0.02)  # 放大竞态窗口
+
+    import backend.mf_native as mf_native_mod
+    monkeypatch.setattr(mf_native_mod, "MFNative", SlowNative)
+
+    svc = mcs.MFCaptureService()
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(svc.native))
+               for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert calls == [1], f"并发下应只加载一次，实际 {len(calls)} 次"
+    assert len(results) == 6 and all(r is results[0] for r in results)
 
 
 # ------------------------- build_id 构建指纹 ----------------------------
@@ -378,6 +430,46 @@ def test_mic_ok_keeps_audio_track(monkeypatch):
     assert creates and creates[0][4] == 48000, "带声会话必须用真实采样率建 AAC 流"
     assert creates[0][6] == 2
     assert not any(c[0] == "mic_stop" for c in fake.calls)
+
+
+@pytest.mark.parametrize("rate,bits,ch,expect_audio", [
+    (44100, 16, 1, True),     # 单声道阵列麦（笔记本常见）
+    (44100, 16, 2, True),     # CD 音质立体声
+    (48000, 16, 2, True),     # 标准立体声
+    (48000, 16, 6, True),     # 5.1 家庭影院声卡（AAC 支持 6ch）
+    (48000, 16, 8, False),    # 7.1 高端声卡（非 AAC 格式 → 降级）
+    (22050, 16, 2, False),    # 老设备低采样率（→ 降级）
+    (96000, 24, 2, False),    # Hi-Res 声卡（→ 降级）
+    (48000, 16, 4, False),    # 4 声道阵列麦（真机实报）
+])
+def test_mic_format_matrix_across_pc_environments(monkeypatch, rate, bits, ch,
+                                                  expect_audio):
+    """[兼容性矩阵] 不同电脑声卡可能上报的各种格式，行为必须明确且可降级。
+
+    「4 声道问题」的教训是：某种电脑上合法但代码没预期的格式，不该让整场录制
+    失败。本表把常见声卡组合固化：AAC 支持的（1/2/6 声道 @ 44.1/48kHz）保留
+    带声；不支持的（7.1/4 声道、非常规采样率）一律降级纯视频且给出原因——
+    绝不按不支持的格式声明 AAC 流（那会 Finalize 0xC00D4A45 出无声坏片），
+    也绝不拖垮画面录制。
+    """
+    fake = FakeNative(available=True)
+    fake.mic = (rate, bits, ch)
+
+    def fake_popen(cmd, **kw):
+        return FakeProc([b"\x00\x00\x01\x65" + b"\xaa" * 8])
+
+    monkeypatch.setattr(mcs.subprocess, "Popen", fake_popen)
+    svc = mcs.MFCaptureService(native=fake)
+    ok, _reason, firsts = svc.start_all(["s1"], "/tmp", {}, {}, None)
+    assert ok is True and firsts, "任何麦克风格式都不能拖垮整场录制"
+    creates = [c for c in fake.calls if c[0] == "session_create"]
+    assert creates
+    if expect_audio:
+        assert svc.degrade_note == "", (rate, ch, svc.degrade_note)
+        assert creates[0][4] == rate and creates[0][6] == ch
+    else:
+        assert svc.degrade_note, (rate, ch, "不支持的格式必须给出降级原因")
+        assert creates[0][4] == 0, "降级会话必须无音轨"
 
 
 def test_write_video_error_is_reported(monkeypatch):

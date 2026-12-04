@@ -9842,3 +9842,48 @@ Python 版本号保持 `2026.1204.2015` 不变。
   URL 是 file scheme、无 netloc/端口、指向 index.html。
 - `tests/test_backend_mirror.py::test_frame_server_binds_loopback_ephemeral_port_never_kills`：
   断言帧服务绑定地址为回环 + 端口 0，且绑定失败降级返回 0、不抛异常、不杀进程。
+
+---
+
+## 2026-12-05 启动提速 + 麦克风格式兼容性矩阵（版本 2026.1205.0051）
+
+两个方向：启动耗时优化、各功能点兼容性（防「4 声道」类问题复发）。
+
+### 一、启动提速：native DLL 延迟加载
+
+`WebApi.__init__` 在启动同步路径上构造 `MFCaptureService`，旧实现构造时即
+`MFNative()` → `ctypes.CDLL(adc_mf_sink.dll)`。Windows 上加载一个依赖
+Media Foundation / WASAPI 的 DLL 可达数百 ms（杀毒实时扫描下更慢），而启动期
+**没有任何代码读** `available`/`error`/`build_id`（唯一读 build_id 的是录屏
+开始时的播报 record.py）——用户开程序后可能根本不录屏，这几百 ms 纯白付。
+
+修复：`MFCaptureService.__init__` 不再立即构造 MFNative，改为 `_native=None`
++ `@property native` 懒加载（双检锁，并发点录屏也只加载一次）；显式注入
+native（测试替身）行为不变。`native.setter` 保留既有可写语义。
+
+说明：此前已有多轮启动优化（numpy 懒加载 + 默认不打包 -21%、延迟 session
+创建、boot 副作用全后台线程、MOTW 清理限定运行时树、打包排除 PIL/
+cryptography/imageio_ffmpeg）。本轮补上最后一个同步重活。WebView2/CLR 初始化
+与 onefile 解压属框架/分发机制，Python 侧无安全优化空间，未动。
+
+### 二、兼容性：麦克风格式矩阵固化（防 4 声道类问题复发）
+
+「4 声道问题」的本质是：某种电脑上合法但代码没预期的硬件格式（48000Hz/
+4 声道阵列麦），不该让整场录制失败。真机已验证 v37/v38 的降级 + 下混链路。
+本轮把各电脑声卡可能上报的格式固化成参数化矩阵测试
+`test_mic_format_matrix_across_pc_environments`，锁定行为：
+  * AAC 支持（1/2/6 声道 @ 44.1/48kHz）→ 保留带声（含 5.1 家庭影院声卡）；
+  * 不支持（7.1/4 声道、22.05kHz、96kHz/24bit Hi-Res）→ 降级纯视频 + 原因，
+    绝不按坏格式声明 AAC 流（否则 Finalize 0xC00D4A45 无声坏片），也不拖垮画面。
+
+审查结论：分辨率（`plan_size` 偶数对齐 + max_edge + 最小值兜底）、中文路径
+（Python UTF-8 → native `MultiByteToWideChar(CP_UTF8)`）、位深（native
+float32/16bit 转换 + 原位深静音降级）、播放器/工具探测（列表传参 + 多级
+fallback）、perf/devinfo 解析（正则 + try/except）等兼容性关键区域均已有
+健壮容错，未发现需修复的真实缺口。
+
+验证：
+- 新增 10 例（2 延迟加载 + 8 格式矩阵）；全量 1954 passed / 1 skipped；
+  `ruff check .` + `pyflakes` + `node --check` 全绿。
+- 版本 2026.1204.2215 → 2026.1205.0051，README 标题同步。
+- native C++ 未动，DLL 指纹保持 v38、无需重编。

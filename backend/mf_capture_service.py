@@ -868,8 +868,18 @@ class MFCaptureService:
     """多设备会话集合 + 进程级 native worker 生命周期。"""
 
     def __init__(self, native=None, adb="adb"):
-        from backend.mf_native import MFNative  # 局部导入避免循环
-        self.native = native if native is not None else MFNative()
+        # [启动提速] native DLL 延迟到首次真正需要时才加载。
+        # WebApi/__init__ 在程序启动同步路径上构造本服务；旧实现这里直接
+        # MFNative() → ctypes.CDLL(adc_mf_sink.dll)，Windows 上加载一个依赖
+        # Media Foundation/WASAPI 的 DLL 可达数百 ms，还要在杀毒实时扫描下
+        # 更慢。但启动期没有任何代码读 available/error/build_id（唯一读
+        # build_id 的地方是录屏开始时的播报 record.py），用户可能开程序后
+        # 根本不录屏——这几百 ms 是纯白付。
+        # 改为存 None + @property 懒加载：首次访问 self.native 时才构造，
+        # 双检锁保证并发（两台设备同时点录屏）也只加载一次。显式传 native
+        # （测试替身 / 注入）时行为不变，构造即固定。
+        self._native = native
+        self._native_lock = threading.Lock()
         self.adb = adb
         self._sessions = {}          # serial -> MFCaptureSession
         self._lock = threading.Lock()
@@ -880,6 +890,20 @@ class MFCaptureService:
         # [EDR 误报缓解] 本次录制共用的系统 TEMP 工作目录（所有设备会话共享，
         # 各设备 stem 不同天然隔离）。收尾不删，留待下次启动 sweep_workdirs 清理。
         self._work_dir = None
+
+    @property
+    def native(self):
+        """首次访问才加载 native DLL（启动提速）；显式注入的替身原样返回。"""
+        if self._native is None:
+            with self._native_lock:
+                if self._native is None:
+                    from backend.mf_native import MFNative  # 局部导入避免循环
+                    self._native = MFNative()
+        return self._native
+
+    @native.setter
+    def native(self, value):
+        self._native = value
 
     @property
     def available(self):
