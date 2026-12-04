@@ -15,6 +15,7 @@ core.monkey_report —— Monkey 测试报告渲染（纯逻辑，不碰 adb / �
 本模块只做字符串处理，可被单测直接调用；落盘由 backend 负责（复用
 unique_path / long_path / _default_save_dir 的既有约定）。
 """
+import os
 import re
 
 # 一段「问题」从这些标记起头（FATAL EXCEPTION 常带 logcat 时间戳前缀，用 search）。
@@ -79,6 +80,20 @@ def _fmt_run(run):
     out.append(f"事件数：{run.get('events', 0)}")
     out.append(f"崩溃：{run.get('crashes', 0)}     ANR：{run.get('anrs', 0)}")
     out.append(f"耗时：{float(run.get('elapsed') or 0):.1f} 秒")
+    # 日志落盘位置：长时间运行的完整输出在分段文件里，崩溃栈即时文件也在。
+    log_dir = run.get("log_dir") or ""
+    log_files = run.get("log_files") or []
+    incident_file = run.get("incident_file") or ""
+    logcat_file = run.get("logcat_file") or ""
+    if log_dir:
+        out.append(f"日志目录：{log_dir}")
+    if log_files:
+        out.append(f"分段日志（{len(log_files)} 段）：" + "、".join(
+            os.path.basename(str(p)) for p in log_files))
+    if incident_file:
+        out.append(f"崩溃栈即时文件：{incident_file}")
+    if logcat_file:
+        out.append(f"同步 logcat：{logcat_file}")
     reason = []
     if run.get("stopped"):
         reason.append("手动/定时停止")

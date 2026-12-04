@@ -409,3 +409,101 @@ def test_export_report_never_overwrites(api, monkeypatch, tmp_path):
     assert r1["ok"] and r2["ok"]
     assert r1["path"] != r2["path"]
     assert os.path.isfile(r1["path"]) and os.path.isfile(r2["path"])
+
+
+# ---------------------------------------------------------------------------
+# 日志分段存储 / 崩溃即时保存 / 同步 logcat / 新参数
+# ---------------------------------------------------------------------------
+def test_start_passes_log_level_and_minutes(api, monkeypatch):
+    """log_level 档位与 run_minutes 时长经 normalize 转成秒，不下发设备命令。"""
+    calls = []
+    monkeypatch.setattr(ctrl.subprocess, "Popen",
+                        lambda *a, **k: calls.append(a) or _FakeProc([]))
+    res = api.monkey_start("A1", packages=[], event_count=100,
+                           log_level="detail", run_minutes=2)
+    assert res["ok"] is True and res["duration"] == 120
+    run = api._monkey_runs["A1"]
+    assert "按时长 120 秒" in run["desc"]
+    # -v -v -v（detail=3）进命令，时长不进命令
+    cmd = run["script"]
+    assert cmd.count("-v") == 3
+    assert "120" not in cmd.split("monkey")[-1].split("-v")[0] or cmd.endswith(" 100")
+    _wait_done(api, "A1")
+
+
+def test_duration_only_without_event_count(api, monkeypatch):
+    """只填时长不填事件数：事件数自动取上限，靠看门狗到点停。"""
+    calls = []
+    monkeypatch.setattr(ctrl.subprocess, "Popen",
+                        lambda *a, **k: calls.append(a) or _FakeProc([]))
+    res = api.monkey_start("A1", packages=[], event_count=None, duration=30)
+    assert res["ok"] is True
+    assert str(monkey_core.MAX_EVENTS) in api._monkey_runs["A1"]["script"]
+    _wait_done(api, "A1")
+
+
+def test_worker_writes_segmented_log_and_incidents(api, monkeypatch, tmp_path):
+    """运行时把每行输出写入分段文件，崩溃栈即时写独立文件。"""
+    monkeypatch.setattr(api, "_default_save_dir", lambda: str(tmp_path))
+    lines = [
+        "Events injected: 1",
+        "// CRASH: com.foo",
+        "java.lang.RuntimeException: boom",
+        "    at com.foo.Main.onCreate(Main.java:10)",
+        "Events injected: 2",
+        "Monkey finished",
+    ]
+    monkeypatch.setattr(ctrl.subprocess, "Popen",
+                        lambda *a, **k: _FakeProc(lines, code=0))
+    api.monkey_start("A1", packages=["com.foo"], event_count=100)
+    _wait_done(api, "A1")
+    snap = {r["serial"]: r for r in api.monkey_state()["runs"]}["A1"]
+    assert snap["log_files"], "应有分段日志文件"
+    assert snap["incident_file"], "应有崩溃即时文件"
+    # 分段日志文件含全部输出
+    joined = "".join(open(f, encoding="utf-8").read() for f in snap["log_files"])
+    assert "Events injected: 1" in joined and "java.lang.RuntimeException: boom" in joined
+    # 崩溃栈即时文件含堆栈
+    inc = open(snap["incident_file"], encoding="utf-8").read()
+    assert "[crash]" in inc and "java.lang.RuntimeException: boom" in inc
+
+
+def test_worker_starts_logcat_when_requested(api, monkeypatch, tmp_path):
+    """logcat=True 时并行起一条 adb logcat 并落盘，状态里能看到路径。"""
+    monkeypatch.setattr(api, "_default_save_dir", lambda: str(tmp_path))
+    procs = []
+
+    def fake_popen(argv, *a, **k):
+        p = _FakeProc([])
+        procs.append(argv)
+        return p
+
+    monkeypatch.setattr(ctrl.subprocess, "Popen", fake_popen)
+    api.monkey_start("A1", packages=[], event_count=10, logcat=True,
+                     logcat_buffers=["main", "system"])
+    _wait_done(api, "A1")
+    # 两条 Popen：adb logcat + adb shell monkey
+    assert any("logcat" in cmd for cmd in procs), "应起 adb logcat"
+    logcat_cmd = next(cmd for cmd in procs if "logcat" in cmd)
+    assert "-b" in logcat_cmd and "main" in logcat_cmd and "system" in logcat_cmd
+    snap = {r["serial"]: r for r in api.monkey_state()["runs"]}["A1"]
+    assert snap["logcat_ok"] is True and snap["logcat_file"]
+
+
+def test_report_includes_log_paths(api, monkeypatch, tmp_path):
+    """导出报告写上分段日志 / 崩溃即时文件 / 同步 logcat 路径。"""
+    monkeypatch.setattr(api, "_default_save_dir", lambda: str(tmp_path))
+    api._monkey_runs["A1"] = {
+        "done": True, "proc": None, "script": "monkey 10", "desc": "",
+        "started": time.time(), "output": ["// CRASH: com.foo", "  at boom"],
+        "events": 10, "crashes": 1, "anrs": 0, "exit": 0, "stopped": False,
+        "error": "", "log_dir": str(tmp_path / "log"),
+        "log_files": [str(tmp_path / "log" / "monkey.001.log")],
+        "incident_file": str(tmp_path / "log" / "incidents.txt"),
+        "logcat_file": str(tmp_path / "log" / "logcat.log"),
+    }
+    res = api.monkey_export_report()
+    assert res["ok"] is True
+    text = open(res["path"], encoding="utf-8").read()
+    assert "日志目录" in text and "分段日志" in text
+    assert "崩溃栈即时文件" in text and "同步 logcat" in text

@@ -602,6 +602,7 @@
               <div id="monkey-app-area" class="monkey-app-area">
                 <div class="tool-row">
                   <button id="monkey-load" class="btn" data-icon="refresh">读取应用列表</button>
+                  <button id="monkey-select-all" class="btn tiny" type="button" title="勾选/取消当前列表里的全部应用">全选</button>
                   <label class="chk"><input type="checkbox" id="monkey-system">含系统应用</label>
                   <input type="text" id="monkey-search" class="monkey-search" placeholder="搜索包名…" aria-label="搜索包名">
                   <span id="monkey-count" class="dim"></span>
@@ -614,20 +615,23 @@
 
               <div class="monkey-params tool-row">
                 <label class="lbl">事件数</label>
-                <input type="number" id="monkey-events" class="inp monkey-num" min="1" max="1000000" value="1000" aria-label="事件数">
+                <input type="number" id="monkey-events" class="inp monkey-num" min="1" max="1000000" value="1000" aria-label="事件数" title="与运行时长二选一：留空且填了时长则按运行时长执行">
                 <label class="lbl">间隔(ms)</label>
                 <input type="number" id="monkey-throttle" class="inp monkey-num" min="0" max="60000" value="100" aria-label="事件间隔毫秒">
                 <label class="lbl">种子</label>
                 <input type="text" id="monkey-seed" class="inp monkey-num" placeholder="随机" aria-label="随机种子">
-                <label class="lbl">详细</label>
-                <select id="monkey-verbose" class="inp sel-inp" aria-label="详细级别">
-                  <option value="0">0</option>
-                  <option value="1" selected>1</option>
-                  <option value="2">2</option>
-                  <option value="3">3</option>
+                <label class="lbl">日志等级</label>
+                <select id="monkey-verbose" class="inp sel-inp" aria-label="日志等级（详细程度）" title="简单=仅汇总 / 一般=默认 / 详细=最全栈">
+                  <option value="0">简单</option>
+                  <option value="1" selected>一般</option>
+                  <option value="2">详细</option>
+                  <option value="3">最详细</option>
                 </select>
-                <label class="lbl">时长(秒)</label>
-                <input type="number" id="monkey-duration" class="inp monkey-num" min="0" max="86400" value="" placeholder="不限" aria-label="定时自动停止秒数" title="留空/0 = 不限时；到点自动停止">
+                <label class="lbl">时长(分钟)</label>
+                <input type="number" id="monkey-minutes" class="inp monkey-num" min="0" max="1440" value="" placeholder="不限" aria-label="运行时长分钟" title="按时长运行：填分钟后事件数可留空，到点自动停止（最长 24 小时）">
+                <label class="lbl">定时(秒)</label>
+                <input type="number" id="monkey-duration" class="inp monkey-num" min="0" max="86400" value="" placeholder="不限" aria-label="定时自动停止秒数" title="精确到秒的定时；与时长(分钟)二选一，都填时以秒为准">
+                <label class="chk" title="运行期间同步抓取 logcat，随测试停止而结束，落盘到日志目录"><input type="checkbox" id="monkey-logcat" checked>同步 Logcat</label>
               </div>
 
               <details class="monkey-advanced">
@@ -635,10 +639,16 @@
                 <div class="monkey-pct-grid">
                   <label class="lbl">触摸%</label><input type="number" id="monkey-pct-touch" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
                   <label class="lbl">滑动%</label><input type="number" id="monkey-pct-motion" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
+                  <label class="lbl">缩放%</label><input type="number" id="monkey-pct-pinchzoom" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
+                  <label class="lbl">轨迹球%</label><input type="number" id="monkey-pct-trackball" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
+                  <label class="lbl">权限%</label><input type="number" id="monkey-pct-permission" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
                   <label class="lbl">导航%</label><input type="number" id="monkey-pct-nav" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
                   <label class="lbl">主导航%</label><input type="number" id="monkey-pct-majornav" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
                   <label class="lbl">系统键%</label><input type="number" id="monkey-pct-syskeys" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
                   <label class="lbl">切应用%</label><input type="number" id="monkey-pct-appswitch" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
+                  <label class="lbl">翻转%</label><input type="number" id="monkey-pct-flip" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
+                  <label class="lbl">任意%</label><input type="number" id="monkey-pct-anyevent" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
+                  <label class="lbl">旋转%</label><input type="number" id="monkey-pct-rotation" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
                 </div>
                 <div class="monkey-flag-row tool-row">
                   <label class="chk"><input type="checkbox" id="monkey-ignore-crashes" checked>忽略崩溃</label>
@@ -664,13 +674,22 @@
               </div>
               <pre id="monkey-output" class="monkey-output" hidden></pre>
 
+              <div id="monkey-logpaths" class="monkey-logpaths dim" hidden>
+                <div>日志目录：<code id="monkey-log-dir"></code></div>
+                <div>崩溃栈：<code id="monkey-incident-file"></code></div>
+                <div>同步 Logcat：<code id="monkey-logcat-file"></code></div>
+                <div>分段日志：<code id="monkey-log-files"></code></div>
+              </div>
+
               <ul class="tool-tips">
-                <li>「指定应用」模式可勾选多个包，逐包注入；「全系统」模式不限制应用，覆盖桌面与所有进程。</li>
+                <li>「指定应用」模式可勾选多个包（支持「全选」），逐包注入；「全系统」模式不限制应用，覆盖桌面与所有进程。</li>
                 <li>相同种子 + 相同参数可复现同一测试序列；留空则每次随机。</li>
+                <li>事件数与运行时长二选一：<b>只填「时长(分钟)」</b>即可像模压工具那样按时间跑（事件数留空，到点自动停）；「定时(秒)」精确到秒，两者都填以秒为准。</li>
+                <li>「日志等级」对应详细程度：简单（仅汇总）/ 一般（默认）/ 详细（最全栈）；影响 <code>-v</code> 个数。</li>
                 <li>多台设备勾选时逐台同时启动，每台各跑一条独立 <code>adb shell monkey</code>；「停止」会终止设备上正在运行的 monkey 进程。</li>
                 <li>高级参数里的事件占比之和不能超过 100；留空表示不指定，由系统自动分配。</li>
-                <li>「时长(秒)」留空或 0 表示不限时；填了正数则到点由程序自动停止（最长 24 小时）。</li>
-                <li>「导出报告」把各设备的崩溃栈 / ANR 与完整输出落盘成文本报告，保存到共享目录。</li>
+                <li>运行时逐行落盘：完整输出按 2000 行/段切分保存，<b>崩溃栈 / ANR 即时写独立文件</b>（每行 flush，长时间运行也不丢）；勾选「同步 Logcat」会并行抓取设备日志。</li>
+                <li>「导出报告」把各设备的崩溃栈 / ANR、日志路径与输出摘要落盘成文本报告，保存到共享目录。</li>
               </ul>
             </div>
           </div>

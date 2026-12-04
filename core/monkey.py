@@ -34,10 +34,22 @@ MAX_VERBOSE = 3
 MAX_DURATION_S = 86_400
 
 # 可配置的事件类型百分比（Android monkey --pct-* 选项，取各版本通用子集）。
+# 覆盖主流 Monkey 工具常见项（touch/motion/pinchzoom/trackball/nav/majornav/
+# syskeys/appswitch/flip/anyevent/permission/rotation），全部经白名单校验。
 PCT_TYPES = (
-    "touch", "motion", "trackball", "nav", "majornav",
-    "syskeys", "appswitch", "anyevent", "pinchzoom", "rotation",
+    "touch", "motion", "pinchzoom", "trackball", "nav", "majornav",
+    "syskeys", "appswitch", "flip", "anyevent", "permission", "rotation",
 )
+
+# 日志等级（详细程度）→ -v 个数。对齐参考工具的「简单/一般/详细」三档：
+#   简单(0)：仅 monkey 汇总行；一般(1)：默认 -v；详细(3)：-v -v -v 最全。
+# 数值沿用 Android monkey 的 -v 语义（0~3），既兼容旧 verbose 参数，也让
+# 前端能用可读档位而非裸数字。
+LOG_LEVELS = {"simple": 0, "normal": 1, "detail": 3}
+LOG_LEVEL_LABELS = {"simple": "简单", "normal": "一般", "detail": "详细"}
+
+# 运行时长（分钟）上限：与 MAX_DURATION_S 对齐（24 小时 = 1440 分钟）。
+MAX_RUN_MINUTES = MAX_DURATION_S // 60
 
 # 布尔开关 -> 设备端 flag。
 FLAGS = (
@@ -73,13 +85,19 @@ def _integer(value, lo, hi, default=None):
 
 
 def normalize(packages=None, event_count=None, throttle=None, seed=None,
-              verbose=None, pct=None, duration=None, **flags):
+              verbose=None, pct=None, duration=None, log_level=None,
+              run_minutes=None, **flags):
     """校验全部参数，返回 ``(params, error)``。
 
     * params 为规范化后的字典（键与 build 对齐），error 为 None 或中文说明；
     * packages 为空列表 = 全系统测试（合法）；
-    * duration（秒）是客户端看门狗的定时停止时长，0/空 = 不限时，只进 params
-      不给 build 拼进命令；
+    * duration（秒）/ run_minutes（分钟）是客户端看门狗的定时停止时长，
+      0/空 = 不限时，只进 params 不给 build 拼进命令；二者都给时 duration 优先；
+    * log_level（simple/normal/detail）映射到 verbose 的 -v 个数，兼容旧的
+      verbose 数字参数；给了 log_level 时以其为准；
+    * **按时长运行**：当指定了 duration/run_minutes 而 event_count 留空时，
+      事件数自动取上限（MAX_EVENTS），由看门狗到点停止 —— 让用户能像参考工具
+      那样「只填运行时间」而不是被迫填一个事件数；无任何时长又不填事件数才报错。
     * 任一参数非法即返回 ``(None, 错误说明)``，调用方据此拒绝下发。
     """
     packages = list(packages or [])
@@ -94,9 +112,28 @@ def normalize(packages=None, event_count=None, throttle=None, seed=None,
         if p not in clean_pkgs:
             clean_pkgs.append(p)
 
+    # 定时时长：duration（秒）优先，其次 run_minutes（分钟 → 秒）。
+    dur = _integer(duration, 0, MAX_DURATION_S, default=0)
+    if dur is None:
+        return None, f"定时时长需为 0~{MAX_DURATION_S} 秒的整数（0 = 不限时）"
+    # -1 作哨兵表示「未提供」（空串/None/0 之外的合法值由 _integer 校验）；
+    # 非法输入返回 None，与「未提供」区分开。
+    minutes = _integer(run_minutes, 0, MAX_RUN_MINUTES, default=-1)
+    if minutes is None:
+        return None, f"运行时长需为 0~{MAX_RUN_MINUTES} 分钟的整数"
+    if dur == 0 and minutes > 0:
+        dur = min(minutes * 60, MAX_DURATION_S)
+
+    # 事件数：给了时长时允许留空（自动用上限，靠看门狗到点停）；
+    # 没有任何时长时仍强制要求事件数（保持旧行为，拒绝空/非法输入）。
     events = _integer(event_count, MIN_EVENTS, MAX_EVENTS)
     if events is None:
-        return None, f"事件数需为 {MIN_EVENTS}~{MAX_EVENTS} 的整数"
+        if dur > 0 and (event_count is None or str(event_count).strip() == ""):
+            events = MAX_EVENTS
+        elif dur > 0 and event_count is not None and str(event_count).strip() != "":
+            return None, f"事件数需为 {MIN_EVENTS}~{MAX_EVENTS} 的整数"
+        else:
+            return None, f"事件数需为 {MIN_EVENTS}~{MAX_EVENTS} 的整数"
 
     delay = _integer(throttle, 0, MAX_THROTTLE_MS, default=0)
     if delay is None:
@@ -104,13 +141,15 @@ def normalize(packages=None, event_count=None, throttle=None, seed=None,
 
     sd = _integer(seed, 0, MAX_SEED, default=None)
 
+    # 日志等级：log_level 档位优先（映射 -v 个数），否则沿用 verbose 数字。
     vb = _integer(verbose, 0, MAX_VERBOSE, default=0)
     if vb is None:
         return None, f"详细级别需为 0~{MAX_VERBOSE}"
-
-    dur = _integer(duration, 0, MAX_DURATION_S, default=0)
-    if dur is None:
-        return None, f"定时时长需为 0~{MAX_DURATION_S} 秒的整数（0 = 不限时）"
+    if log_level is not None and str(log_level).strip() != "":
+        lvl = str(log_level).strip().lower()
+        if lvl not in LOG_LEVELS:
+            return None, "日志等级需为 simple / normal / detail"
+        vb = LOG_LEVELS[lvl]
 
     clean_pct = {}
     pct = pct or {}
@@ -174,4 +213,7 @@ def describe(params):
         mode = "指定应用(" + ", ".join(params["packages"]) + ")"
     else:
         mode = "全系统"
+    dur = params.get("duration") or 0
+    if dur:
+        return f"{mode}，按时长 {dur} 秒"
     return f"{mode}，{params['event_count']} 次事件"

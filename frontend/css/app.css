@@ -3148,6 +3148,17 @@ body.tool-sorting, body.tool-sorting * {
   font: 400 var(--fs-xs)/1.55 var(--font-mono); white-space: pre-wrap;
   word-break: break-all; user-select: text; -webkit-user-select: text;
 }
+/* 日志落盘路径：分段日志 / 崩溃即时文件 / 同步 logcat，随状态显示。
+   路径可能很长，用可换行的 code，保证整条路径能被看到 / 复制。 */
+.monkey-logpaths {
+  margin-top: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 3px;
+  background: var(--bg-2); border: 1px solid var(--line); border-radius: 4px;
+  font-size: var(--fs-xs); line-height: 1.6;
+}
+.monkey-logpaths code {
+  color: var(--text-2); font-family: var(--font-mono);
+  overflow-wrap: anywhere; user-select: text; -webkit-user-select: text;
+}
 /* 已选安装包：文件名可能很长，单行省略，完整路径放 title */
 .apk-file {
   font: 400 var(--fs-sm) var(--font-mono); color: var(--text);

@@ -317,6 +317,68 @@ const watchdog = setTimeout(() => {
     ok(hits === 1, "连续两次结束状态只提示一次结束（实际 " + hits + " 次）");
   }
 
+  console.log("[K] 新参数：运行时长(分钟)/日志等级/同步Logcat 透传");
+  {
+    const { window, doc, calls } = mkEnv();
+    await waitFor(() => doc.getElementById("monkey-load"), 3000, "就绪");
+    click(window, doc.getElementById("monkey-load"));
+    await waitFor(() => doc.querySelectorAll(".monkey-row").length === 3, 3000, "应用列表");
+    const cb = doc.querySelectorAll(".monkey-row")[0].querySelector("input[type=checkbox]");
+    cb.checked = true; cb.dispatchEvent(new window.Event("change", { bubbles: true }));
+    // 只填时长，事件数留空；日志等级"详细"(2)；同步 logcat 默认勾选
+    doc.getElementById("monkey-events").value = "";
+    doc.getElementById("monkey-minutes").value = "5";
+    doc.getElementById("monkey-verbose").value = "2";
+    click(window, doc.getElementById("monkey-start"));
+    await sleep(40);
+    const s = calls.filter((c) => c.fn === "monkey_start").pop();
+    ok(!!s, "按时长运行也能下发 monkey_start");
+    ok(s.args[2] === "", "事件数留空透传");
+    ok(s.args[5] === "2", "日志等级(详细)透传为 verbose=2");
+    ok(s.args[14] === "5", "运行时长(分钟)透传在第 15 位");
+    ok(s.args[15] === true, "同步 Logcat 默认勾选透传");
+  }
+
+  console.log("[L] 结构：全选按钮 / 完整事件占比 / 日志路径区 / 二选一提示");
+  {
+    ["monkey-select-all", "monkey-minutes", "monkey-logcat", "monkey-logpaths",
+     "monkey-pct-pinchzoom", "monkey-pct-trackball", "monkey-pct-permission",
+     "monkey-pct-flip", "monkey-pct-anyevent", "monkey-pct-rotation"].forEach((id) => {
+      ok(new RegExp('id="' + id + '"').test(html), "面板内有 #" + id);
+    });
+    ok(/运行时长/.test(html) && /日志等级/.test(html), "时长(分钟)与日志等级标签存在");
+    ok(/二选一/.test(html), "提示写明事件数与时长二选一");
+  }
+
+  console.log("[M] 全选按钮：勾选/取消当前全部应用");
+  {
+    const { window, doc } = mkEnv();
+    await waitFor(() => doc.getElementById("monkey-select-all"), 3000, "就绪");
+    click(window, doc.getElementById("monkey-load"));
+    await waitFor(() => doc.querySelectorAll(".monkey-row").length === 3, 3000, "应用列表");
+    click(window, doc.getElementById("monkey-select-all"));
+    ok(doc.querySelectorAll(".monkey-chip").length === 3, "全选后 3 个应用被勾选");
+    click(window, doc.getElementById("monkey-select-all"));
+    ok(doc.querySelectorAll(".monkey-chip").length === 0, "再点全选取消全部");
+  }
+
+  console.log("[N] 日志路径随状态展示");
+  {
+    const ev = { kind: "monkey_state", payload: { running: false, runs: [
+      { serial: "A1", script: "monkey 100", events: 100, crashes: 0, anrs: 0,
+        output: [], elapsed: 10, stopped: false, error: "",
+        log_dir: "/tmp/monkey_A1", incident_file: "/tmp/monkey_A1/incidents.txt",
+        logcat_file: "/tmp/monkey_A1/logcat.log", logcat_ok: true,
+        log_files: ["/tmp/monkey_A1/monkey.001.log"] },
+    ] } };
+    const { window, doc } = mkEnv({}, [ev]);
+    await waitFor(() => doc.getElementById("monkey-logpaths"), 3000, "就绪");
+    await waitFor(() => doc.getElementById("monkey-logpaths").hidden === false, 3000, "日志路径显示");
+    ok(doc.getElementById("monkey-log-dir").textContent === "/tmp/monkey_A1", "日志目录显示");
+    ok(/incidents\.txt/.test(doc.getElementById("monkey-incident-file").textContent), "崩溃即时文件路径显示");
+    ok(/logcat\.log/.test(doc.getElementById("monkey-logcat-file").textContent), "同步 logcat 路径显示");
+  }
+
   clearTimeout(watchdog);
   console.log("\n==============================================");
   console.log("结果：" + pass + " 通过 / " + fail + " 失败");

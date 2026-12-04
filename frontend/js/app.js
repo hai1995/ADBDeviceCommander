@@ -104,7 +104,15 @@
     monkeyList: $("monkey-list"), monkeyEvents: $("monkey-events"),
     monkeyThrottle: $("monkey-throttle"), monkeySeed: $("monkey-seed"),
     monkeyVerbose: $("monkey-verbose"), monkeyDuration: $("monkey-duration"),
+    monkeyMinutes: $("monkey-minutes"), monkeyLogcat: $("monkey-logcat"),
+    monkeySelectAll: $("monkey-select-all"),
     monkeyPctTouch: $("monkey-pct-touch"), monkeyPctMotion: $("monkey-pct-motion"),
+    monkeyPctPinchzoom: $("monkey-pct-pinchzoom"),
+    monkeyPctTrackball: $("monkey-pct-trackball"),
+    monkeyPctPermission: $("monkey-pct-permission"),
+    monkeyPctFlip: $("monkey-pct-flip"),
+    monkeyPctAnyevent: $("monkey-pct-anyevent"),
+    monkeyPctRotation: $("monkey-pct-rotation"),
     monkeyPctNav: $("monkey-pct-nav"), monkeyPctMajornav: $("monkey-pct-majornav"),
     monkeyPctSyskeys: $("monkey-pct-syskeys"), monkeyPctAppswitch: $("monkey-pct-appswitch"),
     monkeyIgnoreCrashes: $("monkey-ignore-crashes"),
@@ -117,6 +125,9 @@
     monkeyStatCrashes: $("monkey-stat-crashes"), monkeyStatAnrs: $("monkey-stat-anrs"),
     monkeyStatElapsed: $("monkey-stat-elapsed"),
     monkeyStatRemaining: $("monkey-stat-remaining"), monkeyOutput: $("monkey-output"),
+    monkeyLogPaths: $("monkey-logpaths"), monkeyLogDir: $("monkey-log-dir"),
+    monkeyIncidentFile: $("monkey-incident-file"), monkeyLogcatFile: $("monkey-logcat-file"),
+    monkeyLogFiles: $("monkey-log-files"),
     // 工具区子 tab（截图 / 录屏 / 投屏 / 应用安装 / 应用管理 / 诊断包）：每项一个子 tab，
     // 整页展示该项全部功能；顺序可长按拖动调整，落盘 tool_tab_order。
     // 投屏（调用本机 scrcpy）
@@ -4603,9 +4614,14 @@
   let monkeyWasRunning = false;   // 上一次状态是否running（用于崩溃提示只在跃变时弹一次）
   const MONKEY_PCT_KEYS = [
     ["monkeyPctTouch", "touch"], ["monkeyPctMotion", "motion"],
-    ["monkeyPctNav", "nav"], ["monkeyPctMajornav", "majornav"],
-    ["monkeyPctSyskeys", "syskeys"], ["monkeyPctAppswitch", "appswitch"],
+    ["monkeyPctPinchzoom", "pinchzoom"], ["monkeyPctTrackball", "trackball"],
+    ["monkeyPctPermission", "permission"], ["monkeyPctNav", "nav"],
+    ["monkeyPctMajornav", "majornav"], ["monkeyPctSyskeys", "syskeys"],
+    ["monkeyPctAppswitch", "appswitch"], ["monkeyPctFlip", "flip"],
+    ["monkeyPctAnyevent", "anyevent"], ["monkeyPctRotation", "rotation"],
   ];
+  // 日志等级下拉的显示值 = -v 个数（简单0/一般1/详细2/最详细3），
+  // 后端 log_level 档位映射 simple/normal/detail 由 verbose 已覆盖，这里直接透传 verbose。
 
   function monkeyIsAppMode() {
     return !!(els.monkeyModeApp && els.monkeyModeApp.checked);
@@ -4715,6 +4731,10 @@
       ignore_timeouts: !!(els.monkeyIgnoreTimeouts && els.monkeyIgnoreTimeouts.checked),
       ignore_security: !!(els.monkeyIgnoreSecurity && els.monkeyIgnoreSecurity.checked),
       monitor_native_crashes: !!(els.monkeyMonitorNative && els.monkeyMonitorNative.checked),
+      // 新增：按时长（分钟）运行 / 同步 logcat 抓取（追加在既有参数之后，兼容旧调用）
+      run_minutes: (els.monkeyMinutes && els.monkeyMinutes.value || "").trim(),
+      logcat: !(els.monkeyLogcat && !els.monkeyLogcat.checked),
+      save_dir: saveDir(),
     };
   }
 
@@ -4783,6 +4803,24 @@
       els.monkeyOutput.textContent = (main.output || []).join("\n");
       els.monkeyOutput.scrollTop = els.monkeyOutput.scrollHeight;
     }
+    // 日志落盘路径：分段日志 / 崩溃即时文件 / 同步 logcat，随状态显示。
+    if (els.monkeyLogPaths) {
+      const hasPaths = !!(main.log_dir || main.incident_file ||
+        main.logcat_file || (main.log_files && main.log_files.length));
+      els.monkeyLogPaths.hidden = !hasPaths;
+      if (hasPaths) {
+        if (els.monkeyLogDir) els.monkeyLogDir.textContent = main.log_dir || "—";
+        if (els.monkeyIncidentFile) els.monkeyIncidentFile.textContent = main.incident_file || "—";
+        if (els.monkeyLogcatFile) {
+          els.monkeyLogcatFile.textContent = main.logcat_ok
+            ? (main.logcat_file || "—") : "未启用/失败";
+        }
+        if (els.monkeyLogFiles) {
+          els.monkeyLogFiles.textContent = (main.log_files || [])
+            .map((p) => String(p).split(/[\\/]/).pop()).join("、") || "—";
+        }
+      }
+    }
     // 结束且发现崩溃 / ANR：只在「运行中→结束」这一次跃变时提示。
     // 后端每 0.8s 广播一次状态，若每帧都弹会刷屏；跃变判断保证只弹一次。
     if (wasRunning && !nowRunning && ((main.crashes || 0) > 0 || (main.anrs || 0) > 0)) {
@@ -4803,11 +4841,19 @@
     if (monkeyIsAppMode() && !params.packages.length) {
       return pushStatus("warn", "⚠ 请先勾选至少一个应用，或切换到「全系统」模式。");
     }
+    // 事件数与时长二选一：两个都空时早退，给出明确提示（后端也会校验，这里省一次往返）。
+    if (!String(params.event_count || "").trim() &&
+        !String(params.duration || "").trim() &&
+        !String(params.run_minutes || "").trim()) {
+      return pushStatus("warn", "⚠ 请填写「事件数」或「运行时长(分钟)/定时(秒)」之一。");
+    }
     setMonkeyRunning(true);  // 乐观置按钮态，后端事件为最终对账
     const res = await callApi(api.monkey_start(null, params.packages, params.event_count,
       params.throttle, params.seed, params.verbose, params.pct,
       params.ignore_crashes, params.ignore_timeouts, params.ignore_security,
-      params.monitor_native_crashes, false, params.duration));
+      params.monitor_native_crashes, false, params.duration,
+      // 新增参数追加在既有 13 个之后：log_level / run_minutes / logcat / buffers / save_dir
+      null, params.run_minutes, params.logcat, [], params.save_dir));
     if (!res) { setMonkeyRunning(false); return; }
     if (res.ok === false) {
       setMonkeyRunning(false);
@@ -10748,6 +10794,20 @@
     if (els.monkeyModeApp) els.monkeyModeApp.addEventListener("change", () => { syncMonkeyMode(); renderMonkeyPicked(); });
     if (els.monkeyModeAll) els.monkeyModeAll.addEventListener("change", () => { syncMonkeyMode(); renderMonkeyPicked(); });
     if (els.monkeyLoad) els.monkeyLoad.addEventListener("click", loadMonkeyPackages);
+    // 全选 / 取消全选：只作用于当前搜索过滤出的可见应用，避免误选被过滤项。
+    if (els.monkeySelectAll) els.monkeySelectAll.addEventListener("click", () => {
+      const q = String(els.monkeySearch ? els.monkeySearch.value : "").trim().toLowerCase();
+      const shown = monkeyPackages.filter((p) => !q || p.toLowerCase().indexOf(q) >= 0);
+      if (!shown.length) return;
+      const allChecked = shown.every((p) => monkeySelected.indexOf(p) >= 0);
+      if (allChecked) {
+        monkeySelected = monkeySelected.filter((p) => shown.indexOf(p) < 0);
+      } else {
+        shown.forEach((p) => { if (monkeySelected.indexOf(p) < 0) monkeySelected.push(p); });
+      }
+      renderMonkeyList();
+      renderMonkeyPicked();
+    });
     if (els.monkeySystem) els.monkeySystem.addEventListener("change", loadMonkeyPackages);
     if (els.monkeySearch) els.monkeySearch.addEventListener("input", renderMonkeyList);
     if (els.monkeyStart) els.monkeyStart.addEventListener("click", startMonkey);
