@@ -404,23 +404,27 @@ class PipeMirror:
         player = self._player
         if player is None:
             return
+        # 关 pipe 必须放在 finally：terminate/poll 抛异常时若直接 return，父进程
+        # 持有的 stdin/stderr 句柄就漏了（Windows 上反复中断重连可耗尽句柄）。
+        # 正常路径只在这里关一次，不再于分支里重复调用。
         try:
-            if player.poll() is not None:
-                self._close_player_pipes(player)
+            try:
+                if player.poll() is not None:
+                    return
+                player.terminate()
+            except Exception:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
                 return
-            player.terminate()
-        except Exception:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
-            return
-        try:
-            player.wait(timeout=wait)
-        except Exception:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
-            with contextlib.suppress(Exception):
-                player.kill()
-            # kill 只发信号、不回收进程表项：不 wait 会留下僵尸进程与句柄。
-            # 与 file_service._kill_proc / logcat_service._terminate 的做法一致。
-            with contextlib.suppress(Exception):
-                player.wait(timeout=3)
-        self._close_player_pipes(player)
+            try:
+                player.wait(timeout=wait)
+            except Exception:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
+                with contextlib.suppress(Exception):
+                    player.kill()
+                # kill 只发信号、不回收进程表项：不 wait 会留下僵尸进程与句柄。
+                # 与 file_service._kill_proc / logcat_service._terminate 的做法一致。
+                with contextlib.suppress(Exception):
+                    player.wait(timeout=3)
+        finally:
+            self._close_player_pipes(player)
 
     def _close_player_pipes(self, player):
         """关播放器的 stdin / stderr pipe：player 进程死掉后父进程的句柄靠

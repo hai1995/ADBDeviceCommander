@@ -36,6 +36,24 @@ def _new_incident(kind, line):
     return {"kind": kind, "lines": [line]}
 
 
+def classify_line(line):
+    """判定一行输出是否为崩溃 / ANR 头标记，返回 ``"crash"|"anr"|None``。
+
+    这是全模块**唯一**的头标记判定口径：报告提取（``extract_incidents``）、
+    即时落盘（``core.monkey_log.IncidentWriter``）与运行统计（worker 的
+    crashes/anrs 计数）必须共用它，否则同一场测试会出现「报告顶部写崩溃 1 次、
+    下方崩溃栈却有 2 段」的自相矛盾。用 search 而非 match：FATAL EXCEPTION
+    常带 logcat 时间戳前缀；``//\\s*CRASH:`` 兼容 `//CRASH:` / `//  CRASH:` 等
+    空格变体；``ANR in\\b`` 连行尾单独的 `ANR in` 也能识别。
+    """
+    text = str(line)
+    if _CRASH_HEAD.search(text):
+        return "crash"
+    if _ANR_HEAD.search(text):
+        return "anr"
+    return None
+
+
 def extract_incidents(output):
     """从输出行列表里摘出崩溃栈 / ANR 段落。
 
@@ -46,8 +64,7 @@ def extract_incidents(output):
     cur = None
     for raw in (output or []):
         line = str(raw)
-        head = "crash" if _CRASH_HEAD.search(line) else (
-            "anr" if _ANR_HEAD.search(line) else None)
+        head = classify_line(line)
         if head:
             if cur is not None:
                 incidents.append(cur)

@@ -807,3 +807,43 @@ def test_pipe_stop_waits_killed_procs_and_clears_refs(monkeypatch):
     assert all(p.waited for p in factory.players), "被杀播放器未 wait"
     # 会话引用被清空，Popen 对象可被回收
     assert m._adb_proc is None and m._player is None
+
+
+def test_close_player_closes_pipes_even_when_terminate_raises(monkeypatch):
+    """_close_player 的 try/finally 保证：terminate 抛异常也关播放器 pipe。
+
+    docstring 承诺「terminate → 等待 → kill → 关 pipe」，但旧实现在
+    terminate/poll 抛异常的 except 分支直接 return，跳过了关 pipe，父进程
+    持有的 stdin/stderr 句柄泄漏（Windows 反复中断重连会耗尽句柄）。
+    """
+    class _ClosableStream:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    class _TerminateRaisesProc:
+        def __init__(self):
+            self.stdin = _ClosableStream()
+            self.stderr = _ClosableStream()
+            self.returncode = 0
+
+        def poll(self):
+            return None  # 仍活着
+
+        def terminate(self):
+            raise OSError("terminate 失败")
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            pass
+
+    m = svc.PipeMirror("adb", "S1", "ffplay", "/bin/ffplay")
+    player = _TerminateRaisesProc()
+    m._player = player
+    m._close_player()
+    assert player.stdin.closed is True, "terminate 异常时 stdin 未关闭"
+    assert player.stderr.closed is True, "terminate 异常时 stderr 未关闭"

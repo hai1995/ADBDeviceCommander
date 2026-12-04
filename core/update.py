@@ -292,15 +292,15 @@ def feed_url_allowed(url: str) -> bool:
 
 
 def _http_get(url: str, timeout: int):
-    # 纵深防御：即使调用方绕过 check() 直接传危险 URL，这里也不发请求。
-    if not feed_url_allowed(url):
-        raise ValueError("不安全的更新源地址（仅允许 http/https 且非回环/元数据地址）")
     """默认取数实现：返回 (HTTP 状态码, 响应正文)。
 
     只用标准库（打包体积不增加，也不需要为一次 GET 引入 requests）。
     4xx/5xx 不当异常抛——状态码本身就是要做分支判断的信息；
     网络层失败（DNS / 连接 / 超时）才抛，由 check() 统一翻译。
     """
+    # 纵深防御：即使调用方绕过 check() 直接传危险 URL，这里也不发请求。
+    if not feed_url_allowed(url):
+        raise ValueError("不安全的更新源地址（仅允许 http/https 且非回环/元数据地址）")
     # urllib.request 在这里才导入，不放模块顶层：本模块被 backend.controller 在
     # **启动路径**上导入（只为拿 FEEDS / CHECK_INTERVAL_S 这些常量），而
     # `import urllib.request` 会连带拉起 http.client / email / ssl 一串东西

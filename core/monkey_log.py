@@ -19,6 +19,10 @@ import os
 import re
 
 from core.longpath import long_path
+from core.monkey_report import classify_line
+
+# 崩溃 / ANR 头标记的唯一判定口径（classify_line）与报告提取、运行统计共用，
+# 三处不再各写一份正则，避免口径漂移（monkey_report 不反向依赖本模块，无循环导入）。
 
 # 默认每段上限：2000 行 / 2 MiB，先到者切段。真机 Monkey 每小时几百 MB 输出，
 # 这个粒度既不会频繁建文件，单段也能被记事本直接打开。
@@ -27,10 +31,8 @@ DEFAULT_MAX_BYTES = 2 * 1024 * 1024
 
 _SAFE_RE = re.compile(r"[^A-Za-z0-9_.-]+")
 
-# 崩溃 / ANR 头标记（与 core.monkey_report 对齐：FATAL EXCEPTION 常带 logcat
-# 时间戳前缀，用 search；这里只做「是否进入 incident」的增量判断）。
-_CRASH_HEAD = re.compile(r"//\s*CRASH:|FATAL EXCEPTION")
-_ANR_HEAD = re.compile(r"//\s*NOT RESPONDING:|ANR in\b")
+# 崩溃 / ANR 头标记判定复用 core.monkey_report.classify_line（见顶部导入），
+# 本模块只保留「一段 incident 何时结束」的边界正则。
 _BOUNDARY = re.compile(
     r"^\s*(//\s*(CRASH|NOT RESPONDING)\b"
     r"|//\s*Monkey finished"
@@ -122,11 +124,9 @@ class IncidentWriter:
 
     def feed(self, line):
         text = str(line)
-        if _CRASH_HEAD.search(text):
-            self._start("crash", text)
-            return True
-        if _ANR_HEAD.search(text):
-            self._start("anr", text)
+        head = classify_line(text)
+        if head:
+            self._start(head, text)
             return True
         if self._in_incident:
             if _BOUNDARY.match(text):

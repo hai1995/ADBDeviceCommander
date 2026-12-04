@@ -334,10 +334,14 @@ class MonkeyMixin:
                     m = _EVENTS_RE.search(line)
                     if m:
                         run["events"] = int(m.group(1))
-                    # 两条 crash 线索各算一次；同一条崩溃通常只出现一次标记。
-                    if "// CRASH:" in line or "FATAL EXCEPTION" in line:
+                    # 计数与报告提取 / 即时落盘共用 monkey_report.classify_line
+                    # 这一套判定口径：旧实现用字符串包含（"// CRASH:" / "ANR in "），
+                    # 漏掉 //CRASH:（无空格）、行尾 ANR in 等变体，导致报告顶部
+                    # 「崩溃 N 次」小于下方 extract_incidents 摘出的段数，自相矛盾。
+                    kind = monkey_report.classify_line(line)
+                    if kind == "crash":
                         run["crashes"] += 1
-                    if "// NOT RESPONDING:" in line or "ANR in " in line:
+                    elif kind == "anr":
                         run["anrs"] += 1
                 now = time.time()
                 if now - last_push >= _PUSH_INTERVAL:

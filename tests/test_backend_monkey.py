@@ -563,3 +563,34 @@ def test_auto_report_once_per_run(api, monkeypatch, tmp_path):
     # 幂等：重复调用不改路径、不新建副本
     assert api._auto_write_report("A1", run["token"]) == first
     assert not os.path.exists(os.path.join(run["log_dir"], "report_2.txt"))
+
+
+def test_worker_count_matches_incident_extraction_on_header_variants(api, monkeypatch, tmp_path):
+    """[计数口径统一] 空格/行尾变体的头标记，计数与报告提取必须一致。
+
+    旧实现 worker 用字符串包含（"// CRASH:" / "ANR in "），漏掉 //CRASH:（无空格）、
+    //  CRASH:（多空格）、行尾 ANR in 等；而 monkey_report.extract_incidents 用正则
+    能识别它们，导致报告顶部「崩溃 N 次」小于下方「崩溃栈 M 段」。修复后三处共用
+    classify_line，计数与提取口径一致。
+    """
+    from core import monkey_report as mr
+
+    lines = [
+        "//CRASH: com.no_space",          # 无空格变体
+        "  at com.no_space.Main.run",
+        "//  CRASH: com.two_space",        # 双空格变体
+        "  at com.two_space.Main.run",
+        "ANR in",                          # 行尾无包名变体
+        "  Reason: waiting",
+        "Events injected: 10",
+    ]
+    monkeypatch.setattr(api, "_default_save_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(ctrl.subprocess, "Popen",
+                        lambda *a, **k: _FakeProc(lines, code=0))
+    api.monkey_start("A1", packages=[], event_count=10)
+    run = _wait_done(api, "A1")
+    incidents = mr.extract_incidents(run["output"])
+    n_crash = sum(1 for i in incidents if i["kind"] == "crash")
+    n_anr = sum(1 for i in incidents if i["kind"] == "anr")
+    assert run["crashes"] == n_crash == 2, (run["crashes"], n_crash)
+    assert run["anrs"] == n_anr == 1, (run["anrs"], n_anr)

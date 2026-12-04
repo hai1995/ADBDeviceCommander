@@ -96,3 +96,16 @@ def test_build_report_empty():
     text = mr.build_report([])
     assert "设备数量：0" in text
     assert "合计：崩溃 0 次 / ANR 0 次" in text
+
+
+def test_classify_line_variants():
+    """classify_line 是崩溃/ANR 判定的唯一口径：标准与变体都要识别。"""
+    assert mr.classify_line("// CRASH: com.foo") == "crash"
+    assert mr.classify_line("//CRASH: com.foo") == "crash"        # 无空格
+    assert mr.classify_line("//  CRASH: com.foo") == "crash"      # 多空格
+    assert mr.classify_line("12-03 E AndroidRuntime: FATAL EXCEPTION: main") == "crash"
+    assert mr.classify_line("// NOT RESPONDING: com.bar") == "anr"
+    assert mr.classify_line("ANR in com.bar") == "anr"
+    assert mr.classify_line("ANR in") == "anr"                    # 行尾无包名
+    assert mr.classify_line("Events injected: 3") is None
+    assert mr.classify_line("  at com.foo.Main.run") is None

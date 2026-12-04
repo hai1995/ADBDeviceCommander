@@ -9783,3 +9783,34 @@ Python 版本号保持 `2026.1204.2015` 不变。
 - 用严格状态机验证 `adc_mf_sink.cpp/.h` 的块/行注释与字符串均正常闭合（END_STATE=code，
   无异常），确认注释改动未引入 `*/` 提前闭合之类的语法坑。
 - 版本、DLL 指纹均未变，无需 CI 重编 native。
+
+---
+
+## 2026-12-04 Monkey 统计 / 投屏资源 / 更新文档 修复（版本 2026.1204.2215）
+
+本轮继续审查此前未覆盖的功能模块，修 3 处真实缺陷 + 1 处文档瑕疵。
+
+1. `core/monkey_report.py` / `core/monkey_log.py` / `backend/controllers/monkey.py`
+   —— **Monkey 崩溃/ANR 统计口径不一致**。worker 计数用字符串包含（`"// CRASH:"`
+   / `"ANR in "`），而报告提取（`extract_incidents`）与即时落盘（`IncidentWriter`）
+   用正则（`//\s*CRASH:` / `ANR in\b`）。`//CRASH:`（无/多空格）、行尾 `ANR in`
+   等变体被正则识别却不被字符串计数，报告顶部「崩溃 N 次」会小于下方摘出的
+   崩溃栈段数，自相矛盾。修复：在 `monkey_report` 暴露唯一判定 `classify_line()`，
+   三处共用，彻底消除口径漂移。
+2. `backend/mirror_service.py`（`_close_player`）—— **异常路径漏关播放器 pipe**。
+   docstring 承诺「terminate → 等待 → kill → 关 pipe」，但 terminate/poll 抛异常的
+   except 分支直接 return，跳过了 `_close_player_pipes()`，父进程持有的 stdin/stderr
+   句柄泄漏（Windows 反复中断重连会耗尽句柄）。修复：把关 pipe 放进 finally，
+   任何路径都执行，正常路径仍只关一次。
+3. `core/update.py`（`_http_get`）—— docstring 写在安全校验语句之后，导致
+   `__doc__` 为 None、说明与代码错位。移到函数首行（校验顺序不变，仍在发请求前）。
+
+防复发：新增 3 个回归用例——`test_classify_line_variants`（变体判定）、
+`test_worker_count_matches_incident_extraction_on_header_variants`（计数与提取一致）、
+`test_close_player_closes_pipes_even_when_terminate_raises`（异常路径关 pipe）。
+
+验证：
+- 全量 1942 passed / 1 skipped（较上轮 1939 多 3 例即新增用例）；
+  `ruff check .` + `pyflakes` 全绿。
+- 版本号 2026.1204.2015 → 2026.1204.2215，README 标题同步。
+- 均为 Python 侧改动，native 未动、DLL 指纹不变、无需重编。
