@@ -411,3 +411,84 @@ def test_teardown_reports_silent_video_when_mic_off(monkeypatch, tmp_path):
     api2.screen_record_stop()
     saved2 = [t for lvl, t in statuses2 if lvl == "ok" and t.startswith("✓ SER1")]
     assert saved2 and all("带声视频" in t for t in saved2), saved2
+
+
+def test_stop_waits_logcat_drain_before_packaging(monkeypatch, tmp_path):
+    """停止路径必须等 logcat 抓取真正落盘后才收尾/打包（收尾竞态修复）。
+
+    真机隐患：LogcatCapture.stop() 只置停止请求并终止 adb，真正关闭文件句柄
+    与写 facts 在抓取 worker 的 finally。旧实现 stop 后直接打包：
+      * Windows 上 txt 句柄未关 → _zip_paths 打不开 → 打包失败；
+      * capture_facts 尚未写入 → coverage 判定读到空 facts。
+    取消路径原本就等了，停止路径漏等。本测试锁定：stop_all（native 收尾）
+    发生前必须完成至少一次探活，且探活最终返回 False（落盘完成）。
+    """
+    api, _ = _api_with_status(monkeypatch, tmp_path)
+    fake = FakeMFCapture(available=True)
+    fake.started = {"SER1": str(tmp_path / "tmp_SER1.mp4")}  # 让 stop_all 产出成片
+    api.mf_capture = fake
+
+    events = []
+
+    class DrainLogcat:
+        def __init__(self):
+            self.probes = 0
+
+        def stop(self, s, zip_on_stop=True):
+            events.append("logcat_stop")
+
+        def is_running(self, s):
+            events.append("is_running")
+            self.probes += 1
+            return self.probes < 3       # 前两次仍在写，第三次落盘完成
+
+        def capture_facts(self, s):
+            return {}
+
+    drain = DrainLogcat()
+    api.logcat_capture = drain
+
+    orig_stop_all = fake.stop_all
+
+    def stop_all_checked():
+        events.append("stop_all")
+        assert drain.probes >= 3, "stop_all 前未等 logcat 落盘完成"
+        return orig_stop_all()
+
+    fake.stop_all = stop_all_checked
+
+    import backend.controllers.record as rec_mod
+    monkeypatch.setattr(rec_mod, "path_exists", lambda p: True)
+
+    log = tmp_path / "logcat_SER1.txt"
+    log.write_text("line\n", encoding="utf-8")
+    api._rec_session = {
+        "ts": "20261204_190000", "dir": str(tmp_path), "with_zip": False,
+        "mf": True, "videos": {}, "mic_path": None, "mic_started": False,
+        "devaudio": {}, "logcat_captures": {"SER1": str(log)},
+        "pointer_location_prev": {}, "show_touches_prev": {},
+    }
+    res = api.screen_record_stop()
+    assert res["ok"] is True, res
+    assert events[0] == "logcat_stop", events
+    assert "is_running" in events and "stop_all" in events, events
+
+
+def test_stop_logcat_captures_respects_timeout(monkeypatch, tmp_path):
+    """探活一直为真时按超时上限返回，不永久卡住「停止」。"""
+    import time
+    api = _api(monkeypatch, tmp_path)
+
+    class Stuck:
+        def stop(self, s, zip_on_stop=True):
+            pass
+
+        def is_running(self, s):
+            return True
+
+    api.logcat_capture = Stuck()
+    t0 = time.monotonic()
+    done = api._stop_logcat_captures({"logcat_captures": {"SER1": "x"}},
+                                     timeout_s=0.2)
+    assert done is False, "超时后应返回 False 而不是假装完成"
+    assert time.monotonic() - t0 < 1.5, "超时后应退出，不能死循环"

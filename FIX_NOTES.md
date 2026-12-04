@@ -1,5 +1,16 @@
 # 修复说明
 
+- **录屏停止收尾竞态修复（最新一轮）**：继续审查发现一处真实竞态 —— `LogcatCapture.stop()`
+  是**异步**的：只置停止请求 + 终止 adb 进程，真正关闭 txt 文件句柄、写 `capture_facts`
+  都在抓取 worker 的 `finally`（`logcat_service.py`）。而停止路径 `_mf_teardown` 调用 `stop()`
+  后**不等落盘就直接打包**：① Windows 上 txt 句柄未关 → `_zip_paths` 打不开 → 用户勾了
+  「打包」却拿不到 zip；② facts 尚未写入 → `_logcat_coverage_notes` 读到空 facts，日志覆盖
+  完整性判断全部失效。取消路径 `_mf_discard` 原本就等了，两条路径行为不一致。
+  修复：抽出 `_stop_logcat_captures()`（stop + 轮询 `is_running()` 直到落盘，带 8s 超时上限），
+  停止/取消两条路径共用，杜绝"停止后卡死"的同时保证打包与删除都在句柄关闭后进行。
+  新增 2 项回归测试（打包前必须等落盘、探活超时不卡死）。全量 1937 passed / 1 skipped，
+  静态检查全绿。版本号 2026.1204.1909 → 2026.1204.1946。本轮未改 native，无需重编 DLL。
+
 - **带声录制健壮性增强（v38，最新一轮）**：用户提出「带声视频是核心功能」，要求给出
   4 声道麦克风之外的可落地方案。v37 的手动按索引均值折叠（`L=(0+2)/2`、`R=(1+3)/2`）
   只是"能录出声"，但对真机「双麦 + 双参考通道」阵列麦会把参考通道当人声混进去，音质发闷。
@@ -9650,3 +9661,44 @@ perf 快照（islice 增量）、后端 `stop_monitors` 两阶段停止等**此�
   标准矩阵 opt-in、就绪后置位、诊断接口），并同步改写 5 项 v37 断言；51 项全过。
 - 全量 1935 passed / 1 skipped；`pyflakes` + `ruff check .` 全绿。
 - 版本号 2026.1204.1753 → 2026.1204.1909；指纹 v37 → v38，须 CI 重编 DLL。
+
+
+## 2026-12-04 录屏停止收尾竞态：logcat 异步落盘未完成就打包 / 判完整性
+
+现象（审查发现，非用户实报）：停止录屏的收尾链路里，logcat 抓取是异步停止的，但打包
+与完整性判定发生在它落盘之前。
+
+根因：
+- `LogcatCapture.stop()` 只置 `_stopreq` 并 `_terminate(proc)` 立刻返回；`txt` 的
+  `f.close()`、`_facts[serial]` 的写入（lines / data_gap / error）都在 `_worker` 的
+  `finally` 里，由后台线程稍后完成。
+- `_mf_teardown` 旧实现：`stop(logcat)` → `mf_capture.stop_all()`（native 收尾，耗秒级）
+  → 遍历 `logcat_captures` 把 txt 加入 files → `_zip_paths(files, z)` 打包 → 上层
+  `_push_logcat_notes` → `_logcat_coverage_notes` 读 `capture_facts()`。
+  没有任何一步等 logcat worker 结束。
+  - Windows 上 txt 句柄未关时 zip 打不开该文件 → 打包失败（源码 1240 行注释本身就
+    写了「关文件句柄（之后才打包/量大小）：Windows 上开着的句柄会让 zip 失败」，但
+    录屏收尾这条路径绕过了它）。
+  - `_logcat_coverage_notes` 读到的 facts 是 `start()` 时初始化的空壳（lines=0、
+    error=""），「抓取起点是否晚于录制 / 是否真的断流 / 兼容模式」这些进程侧事实
+    全部拿不到，只能给出模糊提示。
+- 对照取消路径 `_mf_discard` 原本就有 `for _ in range(20): ... if not any(is_running):
+  break` 的等待 —— 说明这个必要性是被认可的，只是停止路径漏了。
+
+修复（`backend/controllers/record.py`）：
+- 新增 `_stop_logcat_captures(sess, timeout_s=8.0)`：先逐台 `stop(zip_on_stop=False)`，
+  再轮询 `is_running()` 直到全部转 False；探活异常视为已停（避免卡死），带 8s 超时上限
+  （设备掉线时 adb logcat 可能迟迟不退出，绝不能让「停止」永久卡住 UI）。
+- `_mf_teardown` 在 `stop_all()` 之前调用它：等 logcat 落盘后再收尾、打包、判完整性。
+- `_mf_discard` 复用同一方法替代原本的 20×0.1s 循环：取消要删 txt，同样必须等句柄
+  关闭，否则 Windows 上 `os.remove` 因占用失败、误报「未能删除」。
+
+验证：
+- 新增 2 项用例（`test_backend_record_mf_path.py`）：
+  `test_stop_waits_logcat_drain_before_packaging` 用会 "前两次 is_running=True、第三次
+  False" 的替身，断言 `stop_all` 发生前至少探活 3 次（即确实等到落盘才打包）；
+  `test_stop_logcat_captures_respects_timeout` 用恒 True 替身，断言 0.2s 超时后按时返回
+  False、不死循环。
+- 全量 1937 passed / 1 skipped；`pyflakes` + `ruff check .` 全绿。
+- 本轮仅 Python 侧改动，`native` 未动、指纹保持 `mf-20261204-engineremix-v38`，
+  无需 CI 重编 DLL；版本号 2026.1204.1909 → 2026.1204.1946。

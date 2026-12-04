@@ -218,12 +218,55 @@ class RecordMixin:
             pass
         return None
 
+    def _stop_logcat_captures(self, sess, timeout_s=8.0):
+        """停止本次录制配套的 logcat 抓取，**并等待 worker 真正落盘收尾**。
+
+        `LogcatCapture.stop()` 是异步的：它只置停止请求 + 终止 adb 进程，真正
+        关闭文件句柄、写 facts 都在抓取 worker 的 `finally` 里（见
+        logcat_service.py 的 _worker finally）。因此停止之后必须等到
+        `is_running()` 变 False 才能碰那个 txt：
+
+          * Windows 上 txt 句柄还开着 → `_zip_paths` 打不开该文件 → 打包失败，
+            用户勾了「打包」却只拿到散落的文件；
+          * `capture_facts()` 尚未写入 → `_logcat_coverage_notes` 读到空 facts，
+            把「抓取起点 / 是否断流」的事实判断全丢掉，只能给出模糊提示。
+
+        取消路径（_mf_discard）原本就等了，停止路径却直接打包 —— 同一件事两条
+        路径行为不一致。这里抽成共用方法，两条路径都走，且有超时上限：设备
+        掉线时 adb logcat 可能迟迟不退出，绝不能让「停止」永久卡住 UI。
+
+        返回实际等待是否全部结束（供测试与诊断用，调用方不依赖）。
+        """
+        serials = list((sess.get("logcat_captures") or {}).keys())
+        if not serials:
+            return True
+        for s in serials:
+            with contextlib.suppress(Exception):
+                self.logcat_capture.stop(s, zip_on_stop=False)
+        deadline = time.monotonic() + timeout_s
+        while True:
+            def _any_running():
+                for s in serials:
+                    try:
+                        if self.logcat_capture.is_running(s):
+                            return True
+                    except Exception:  # noqa: BLE001  探活失败视为已停，避免卡死
+                        continue
+                return False
+            if not _any_running():
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
+
     def _mf_teardown(self, sess):
         """同源录制收尾：停 native 会话 → logcat → 打包，返回 (文件列表, zip)。"""
         self._restore_overlays(sess)
-        for s in list(sess.get("logcat_captures", {}).keys()):
-            with contextlib.suppress(Exception):
-                self.logcat_capture.stop(s, zip_on_stop=False)
+        # [收尾竞态修复] 先停 logcat 并**等它落盘**，再停 native、再打包。
+        # 否则 Windows 上 txt 句柄未关会让 _zip_paths 失败，coverage 判定也会
+        # 读到尚未写入的 facts。native 收尾（stop_all）本身耗秒级，与其等等
+        # 落盘并行意义不大，故放在最前面串行等待。
+        self._stop_logcat_captures(sess)
         results = self.mf_capture.stop_all()   # {serial: ([路径], 错误)}
         files = []
         # [真失败根治 v28] 视频成片与 logcat 等附带文件分开记：完成提示必须按
@@ -267,14 +310,9 @@ class RecordMixin:
         self._restore_overlays(sess)
         self.mf_capture.cancel_all()
         candidates = list((sess.get("logcat_captures") or {}).values())
-        for s in list((sess.get("logcat_captures") or {}).keys()):
-            with contextlib.suppress(Exception):
-                self.logcat_capture.stop(s, zip_on_stop=False)
-        for _ in range(20):
-            if not any(self.logcat_capture.is_running(s) for s in
-                       (sess.get("logcat_captures") or {})):
-                break
-            time.sleep(0.1)
+        # 与停止路径共用同一套「停 + 等落盘」：取消要删 txt，同样必须等句柄
+        # 关闭，否则 Windows 上 os.remove 会因文件占用失败、误报「未能删除」。
+        self._stop_logcat_captures(sess)
         removed, kept, total = self._delete_files(candidates)
         return removed, kept, total
 
