@@ -210,7 +210,7 @@ def test_wasapi_float_converted_to_pcm16():
     # 采集循环里统一走 convert_to_pcm16（float32 转换 + 位深判定 + 声道下混一次成型）
     loop = src[src.index("HRESULT capture_until_change"):
                src.index("std::atomic<bool> running_, stop_;")]
-    assert "convert_to_pcm16(data, n, src_channels, src_bits" in loop
+    assert "convert_to_pcm16(data, n, loop_src_ch, loop_src_bits" in loop
     assert "AUDCLNT_BUFFERFLAGS_SILENT" in loop
     # 不支持的源位深必须落到静音降级分支，而不是把错位深字节直接喂 AAC
     assert "unsupported_src_.store(true)" in loop
@@ -232,13 +232,13 @@ def test_wasapi_multichannel_downmixed_to_aac_supported():
     assert "src_ch == 1 || src_ch == 2 || src_ch == 6" in fn, "1/2/6 原样保留"
     assert "return 2;" in fn, "4/8… 下混为立体声"
     # ② 两处上报点（capture_loop 的预读 + capture_until_change 的正式读）都必须下混
-    assert "channels_ = aac_out_channels((int)f->nChannels);" in src
+    assert "channels_ = report_ch;" in src
     assert "channels_ = out_ch;" in src
     assert "const int out_ch = aac_out_channels(src_channels);" in src
     # ③ 静音帧与降级帧的 PCM 长度也按下混后的声道数
     loop = src[src.index("HRESULT capture_until_change"):
                src.index("std::atomic<bool> running_, stop_;")]
-    assert "(size_t)n * (size_t)out_ch * 2" in loop
+    assert "(size_t)n * (size_t)loop_out_ch * 2" in loop
     assert "(size_t)src_channels * 2" not in loop, "不得再按源声道数打包 PCM"
 
 
@@ -247,7 +247,7 @@ def test_downmix_averages_instead_of_summing():
     src = _cpp()
     fn = src[src.index("static bool convert_to_pcm16"):
              src.index("/* 订阅者：每个 RecordSession 一个")]
-    assert "acc += v;" in fn and "if (n > 1) acc /= (float)n;" in fn
+    assert "acc += read_pcm_sample" in fn and "if (n > 1) acc /= (float)n;" in fn
     # 源声道按 out_ch 步进折叠；起点用 c%src_ch 覆盖"目标多于源"的情形
     assert "for (int s = c % src_ch; s < src_ch; s += out_ch)" in fn
     # 落盘走 memcpy：vector<unsigned char> 的缓冲区不保证 short 对齐
@@ -301,8 +301,8 @@ def test_mic_format_reports_pcm16():
     """回读给 Python 的麦克风格式必须报告 16-bit（与采集写入、AAC 输入一致），
     声道数必须是**下混后**的值（见 test_wasapi_multichannel_downmixed_to_aac_supported）。"""
     src = _cpp()
-    assert "rate_ = f->nSamplesPerSec; bits_ = 16;" in src
-    assert "channels_ = aac_out_channels((int)f->nChannels);" in src
+    assert "rate_ = (want_rate_ > 0) ? want_rate_ : (int)f->nSamplesPerSec;" in src
+    assert "channels_ = report_ch;" in src
     assert "rate_ = fmt->nSamplesPerSec; bits_ = 16; channels_ = out_ch;" in src
 
 
@@ -732,20 +732,19 @@ def test_finalize_stops_producer_then_drains_bounded():
     assert "drain_audio_queued() == 0" in code, "队列见底即提前退出"
 
 
-def test_build_id_v37():
-    """native 指纹升到 v37，真机据此确认整包含 v24~v37 全部录制/收尾修复。
+def test_build_id_v38():
+    """native 指纹升到 v38，真机据此确认整包含 v24~v38 全部录制/收尾修复。
 
-    v37 native 真语义改动（麦克风声道下混）：AAC 只接受 1/2/6 声道，WASAPI mix
-    format 的 4 声道阵列麦（真机 48000Hz/4 声道）必须下混为立体声后再上报/打包，
-    否则 Python 侧校验直接拒绝启动（整场录不了像）或按 4 声道声明 AAC 流
-    （Finalize 0xC00D4A45，无声坏片）。带声路径其余行为同 v36。
-    历史：v36 全走 MF（arate<=0 无音轨纯视频）；v35 收尾卡死根治（禁用 SinkWriter
-    默认节流 + 音频时间戳门控 + dropped_/queue_peak_ms_ 原子化）；v34 带外 phase
-    探针；v33 屏障不当唯一判据；v32 adb 自愈守卫；v31 stop_all 两阶段收尾；
-    v30 IDR 打 CleanPoint。
+    v38 native 真语义改动（WASAPI 目标格式下混）：优先让 audio engine 直接输出
+    48k/16bit/2ch（音频引擎内含波束成形 APO，比手动按索引均值折叠更可靠）；
+    目标格式被拒则重新 Activate 新 client 回退 v37 手动下混，保证带声不倒退。
+    历史：v37 4 声道阵列麦下混成立体声；v36 全走 MF（arate<=0 无音轨纯视频）；
+    v35 收尾卡死根治（禁用 SinkWriter 默认节流 + 音频时间戳门控 +
+    dropped_/queue_peak_ms_ 原子化）；v34 带外 phase 探针；v33 屏障不当唯一判据；
+    v32 adb 自愈守卫；v31 stop_all 两阶段收尾；v30 IDR 打 CleanPoint。
     """
     src = _cpp()
-    assert 'kBuildId = "mf-20261204-downmix-v37"' in src, "native 指纹须为 v37"
+    assert 'kBuildId = "mf-20261204-engineremix-v38"' in src, "native 指纹须为 v38"
 
 
 def test_no_audio_mode_skips_subscribe_stream_and_silence():
@@ -892,3 +891,75 @@ def test_flush_pending_au_detects_idr_nal_type5():
     call_block = code[call_start:]
     assert "is_keyframe" in call_block, (
         "is_keyframe 必须透传给 push_sample，不能算了不用")
+
+
+# ------------------------- v38：WASAPI 目标格式下混 --------------------------
+
+def test_v38_target_format_preferred_with_fallback():
+    """目标格式优先 + 被拒必须重新 Activate 新 client 回退。
+
+    异常路径必须覆盖：Initialize 每个 client 实例只能成功调用一次，目标格式
+    被拒后直接换格式重试会得到 AUDCLNT_E_ALREADY_INITIALIZED 而彻底无声。
+    """
+    src = _cpp()
+    fn = src[src.index("HRESULT capture_until_change"):
+             src.index("std::atomic<bool> running_, stop_;")]
+    assert "static bool build_target_format" in src
+    assert "build_target_format(want_rate_, want_bits_," in fn
+    assert "(WAVEFORMATEX*)&tgt, nullptr);" in fn, "目标格式须传给 Initialize"
+    assert "const bool engine_remix = SUCCEEDED(ihr);" in fn
+    assert "client->Release(); client = nullptr;" in fn, "回退前须释放旧 client"
+    assert "dur, 0, fmt, nullptr);" in fn, "回退路径须用设备原始 mix format"
+    # 两条路径都要上报格式（且值一致），否则 Python 按预读格式建流会错位
+    assert "rate_ = (int)tgt.Format.nSamplesPerSec; bits_ = 16;" in fn
+    assert "rate_ = fmt->nSamplesPerSec; bits_ = 16; channels_ = out_ch;" in fn
+
+
+def test_v38_standard_quad_downmix_is_opt_in():
+    """标准下混矩阵只在 mask 明确时启用，未知布局保持 v37 均值（不倒退）。"""
+    src = _cpp()
+    assert "static bool standard_quad_downmix" in src
+    fn = src[src.index("static bool standard_quad_downmix"):
+             src.index("/* 源 PCM（float32 / 16-bit）")]
+    assert "SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT |" in fn
+    assert "if (mask != quad) return false;" in fn
+    assert "const float norm = 1.0f / (1.0f + rear);" in fn, "权重须归一化防削顶"
+    convert = src[src.index("static bool convert_to_pcm16"):
+                  src.index("/* 订阅者：每个 RecordSession 一个")]
+    assert "standard_quad_downmix(channel_mask, src_ch, out_ch, mtx)" in convert
+    assert "if (w == 0.0f) continue;" in convert
+    # 掩码只在 EXTENSIBLE 且 cbSize 足够时读取，绝不越界读未初始化内存
+    assert "fmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE" in src
+    assert "fmt->cbSize >= (WORD)(sizeof(WAVEFORMATEXTENSIBLE)" in src
+
+
+def test_v38_engine_remix_diagnostic():
+    """暴露诊断接口，真机日志能确认走系统重混还是回退手动下混。"""
+    src = _cpp()
+    assert "std::atomic<bool> engine_remix_{false}" in src
+    assert "engine_remix_.store(false);" in src, "新一轮须重置，避免沿用上次路径"
+    assert 'extern "C" int adc_mic_engine_remix(void)' in src
+
+
+def test_v38_format_ready_only_after_capture_started():
+    """格式只在采集链路完全就绪后宣告有效，杜绝"虚假格式→无声坏片"。
+
+    GetService / SetEventHandle / Start 任一失败都必须提前 return，且不能
+    fmt_ready_.store(true)：否则 format() 返回格式、Python 建 AAC 流，但采集
+    线程根本没在写样本 → SinkWriter Finalize 报 0xC00D4A45。
+    """
+    src = _cpp()
+    fn = src[src.index("HRESULT capture_until_change"):
+             src.index("std::atomic<bool> running_, stop_;")]
+    # Start() 之后才置位
+    start_pos = fn.index("hr = client->Start();")
+    ready_pos = fn.index("fmt_ready_.store(true);")
+    assert start_pos < ready_pos, "fmt_ready_ 必须在 Start() 成功之后才置位"
+    # 三个失败分支都在置位之前
+    for marker in ("client->GetService(__uuidof(IAudioCaptureClient)",
+                   "if (!evt)", "client->SetEventHandle(evt)", "hr = client->Start();"):
+        assert fn.index(marker) < ready_pos, f"{marker} 失败分支须早于格式置位"
+    # run() 预读处不得再置位（设备变化瞬间宣告格式有效的老 bug）
+    run_fn = src[src.index("void capture_loop()"):src.index("HRESULT capture_until_change")]
+    run_code = "\n".join(ln.split("//")[0] for ln in run_fn.splitlines())
+    assert "fmt_ready_.store(true)" not in run_code, "设备预读处不得宣告格式有效"

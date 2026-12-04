@@ -164,7 +164,12 @@
 // 均值，不削顶），并把**下混后**的声道数报给 Python，保证声明格式 = 写入格式。
 // 采集循环的 float32→PCM16 与位深分支合并进 convert_to_pcm16()（一次成型，
 // 顺带消除"下混了却按原声道数打包"这类错位风险）。
-static const char* const kBuildId = "mf-20261204-downmix-v37";
+// v38: WASAPI 目标格式下混 —— v37 的手动下混按索引 (0+2)/2、(1+3)/2 猜通道排列，
+// 没读 dwChannelMask，对"双麦 + 双参考通道"阵列麦会把参考通道混进人声。现在优先
+// 让 audio engine 直接输出 48k/16bit/2ch 目标格式：它内置重采样/声道下混，阵列麦
+// 的波束成形 APO 就在这一层。目标格式被拒时自动回退 v37 路径（必须重新 Activate
+// 新 client，否则 AUDCLNT_E_ALREADY_INITIALIZED 彻底无声）。
+static const char* const kBuildId = "mf-20261204-engineremix-v38";
 
 extern "C" const char* adc_build_id(void) { return kBuildId; }
 
@@ -435,57 +440,119 @@ static int aac_out_channels(int src_ch) {
     return 2;                                                       // 4/8/… → 立体声
 }
 
-/* 源 PCM（float32 / 16-bit）→ PCM16 交错，必要时同时把声道数折到 out_ch。
+/* [v38] 用 Python mic_start 传入的目标格式构造 WAVEFORMATEXTENSIBLE。
  *
- * 下混规则：目标声道 c 取源声道 c%src_ch, c%src_ch+out_ch, … 的**均值**。
- *   * 4 声道（Windows 排列为 FL/FR/BL/BR）：L=(0+2)/2、R=(1+3)/2，后环绕按
- *     同名左右折叠，语音场景足够；
- *   * 取均值而非求和：多路同相叠加会削顶失真，均值保持原始音量；
- *   * 单声道 → 立体声（目标声道比源多）：c%src_ch 让左右都取源 0，等价左右复制。
+ * WASAPI 共享模式下 IAudioClient::Initialize 允许传入与 GetMixFormat 不同的格式，
+ * audio engine 会负责重采样 / 声道转换 / 位深转换（MSDN 明确保证）。这比采集后
+ * 自己对 4 个通道做算术平均更可靠：阵列麦的波束成形 / 降噪 APO 就在 audio engine
+ * 这一层，让系统下混不会把参考通道当成人声混进去。
+ *
+ * 只接受 AAC MFT 能吃的规格；任一字段非法返回 false，调用方回退 raw mix format
+ * + 手动下混（v37 路径），保证带声能力不会因本增强而倒退。 */
+static bool build_target_format(int rate, int bits, int channels,
+                                WAVEFORMATEXTENSIBLE& tgt) {
+    if (rate != 44100 && rate != 48000) return false;
+    if (bits != 16) return false;                          // AAC MFT 输入硬性要求
+    if (channels != 1 && channels != 2 && channels != 6) return false;
+    memset(&tgt, 0, sizeof(tgt));
+    tgt.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+    tgt.Format.nChannels = (WORD)channels;
+    tgt.Format.nSamplesPerSec = (DWORD)rate;
+    tgt.Format.wBitsPerSample = (WORD)bits;
+    tgt.Format.nBlockAlign = (WORD)(channels * bits / 8);
+    tgt.Format.nAvgBytesPerSec = (DWORD)(rate * channels * bits / 8);
+    tgt.Format.cbSize = (WORD)(sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX));
+    tgt.Samples.wValidBitsPerSample = (WORD)bits;
+    // 声道掩码告诉 audio engine 目标布局，触发标准下混矩阵而非简单截断。
+    tgt.dwChannelMask =
+        (channels == 1) ? SPEAKER_MONO :
+        (channels == 2) ? (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT) :
+        (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_FRONT_CENTER |
+         SPEAKER_LOW_FREQUENCY | SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT);
+    tgt.SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+    return true;
+}
+
+/* [v38] 读一个交错 PCM 样本并归一化到 [-1,1]。不做 float/short 指针解引用：
+ * WASAPI 管道缓冲区不保证 4/2 字节对齐。NaN / 越界统一 clamp。 */
+static float read_pcm_sample(const BYTE* src, size_t idx, bool is_f32) {
+    if (is_f32) {
+        float v = 0.0f;
+        memcpy(&v, src + idx * 4, 4);
+        if (!(v > -1.0f)) return -1.0f;   // NaN / 越界下界
+        if (v > 1.0f) return 1.0f;
+        return v;
+    }
+    short iv = 0;
+    memcpy(&iv, src + idx * 2, 2);
+    return (float)iv / 32768.0f;
+}
+
+/* [v38 回退路径音质增强] 标准 4.0 → 2.0 下混矩阵。
+ * WAVEFORMATEXTENSIBLE 规定声道按 dwChannelMask 从左到右排列；只有 mask 明确是
+ * FL/FR/BL/BR 才用标准矩阵（后环绕 -3dB），其余（含 mask=0 的"双麦+双参考"阵列麦）
+ * 保持 v37 的均值折叠，避免音质倒退。权重已含归一化，调用方不再除以声道数。 */
+static bool standard_quad_downmix(DWORD mask, int src_ch, int out_ch,
+                                  float m[2][8]) {
+    if (src_ch != 4 || out_ch != 2) return false;
+    const DWORD quad = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT |
+                       SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT;
+    if (mask != quad) return false;
+    const float rear = 0.707f;                 // 后环绕 -3dB
+    const float norm = 1.0f / (1.0f + rear);   // 归一化，防同相叠加削顶
+    memset(m, 0, sizeof(float) * 2 * 8);
+    m[0][0] = norm; m[0][2] = rear * norm;     // L = (FL + 0.707*BL)/1.707
+    m[1][1] = norm; m[1][3] = rear * norm;     // R = (FR + 0.707*BR)/1.707
+    return true;
+}
+
+/* 源 PCM（float32 / 16-bit）→ PCM16 交错，必要时把声道数折到 out_ch。
+ *   * v38：mask 明确为 FL/FR/BL/BR 的 4→2 走标准矩阵（后环绕 -3dB）；
+ *   * 其余（含 mask=0 的阵列麦）取同名声道均值：多路同相叠加会削顶，均值
+ *     保持原始音量；单声道→立体声时左右复制（起点 c%src_ch 落到源 0）。
  * 原位深（24/32-bit 整型等）返回 false，由调用方静音降级 —— 绝不把错位深的
- * 字节直接喂给 AAC。采样率不在这里处理（由 Python 启动前校验兜底）。 */
+ * 字节直接喂给 AAC。采样率由 Python 启动前校验兜底。 */
 static bool convert_to_pcm16(const BYTE* src, size_t frames, int src_ch, int src_bits,
-                             bool src_float, int out_ch,
+                             bool src_float, int out_ch, DWORD channel_mask,
                              std::vector<unsigned char>& out) {
     if (!src || src_ch <= 0 || out_ch <= 0) return false;
     const bool is_f32 = (src_float && src_bits == 32);
     if (!is_f32 && src_bits != 16) return false;   // 不支持的源位深
     out.assign(frames * (size_t)out_ch * 2, 0);
     if (src_ch == out_ch) {
-        // 声道数一致（绝大多数设备）：走原有路径，float32 转换 / 16-bit 原样拷贝。
+        // 声道数一致（绝大多数设备 / 系统重混后）：float32 转换 / 16-bit 原样拷贝。
         if (is_f32) float32_to_pcm16(src, frames, src_ch, out);
         else memcpy(out.data(), src, frames * (size_t)src_ch * 2);
         return true;
     }
+    float mtx[2][8] = {};
+    const bool standard = standard_quad_downmix(channel_mask, src_ch, out_ch, mtx);
     for (size_t f = 0; f < frames; ++f) {
         const size_t base = f * (size_t)src_ch;
         for (int c = 0; c < out_ch; ++c) {
             float acc = 0.0f;
             int n = 0;
-            // 起点取 c%src_ch：目标声道多于源声道时（单声道→立体声）也落到源 0 上，
-            // 不会出现"右声道永远静音"的半边空。
-            for (int s = c % src_ch; s < src_ch; s += out_ch) {
-                const size_t idx = base + (size_t)s;
-                float v;
-                if (is_f32) {
-                    // 不做 float* 解引用：管道缓冲区不保证 4 字节对齐。
-                    memcpy(&v, src + idx * 4, 4);
-                    if (!(v > -1.0f)) v = -1.0f;   // NaN / 越界下界
-                    else if (v > 1.0f) v = 1.0f;
-                } else {
-                    short iv;
-                    memcpy(&iv, src + idx * 2, 2);
-                    v = (float)iv / 32768.0f;
+            if (standard) {
+                // 标准矩阵：权重已归一化，不再除以声道数。
+                for (int s = 0; s < src_ch && s < 8; ++s) {
+                    const float w = mtx[c][s];
+                    if (w == 0.0f) continue;
+                    acc += read_pcm_sample(src, base + (size_t)s, is_f32) * w;
                 }
-                acc += v;
-                ++n;
+            } else {
+                // 起点取 c%src_ch：目标声道多于源声道时（单声道→立体声）也落到源 0 上，
+                // 不会出现"右声道永远静音"的半边空。
+                for (int s = c % src_ch; s < src_ch; s += out_ch) {
+                    acc += read_pcm_sample(src, base + (size_t)s, is_f32);
+                    ++n;
+                }
+                if (n > 1) acc /= (float)n;
             }
-            if (n > 1) acc /= (float)n;
             short iv2;
             if (!(acc > -1.0f)) iv2 = -32768;
             else if (acc > 1.0f) iv2 = 32767;
             else iv2 = (short)(acc < 0 ? acc * 32768.0f : acc * 32767.0f);
-            // 用 memcpy 落盘而不是 short* 解引用：vector<unsigned char> 的缓冲区
+            // 落盘走 memcpy 而不是 short* 解引用：vector<unsigned char> 的缓冲区
             // 只保证 1 字节对齐，按 short 写入属于严格别名/对齐违规（x64 能跑，
             // 但没必要留这种 UB）。
             memcpy(out.data() + (f * (size_t)out_ch + (size_t)c) * 2, &iv2, 2);
@@ -515,6 +582,7 @@ public:
         }
         stop_.store(false);
         fmt_ready_.store(false);   // 新一轮录制：格式需重新回读，避免拿到上一次的陈旧值
+        engine_remix_.store(false); // 诊断状态同上，避免沿用上一轮的路径
         endpoint_id_ = endpoint_id ? endpoint_id : L"";
         want_rate_ = rate; want_bits_ = bits; want_ch_ = channels;
         thread_ = CreateThread(nullptr, 0, &AudioCapture::thread_proc, this, 0, nullptr);
@@ -545,6 +613,8 @@ public:
     int device_events() const { return device_events_.load(); }
     // 诊断：采集到 AAC 编码器不支持的源位深（已静音降级，不会让 Finalize 失败）
     bool unsupported_src() const { return unsupported_src_.load(); }
+    // [v38] 诊断：本次采集走 WASAPI 系统重混（true）还是手动下混回退（false）
+    bool engine_remix() const { return engine_remix_.load(); }
 
     void subscribe(AudioSink* s) { std::lock_guard<std::mutex> lk(subs_mtx_); subs_.push_back(s); }
     void unsubscribe(AudioSink* s) {
@@ -606,16 +676,21 @@ private:
                     if (SUCCEEDED(tmpc->GetMixFormat(&f)) && f) {
                         {
                             std::lock_guard<std::mutex> lk(fmt_mtx_);
-                            // [修复-0xC00D4A45] 对外统一报告 16-bit PCM：采集线程
-                            // 会把 float32 mix 转成 PCM16 再写入 AAC 编码器，Python
-                            // 用这里回读的格式建会话音频流，必须与写入样本一致。
-                            // [v37] 声道数同样要报**下混后**的值（4 声道阵列麦
-                            // → 2），否则 Python 按 4 声明音频流、native 却写 2
-                            // 声道 PCM，AAC 报 0xC00D4A45。
-                            rate_ = f->nSamplesPerSec; bits_ = 16;
-                            channels_ = aac_out_channels((int)f->nChannels);
+                            // [v38] 优先上报目标格式：capture_until_change 里目标格式
+                            // Initialize 成功时真正写入 AAC 的就是 want_*，两处必须
+                            // 一致，否则 Python 按预读格式建流会与样本错位（0xC00D4A45）。
+                            // 目标格式非法时仍回退到设备原始 rate + 下混后声道数（v37）。
+                            const int report_ch =
+                                (want_ch_ > 0) ? aac_out_channels(want_ch_)
+                                               : aac_out_channels((int)f->nChannels);
+                            rate_ = (want_rate_ > 0) ? want_rate_ : (int)f->nSamplesPerSec;
+                            bits_ = 16;
+                            channels_ = report_ch;
                         }
-                        fmt_ready_.store(true);   // 唤醒等待中的 format()
+                        // [v38] 此处不再 fmt_ready_.store(true)：设备刚变化、
+                        // Initialize 尚未成功时宣告格式有效，会让 Python 拿到
+                        // 虚假格式建流（最终 Finalize 0xC00D4A45 无声坏片）。
+                        // 统一由 capture_until_change 在 Start() 成功后置位。
                         CoTaskMemFree(f);
                     }
                     tmpc->Release();
@@ -638,37 +713,91 @@ private:
         if (FAILED(hr)) return hr;
         WAVEFORMATEX* fmt = nullptr;
         hr = client->GetMixFormat(&fmt);
-        if (FAILED(hr)) { client->Release(); return hr; }
+        if (FAILED(hr) || !fmt) {
+            hr = FAILED(hr) ? hr : E_OUTOFMEMORY;
+            client->Release(); return hr;
+        }
 
-        // [修复-0xC00D4A45] 记住 WASAPI mix format 的真实位深/类型，采集时把
-        // float32 转成 PCM16 再写入 AAC 编码器；对外只报告 16-bit PCM。
-        // 原实现把 float32 原始字节按 bits_(=32) 打包，声明 subtype=PCM，
-        // AAC MFT 拒绝 32-bit 整型 PCM → WriteSample 全失败被吞成 dropped_ →
-        // 音频流 0 sample → sink 生成不了 esds box → Finalize 报 0xC00D4A45。
+        // 设备 mix format 的真实位深/类型：目标格式被拒时，回退路径仍要把
+        // float32 转成 PCM16 再喂 AAC（原 0xC00D4A45 根因）。
         const bool src_float = is_ieee_float_format(fmt);
         const int src_bits = (int)fmt->wBitsPerSample;
         const int src_channels = (int)fmt->nChannels;
-        // [v37 声道下混] AAC 只吃 1/2/6 声道；4 声道阵列麦在这里就折成立体声，
-        // 并对 Python 上报下混后的声道数（声明格式 = 实际写入格式）。
         const int out_ch = aac_out_channels(src_channels);
-        {
-            std::lock_guard<std::mutex> lk(fmt_mtx_);
-            rate_ = fmt->nSamplesPerSec; bits_ = 16; channels_ = out_ch;
+        // [v38] 设备 mix format 的声道掩码：回退路径按它选择标准下混矩阵。
+        // 只有 EXTENSIBLE 且 cbSize 足够时才有 dwChannelMask，否则按 0（未知），
+        // 走 v37 均值折叠，绝不按未初始化内存解读。
+        DWORD mix_mask = 0;
+        if (fmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
+            fmt->cbSize >= (WORD)(sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX))) {
+            mix_mask = reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(fmt)->dwChannelMask;
         }
-        fmt_ready_.store(true);   // 唤醒等待中的 format()
+
         REFERENCE_TIME dur = 10000000; // 1s 缓冲（共享模式）
-        // IAudioClient::Initialize 仍必须用设备原始 mix format（float32 等），
-        // 转换只发生在 publish 前，不影响 WASAPI 采集本身。
-        hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                                dur, 0, fmt, nullptr);
+        // [v38 首选] 让 WASAPI audio engine 直接输出 AAC 可接受的规格：
+        // 它内置重采样/声道下混，阵列麦的波束成形 APO 也在这一层，比我们在
+        // 采集后对 4 通道做算术平均更可靠。
+        WAVEFORMATEXTENSIBLE tgt = {};
+        const bool want_target = build_target_format(want_rate_, want_bits_,
+                                                     want_ch_, tgt);
+        HRESULT ihr = E_FAIL;
+        if (want_target) {
+            ihr = client->Initialize(AUDCLNT_SHAREMODE_SHARED,
+                                     AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                                     dur, 0, (WAVEFORMATEX*)&tgt, nullptr);
+        }
+        const bool engine_remix = SUCCEEDED(ihr);
+        int loop_src_ch = 0, loop_src_bits = 0, loop_out_ch = 0;
+        bool loop_src_float = false;
+        if (engine_remix) {
+            // WASAPI 已把设备源重混成目标格式（48k/16bit/2ch），采集循环原样拷贝。
+            loop_src_ch = loop_out_ch = (int)tgt.Format.nChannels;
+            loop_src_bits = (int)tgt.Format.wBitsPerSample;
+            loop_src_float = false;
+            {
+                std::lock_guard<std::mutex> lk(fmt_mtx_);
+                rate_ = (int)tgt.Format.nSamplesPerSec; bits_ = 16;
+                channels_ = loop_out_ch;
+            }
+        } else {
+            // [异常] Initialize 每个 client 实例只能成功调用一次，目标格式被拒后
+            // 必须重新 Activate 新实例再回退 raw mix format，否则会得到
+            // AUDCLNT_E_ALREADY_INITIALIZED 而彻底无声。
+            client->Release(); client = nullptr;
+            hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                               (void**)&client);
+            if (FAILED(hr)) { CoTaskMemFree(fmt); return hr; }
+            hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED,
+                                    AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                                    dur, 0, fmt, nullptr);
+            if (FAILED(hr)) { client->Release(); CoTaskMemFree(fmt); return hr; }
+            loop_src_ch = src_channels; loop_src_bits = src_bits;
+            loop_src_float = src_float; loop_out_ch = out_ch;
+            {
+                std::lock_guard<std::mutex> lk(fmt_mtx_);
+                rate_ = fmt->nSamplesPerSec; bits_ = 16; channels_ = out_ch;
+            }
+        }
         CoTaskMemFree(fmt);
-        if (FAILED(hr)) { client->Release(); return hr; }
+        engine_remix_.store(engine_remix);   // 诊断：系统重混 or 手动下混
+
         IAudioCaptureClient* cap = nullptr;
         hr = client->GetService(__uuidof(IAudioCaptureClient), (void**)&cap);
         if (FAILED(hr)) { client->Release(); return hr; }
         HANDLE evt = CreateEvent(nullptr, FALSE, FALSE, nullptr);
-        client->SetEventHandle(evt);
-        client->Start();
+        if (!evt) {
+            cap->Release(); client->Release();
+            set_error(HRESULT_FROM_WIN32(GetLastError()), "创建 WASAPI 事件句柄失败");
+            return E_OUTOFMEMORY;
+        }
+        hr = client->SetEventHandle(evt);
+        if (FAILED(hr)) { CloseHandle(evt); cap->Release(); client->Release(); return hr; }
+        hr = client->Start();
+        if (FAILED(hr)) { CloseHandle(evt); cap->Release(); client->Release(); return hr; }
+        // [v38] 只有采集链路完全就绪（GetService/SetEventHandle/Start 全成功）
+        // 才宣告格式有效：早置位会让 Python 拿到"看似可用"的格式建流，而实际
+        // 没有音频样本写入，最终 Finalize 报 0xC00D4A45 无声坏片。
+        fmt_ready_.store(true);
 
         while (!stop_.load()) {
             DWORD wait = WaitForSingleObject(evt, 200);
@@ -681,14 +810,14 @@ private:
                 blk.ts_hns = qpc_now_hns();
                 blk.dur_hns = (LONGLONG)n * 10000000LL / rate_;
                 if (flags & AUDCLNT_BUFFERFLAGS_SILENT) {
-                    // 静音帧：直接产出 PCM16 全零（2 字节/样本，按**下混后**声道数）
-                    blk.pcm.assign((size_t)n * (size_t)out_ch * 2, 0);
-                } else if (!convert_to_pcm16(data, n, src_channels, src_bits,
-                                             src_float, out_ch, blk.pcm)) {
-                    // 其它位深（24/32-bit 整型等）：本编码器不支持的源，
-                    // 静音代替并计数，绝不把错位深的字节喂给 AAC 触发 Finalize 失败。
+                    // 静音帧：PCM16 全零，按实际下混后的声道数
+                    blk.pcm.assign((size_t)n * (size_t)loop_out_ch * 2, 0);
+                } else if (!convert_to_pcm16(data, n, loop_src_ch, loop_src_bits,
+                                             loop_src_float, loop_out_ch, mix_mask,
+                                             blk.pcm)) {
+                    // 不支持的源位深：静音代替并计数，绝不把错位深字节喂给 AAC。
                     unsupported_src_.store(true);
-                    blk.pcm.assign((size_t)n * (size_t)out_ch * 2, 0);
+                    blk.pcm.assign((size_t)n * (size_t)loop_out_ch * 2, 0);
                 }
                 cap->ReleaseBuffer(n);
                 publish(blk);   // 广播：每个订阅会话自行判 5s 上限
@@ -707,6 +836,7 @@ private:
     int rate_, bits_, channels_;
     std::atomic<bool> fmt_ready_{false};   // 采集线程是否已回读到真实 mix format
     std::atomic<bool> unsupported_src_{false};  // 出现 AAC 不支持的源位深（诊断）
+    std::atomic<bool> engine_remix_{false};     // [v38] 本次采集是否由 WASAPI 重混
     std::mutex fmt_mtx_;
     std::atomic<int> device_events_;
     std::vector<AudioSink*> subs_;
@@ -722,6 +852,8 @@ extern "C" int adc_mic_start(const wchar_t* endpoint_id, int rate, int bits, int
 extern "C" void adc_mic_stop(void) { g_audio.stop(); }
 extern "C" int adc_mic_format(int* r, int* b, int* c) { return g_audio.format(r, b, c); }
 extern "C" int adc_mic_device_events(void) { return g_audio.device_events(); }
+// [v38] 诊断：1=目标格式被 WASAPI 接受（系统重混），0=回退手动下混
+extern "C" int adc_mic_engine_remix(void) { return g_audio.engine_remix() ? 1 : 0; }
 
 /* ------------------- 录制会话：SinkWriter + 分段 ---------------------- */
 

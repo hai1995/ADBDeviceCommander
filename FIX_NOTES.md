@@ -1,5 +1,19 @@
 # 修复说明
 
+- **带声录制健壮性增强（v38，最新一轮）**：用户提出「带声视频是核心功能」，要求给出
+  4 声道麦克风之外的可落地方案。v37 的手动按索引均值折叠（`L=(0+2)/2`、`R=(1+3)/2`）
+  只是"能录出声"，但对真机「双麦 + 双参考通道」阵列麦会把参考通道当人声混进去，音质发闷。
+  本轮把带声链路从"能用"提升到"可靠且音质可控"：①**优先让 WASAPI audio engine 直接输出
+  48k/16bit/2ch 目标格式**（`build_target_format` 把此前存而未用的 `want_*` 参数真正用于
+  `IAudioClient::Initialize`）——audio engine 内置重采样/声道下混，阵列麦的波束成形 APO
+  就在这一层；②目标格式被拒时**重新 Activate 新 client** 回退 v37 手动下混（Initialize 每个
+  实例只能成功调一次，不重建会 `AUDCLNT_E_ALREADY_INITIALIZED` 彻底无声）；③回退路径按
+  `WAVEFORMATEXTENSIBLE.dwChannelMask` 走标准 4.0→2.0 矩阵（后环绕 -3dB、权重归一化防削顶），
+  mask 不明时保持均值折叠，音质不倒退；④**格式只在采集链路完全就绪后才宣告有效**：
+  `GetService`/`SetEventHandle`/`Start` 任一失败都提前 return 且不置 `fmt_ready_`，杜绝
+  「Python 拿到虚假格式建流、最终 0xC00D4A45 无声坏片」。指纹
+  mf-20261204-downmix-v37 → **mf-20261204-engineremix-v38**（须 CI 重编 DLL）。详见文末 v38 节。
+
 - **录屏「不能正常运行」四项真机缺陷（v37，最新一轮）**：用户日志暴露 4 个问题：
   ①前端 15s 默认超时把**已经启动**的录屏判成失败（16:55:38 启动 → 16:55:53
   「调用后端失败：请求超时（15s）」+「录屏未能启动」→ 16:56:01 后端其实已
@@ -9594,3 +9608,45 @@ perf 快照（islice 增量）、后端 `stop_monitors` 两阶段停止等**此�
   [0.8,-0.4,0.2,-0.2] → L=0.5 / R=-0.3，单声道→立体声左右复制，24-bit 源正确拒绝，
   6 声道直通；全部通过（Windows 侧仍需 CI 编译 DLL 验证）。
 - 全量 1929 passed / 1 skipped；`pyflakes` + `ruff check .` 全绿。
+
+
+## 2026-12-04 带声录制健壮性增强：WASAPI 目标格式下混 + 异常回退 + 就绪后才宣告格式
+
+诉求：带声视频是核心功能，4 声道的"能录"不够，要保证正常可用且音质可控。
+用户不在设备旁、无法真机测试，因此本轮以「算法可验证 + 异常路径全覆盖」为准。
+
+现状分析（改动前）：
+- `mic_start(endpoint, 48000, 16, 2)` 把目标格式传进 native，native 存到
+  `want_rate_/want_bits_/want_ch_` 后**从未使用** —— Initialize 一直用设备原始 mix format。
+- v37 的 `convert_to_pcm16` 按索引猜通道排列（FL/FR/BL/BR），没读 `dwChannelMask`；
+  真机「双麦 + 双参考通道」阵列麦的参考通道会被均值混进人声。
+- `fmt_ready_` 在 `run()` 的设备预读与 `capture_until_change()` 开头就置位 —— 若之后
+  `GetService`/`SetEventHandle`/`Start` 失败，格式已"宣告有效"但无样本写入 → Finalize
+  报 0xC00D4A45 无声坏片。
+
+修复（native/adc_mf_sink.cpp）：
+1. `build_target_format()`：把 `want_*` 构造成 `WAVEFORMATEXTENSIBLE`（48k/16bit/目标声道，
+   带正确 `dwChannelMask`），只接受 AAC 能吃的 44100/48000 + 1/2/6 + 16bit；任一非法返回
+   false，调用方回退 v37 路径。
+2. `capture_until_change()`：先用目标格式 Initialize；失败则**释放旧 client 并重新 Activate**
+   新实例、以设备 mix format 回退（否则 AUDCLNT_E_ALREADY_INITIALIZED 彻底无声）。两条路径
+   分别记录实际采集参数（源声道/位深/是否 float/目标声道），采集循环统一走
+   `convert_to_pcm16`。`engine_remix_` 原子记录走哪条路径，新增 `adc_mic_engine_remix()`
+   供真机诊断。
+3. `read_pcm_sample()` + `standard_quad_downmix()`：读样本用 memcpy 避免未对齐 UB；只有
+   mask 明确是 FL|FR|BL|BR 的 4→2 才用标准矩阵（后环绕 -3dB、归一化防削顶），其余含
+   mask=0 保持 v37 均值折叠。掩码只在 `wFormatTag==EXTENSIBLE && cbSize>=22` 时读取。
+4. 格式上报：两处上报点统一改为"优先报告目标格式"（与 Initialize 成功时真正写入的一致），
+   `fmt_ready_` 移到 `Start()` 成功之后才置位，并给 GetService/CreateEvent/SetEventHandle/
+   Start 四个失败分支都加了资源释放 + 提前 return。
+
+验证（无法真机，改用算法级验证 + 静态守卫 + 全量回归）：
+- 把新增算法（build_target_format / standard_quad_downmix / convert_to_pcm16）抽到
+  `g++ -std=c++17 -Wall -Wextra` 编译并跑数值用例：4ch 标准矩阵 L=0.7515/R=0.3757、
+  mask=0 均值折叠 L=0.7/R=0.35、16bit 直通、mono→stereo 复制、24bit 源拒绝、NaN clamp、
+  96000Hz/32bit/4ch/0 值拒绝，全部通过。**编译期发现并修复一处注释里 `float*/short*`
+  被当成注释结束符 `*/` 的真实语法错误**——该错误会直接导致 Windows CI 编译失败。
+- `test_native_sink_guards.py` 新增 4 项 v38 守卫（目标格式优先+回退重建 client、
+  标准矩阵 opt-in、就绪后置位、诊断接口），并同步改写 5 项 v37 断言；51 项全过。
+- 全量 1935 passed / 1 skipped；`pyflakes` + `ruff check .` 全绿。
+- 版本号 2026.1204.1753 → 2026.1204.1909；指纹 v37 → v38，须 CI 重编 DLL。
