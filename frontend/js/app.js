@@ -103,7 +103,7 @@
     monkeyCount: $("monkey-count"), monkeyPicked: $("monkey-picked"),
     monkeyList: $("monkey-list"), monkeyEvents: $("monkey-events"),
     monkeyThrottle: $("monkey-throttle"), monkeySeed: $("monkey-seed"),
-    monkeyVerbose: $("monkey-verbose"), monkeyDuration: $("monkey-duration"),
+    monkeyVerbose: $("monkey-verbose"),
     monkeyMinutes: $("monkey-minutes"), monkeyLogcat: $("monkey-logcat"),
     monkeySelectAll: $("monkey-select-all"),
     monkeyPctTouch: $("monkey-pct-touch"), monkeyPctMotion: $("monkey-pct-motion"),
@@ -4725,7 +4725,6 @@
       throttle: (els.monkeyThrottle && els.monkeyThrottle.value) || "",
       seed: (els.monkeySeed && els.monkeySeed.value || "").trim(),
       verbose: (els.monkeyVerbose && els.monkeyVerbose.value) || "0",
-      duration: (els.monkeyDuration && els.monkeyDuration.value || "").trim(),
       pct: pct,
       ignore_crashes: !!(els.monkeyIgnoreCrashes && els.monkeyIgnoreCrashes.checked),
       ignore_timeouts: !!(els.monkeyIgnoreTimeouts && els.monkeyIgnoreTimeouts.checked),
@@ -4843,16 +4842,16 @@
     }
     // 事件数与时长二选一：两个都空时早退，给出明确提示（后端也会校验，这里省一次往返）。
     if (!String(params.event_count || "").trim() &&
-        !String(params.duration || "").trim() &&
         !String(params.run_minutes || "").trim()) {
-      return pushStatus("warn", "⚠ 请填写「事件数」或「运行时长(分钟)/定时(秒)」之一。");
+      return pushStatus("warn", "⚠ 请填写「事件数」或「运行时长(分钟)」之一。");
     }
     setMonkeyRunning(true);  // 乐观置按钮态，后端事件为最终对账
     const res = await callApi(api.monkey_start(null, params.packages, params.event_count,
       params.throttle, params.seed, params.verbose, params.pct,
       params.ignore_crashes, params.ignore_timeouts, params.ignore_security,
-      params.monitor_native_crashes, false, params.duration,
-      // 新增参数追加在既有 13 个之后：log_level / run_minutes / logcat / buffers / save_dir
+      params.monitor_native_crashes, false, "",
+      // 第 13 位 duration（秒）已移除，留空串占位对齐后端签名；
+      // 之后依次是 log_level / run_minutes / logcat / buffers / save_dir
       null, params.run_minutes, params.logcat, [], params.save_dir));
     if (!res) { setMonkeyRunning(false); return; }
     if (res.ok === false) {
@@ -8954,7 +8953,12 @@
           const key = document.createElement("span");
           key.className = "ui-prop-key"; key.textContent = k;
           const val = document.createElement("span");
-          val.className = "ui-prop-val"; val.textContent = String(node[k] == null ? "" : node[k]);
+          val.className = "ui-prop-val";
+          const propVal = String(node[k] == null ? "" : node[k]);
+          val.textContent = propVal;
+          // 点击复制：值存 dataset（渲染闭包不依赖事件绑定），title 给出操作提示。
+          val.dataset.val = propVal;
+          val.title = propVal ? "单击复制该项值，拖动可选中部分复制" : "";
           item.appendChild(key); item.appendChild(val);
           els.uiPropGrid.appendChild(item);
         });
@@ -9157,6 +9161,15 @@
         "focusable", "focused", "scrollable", "long-clickable", "password", "selected"];
       copyUiText(fields.map((k) => k + "=" + String(node[k] == null ? "" : node[k])).join("\n"),
         "✓ 已复制元素属性");
+    });
+    // 属性项点击复制：事件委托到 grid（selectUiNode 每次重建 item，逐项绑定会失效）。
+    // 复用 devinfo 的值复制函数——单击复制整值、拖选复制片段、带 just-copied 视觉反馈。
+    if (els.uiPropGrid) els.uiPropGrid.addEventListener("mouseup", (e) => {
+      const val = e.target && e.target.closest && e.target.closest(".ui-prop-val");
+      if (!val) return;
+      // 右键交给系统菜单，不抢
+      if (e.button === 2) return;
+      onDevInfoValueMouseUp(e, val, val.dataset.val || val.textContent || "");
     });
     if (els.uiAuto) els.uiAuto.addEventListener("change", syncUiAutoTimer);
     if (els.uiInterval) els.uiInterval.addEventListener("change", syncUiAutoTimer);

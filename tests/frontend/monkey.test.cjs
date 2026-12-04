@@ -7,7 +7,7 @@
  *   4) 高级参数（事件占比 / 忽略选项）正确收集并透传；
  *   5) monkey_state 事件刷新按钮态与统计；结束有崩溃/ANR 时提示；
  *   6) 后端失败原因显示在界面（不静默）；切回 tab 主动拉取状态；
- *   7) 定时时长（duration）透传、剩余时间展示、导出报告按钮调用 monkey_export_report。
+ *   7) 运行时长（分钟）透传、剩余时间展示、导出报告按钮调用 monkey_export_report。
  */
 const fs = require("fs");
 const path = require("path");
@@ -108,11 +108,12 @@ const watchdog = setTimeout(() => {
     ["monkey-mode-app", "monkey-mode-all", "monkey-load", "monkey-system",
      "monkey-search", "monkey-count", "monkey-picked", "monkey-list",
      "monkey-events", "monkey-throttle", "monkey-seed", "monkey-verbose",
-     "monkey-duration", "monkey-pct-touch", "monkey-ignore-crashes",
+     "monkey-minutes", "monkey-pct-touch", "monkey-ignore-crashes",
      "monkey-ignore-timeouts", "monkey-start", "monkey-stop", "monkey-export",
      "monkey-stats", "monkey-stat-remaining", "monkey-output"].forEach((id) => {
       ok(new RegExp('id="' + id + '"').test(html), "面板内有 #" + id);
     });
+    ok(!/id="monkey-duration"/.test(html), "定时(秒)输入框已移除（只保留按时长运行）");
   }
 
   console.log("[B] 指定应用：读列表 + 多选 + 启动传多包");
@@ -134,7 +135,7 @@ const watchdog = setTimeout(() => {
     doc.getElementById("monkey-throttle").value = "50";
     doc.getElementById("monkey-seed").value = "42";
     doc.getElementById("monkey-verbose").value = "2";
-    doc.getElementById("monkey-duration").value = "120";
+    doc.getElementById("monkey-minutes").value = "2";
     doc.getElementById("monkey-pct-touch").value = "40";
     doc.getElementById("monkey-ignore-crashes").checked = true;
     click(window, doc.getElementById("monkey-start"));
@@ -147,7 +148,8 @@ const watchdog = setTimeout(() => {
       "事件数/间隔/种子/详细级别透传");
     ok(s.args[6].touch === "40", "事件占比 touch 透传");
     ok(s.args[7] === true && s.args[8] === true, "忽略崩溃/ANR 透传");
-    ok(s.args[12] === "120", "定时时长 duration 透传（第 13 位参数）");
+    ok(s.args[12] === "", "定时(秒)位保留空串占位（第 13 位）");
+    ok(s.args[14] === "2", "运行时长(分钟)透传（第 15 位参数）");
   }
 
   console.log("[C] 全系统模式：隐藏应用区 + 传空 packages");

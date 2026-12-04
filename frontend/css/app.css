@@ -1863,7 +1863,13 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
   font: 400 11px/1.5 var(--font-mono); min-width: 0;
 }
 .ui-prop-key { flex: none; width: 96px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; }
-.ui-prop-val { color: var(--text-2); overflow-wrap: anywhere; }
+.ui-prop-val {
+  color: var(--text-2); overflow-wrap: anywhere; cursor: copy;
+  border-radius: 2px; transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+.ui-prop-val:hover { background: rgba(52, 224, 234, .10); color: var(--accent); }
+/* 属性项单击/拖选复制的短暂反馈（与 devinfo 值一致） */
+.ui-prop-val.just-copied { background: rgba(52, 224, 234, .18); color: var(--accent); }
 .ui-xpath-row {
   padding: 6px 9px; border-top: 1px solid var(--line);
   font: 400 11px/1.6 var(--font-mono); color: var(--accent); overflow-wrap: anywhere;

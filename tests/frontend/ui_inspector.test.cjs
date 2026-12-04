@@ -225,6 +225,36 @@ async function openUi(d) {
     ok(true, "复制属性不抛错");
   }
 
+  // 6a. 属性项单项点击复制：值带 data-val / title，mouseup 走 clipboard 复制整值
+  {
+    const { w, d } = boot();
+    // clipboard 桩成成功并记录写入内容
+    const copied = [];
+    try {
+      Object.defineProperty(w.navigator, "clipboard", {
+        configurable: true,
+        value: { writeText: (t) => { copied.push(t); return Promise.resolve(); } },
+      });
+    } catch (e) {}
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length >= 2, 3000, "树就绪");
+    d.querySelectorAll("#ui-tree .ui-node")[1].click();  // 选中 order=1 按钮节点
+    const vals = d.querySelectorAll("#ui-prop-grid .ui-prop-val");
+    ok(vals.length > 0, "属性面板渲染出属性值项");
+    // 找到 resource-id 那一项（值为 com.x:id/btn）
+    const rid = Array.from(vals).find((v) => v.dataset.val === "com.x:id/btn");
+    ok(!!rid, "resource-id 项带 data-val");
+    ok(rid && /单击复制/.test(rid.title), "属性值有点击复制提示 title");
+    if (rid) {
+      rid.dispatchEvent(new w.MouseEvent("mouseup", { bubbles: true, button: 0 }));
+      await sleep(40);
+      ok(copied.some((t) => t === "com.x:id/btn"), "单击属性值复制整值到剪贴板");
+      ok(rid.classList.contains("just-copied"), "复制后有 just-copied 视觉反馈");
+    }
+  }
+
   // 6b. XPath 策略下拉：填充候选项、切换更新显示、复制当前策略
   {
     const { d, calls, w } = boot();

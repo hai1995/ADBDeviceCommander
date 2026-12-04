@@ -629,8 +629,6 @@
                 </select>
                 <label class="lbl">时长(分钟)</label>
                 <input type="number" id="monkey-minutes" class="inp monkey-num" min="0" max="1440" value="" placeholder="不限" aria-label="运行时长分钟" title="按时长运行：填分钟后事件数可留空，到点自动停止（最长 24 小时）">
-                <label class="lbl">定时(秒)</label>
-                <input type="number" id="monkey-duration" class="inp monkey-num" min="0" max="86400" value="" placeholder="不限" aria-label="定时自动停止秒数" title="精确到秒的定时；与时长(分钟)二选一，都填时以秒为准">
                 <label class="chk" title="运行期间同步抓取 logcat，随测试停止而结束，落盘到日志目录"><input type="checkbox" id="monkey-logcat" checked>同步 Logcat</label>
               </div>
 
@@ -684,7 +682,7 @@
               <ul class="tool-tips">
                 <li>「指定应用」模式可勾选多个包（支持「全选」），逐包注入；「全系统」模式不限制应用，覆盖桌面与所有进程。</li>
                 <li>相同种子 + 相同参数可复现同一测试序列；留空则每次随机。</li>
-                <li>事件数与运行时长二选一：<b>只填「时长(分钟)」</b>即可像模压工具那样按时间跑（事件数留空，到点自动停）；「定时(秒)」精确到秒，两者都填以秒为准。</li>
+                <li>事件数与运行时长二选一：<b>只填「时长(分钟)」</b>即可按时间跑（事件数留空，到点自动停）；两者都填则以先到者为准（事件数跑完或时长到点）。</li>
                 <li>「日志等级」对应详细程度：简单（仅汇总）/ 一般（默认）/ 详细（最全栈）；影响 <code>-v</code> 个数。</li>
                 <li>多台设备勾选时逐台同时启动，每台各跑一条独立 <code>adb shell monkey</code>；「停止」会终止设备上正在运行的 monkey 进程。</li>
                 <li>高级参数里的事件占比之和不能超过 100；留空表示不指定，由系统自动分配。</li>
