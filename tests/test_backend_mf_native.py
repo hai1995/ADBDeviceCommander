@@ -1637,7 +1637,7 @@ def test_stop_drops_queued_video_before_finalize():
         "撤销须在等读线程之后——读线程结束前仍有正常帧在途，过早撤销会丢帧"
 
 
-# ---------------- 多设备收尾根治 v31：stop_all 两阶段 ----------------
+# ---------------- 多设备收尾根治 v31：stop_all 三阶段 ----------------
 def test_drop_queued_all_owners_cancels_every_session_but_spares_none_owner():
     """[多设备收尾根治 v31·行为] 全局撤销所有会话的排队写入，但不误伤 owner=None。
 
@@ -1688,7 +1688,7 @@ def test_drop_queued_all_owners_cancels_every_session_but_spares_none_owner():
 
 
 def test_stop_all_two_phase_stops_producers_before_finalize():
-    """[多设备收尾根治 v31·源码守卫] stop_all 须两阶段：先停所有 producer、
+    """[多设备收尾根治 v31·源码守卫] stop_all 须三阶段：先停所有 producer、
     再全局清队列、最后逐个 finalize，避免 A 被 B 的迟到帧顶住。"""
     src = _code_without_docstring(mcs.MFCaptureService.stop_all)
     # 三段逻辑都在
@@ -1704,7 +1704,7 @@ def test_stop_all_two_phase_stops_producers_before_finalize():
 
 
 def test_stop_remains_single_device_compat_entry():
-    """[多设备收尾根治 v31·守卫] stop() 保留为单设备入口，组合两阶段方法。"""
+    """[多设备收尾根治 v31·守卫] stop() 保留为单设备入口，组合停 producer + finalize 两段。"""
     src = _code_without_docstring(mcs.MFCaptureSession.stop)
     assert "_stop_producers()" in src and "_finalize()" in src, \
         "stop 须保留单设备兼容入口，依次调用两阶段"

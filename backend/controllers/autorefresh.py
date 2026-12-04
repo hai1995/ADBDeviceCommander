@@ -238,26 +238,24 @@ class AutoRefreshMixin:
                 "rec-reap", self._reap_gone_recording, set(rec_gone))
 
     def _reap_gone_recording(self, gone_set):
-        """后台强停已移除设备的视频 / 设备音频（务必在 rec-reap worker 内调用）。
+        """后台强停已移除设备的遗留 video / 设备音频进程（务必在 rec-reap worker 内调用）。
 
-        被移除设备的录屏 / tinycap 在设备端未必自动退出：强停可释放其占用的音频输入，
-        并避免界面一直停留「录制中」。不改动会话其余部分——其余设备照常录，用户对
-        仍在录的设备点「停止」时，本处已停止的设备会被判定为「未录制」而安全跳过。
+        设备端 screenrecord / tinycap 在 adb 断开后未必自动退出：强停可释放其占用的
+        音频输入，并避免界面一直停留「录制中」。不改动会话其余部分——其余设备照常录，
+        用户对仍在录的设备点「停止」时，本处已停止的设备会被判定为「未录制」而安全跳过。
+
+        [v36 全走 MF] 画面/声音由 native SinkWriter 写进同一个 MP4，VideoRecorder
+        早已不再 start()，拿不到任何「分段」；这里的 stop 是幂等兜底，清掉任何可能
+        残留的旧 video / tinycap 进程即可。不再有「拉回分段 → 记进 video_segs →
+        收尾进包」这回事（MF 成片只由 _mf_teardown 的 stop_all 产出）；旧实现写入的
+        video_segs 全仓无消费者，属死数据，随注释一并移除。
 
         两处 stop 在未录制时都直接返回（不发 adb、幂等），故无需先 is_recording 判断；
         DeviceAudioCapture 本就没有 is_recording 方法。
         """
         for s in gone_set:
             with contextlib.suppress(Exception):
-                # 用 stop_ex 取回**全部段**并记进会话：设备虽然掉了，掉之前录完的
-                # 那几段已经拉回本地，收尾时必须一并进包。只调 stop() 的话它们
-                # 就留在目录里、既不合成也不打包，用户以为没录上。
-                _, paths, _ = self._stop_video(s)
-                if paths:
-                    with self._rec_lock:
-                        sess = self._rec_session
-                        if sess:
-                            sess.setdefault("video_segs", {})[s] = paths
+                self._stop_video(s)
             with contextlib.suppress(Exception):
                 self.device_audio.stop(s)
 

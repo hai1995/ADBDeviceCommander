@@ -492,3 +492,52 @@ def test_stop_logcat_captures_respects_timeout(monkeypatch, tmp_path):
                                      timeout_s=0.2)
     assert done is False, "超时后应返回 False 而不是假装完成"
     assert time.monotonic() - t0 < 1.5, "超时后应退出，不能死循环"
+
+
+def test_stop_multi_device_toast_says_per_device_not_unmerged(monkeypatch, tmp_path):
+    """[注释与逻辑一致性] 多设备录制完成提示按实际设备数说话。
+
+    v36 起全走 MF 单文件：每台设备 1 个 MP4，多设备时 mp4_n>1 是正常现象。
+    旧实现有两处注释/逻辑不符：
+      * 读 sess["merged_segs"] 播报「N 段合并为 1 个」——该字段全仓无写入点，
+        分支永远走不到（分段合并是 ffmpeg 老路径产物）；
+      * mp4_n>1 写成「N 段视频，未能合并」——给多设备录制扣「合并失败」的帽子。
+    修复后必须说「N 台设备各 1 个视频」，且绝不出现「未能合并/段已合并」。
+    """
+    api = _api(monkeypatch, tmp_path)
+    toasts = []
+    api._push_toast = lambda kind, text: toasts.append((kind, text))
+    api._push_status = lambda *a, **k: None
+    api._push_logcat_notes = lambda *a, **k: None
+
+    import backend.controllers.record as rec_mod
+    monkeypatch.setattr(rec_mod, "path_exists", lambda p: True)
+
+    class TwoDeviceMF:
+        available = True
+        build_id = "mf-test"
+
+        def start_all(self, *a, **kw):
+            return True, "", {"SER1": "/tmp/a.mp4", "SER2": "/tmp/b.mp4"}
+
+        def stop_all(self):
+            # 两台设备各产出 1 个成片，无分段、无合并
+            return {"SER1": (["/tmp/a_final.mp4"], ""),
+                    "SER2": (["/tmp/b_final.mp4"], "")}
+
+        def cancel_all(self):
+            pass
+
+    api.mf_capture = TwoDeviceMF()
+    api._rec_session = {
+        "ts": "20261204_200000", "dir": str(tmp_path), "with_zip": False,
+        "mf": True, "videos": {}, "mic_path": None, "mic_started": False,
+        "devaudio": {}, "logcat_captures": {}, "merged_segs": {"SER1": 3, "SER2": 3},
+        "pointer_location_prev": {}, "show_touches_prev": {},
+    }
+    res = api.screen_record_stop()
+    assert res["ok"] is True, res
+    done = [t for k, t in toasts if k == "ok" and "录屏已完成" in t]
+    assert done, f"应有完成提示，实际: {toasts}"
+    assert "2 台设备各 1 个视频" in done[0], done[0]
+    assert "未能合并" not in done[0] and "段已合并" not in done[0], done[0]

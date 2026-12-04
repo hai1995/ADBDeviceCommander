@@ -465,7 +465,7 @@ class MFCaptureSession:
         self._join_threads()
 
     def stop(self):
-        """单设备收尾入口：停 producer → finalize（多设备走 stop_all 两阶段）。"""
+        """单设备收尾入口：停 producer → finalize（多设备走 stop_all 三阶段）。"""
         self._stop_producers()
         return self._finalize()
 
@@ -953,7 +953,7 @@ class MFCaptureService:
         return True, "", firsts
 
     def stop_all(self):
-        """[多设备收尾根治 v31] 两阶段收尾，返回 {serial: ([路径], 错误)}。
+        """[多设备收尾根治 v31] 三阶段收尾，返回 {serial: ([路径], 错误)}。
 
         旧实现串行 `sess.stop()`：A 停完 producer 才轮到 B，而 B 在读线程退出前
         仍在往共享 worker 投递 write_video；A 的 finalize 排在 B 的迟到帧后面被

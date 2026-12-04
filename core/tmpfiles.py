@@ -45,9 +45,10 @@ SHOT_PREFIX = "adc_shot_"     # 关闭「自动保存文件」时的截图（仅
 # 「建了却没人清」的 TEMP 堆积。它不在 DEFAULT_PREFIXES —— 那是文件前缀，
 # 工作目录是目录，清理走专门的 sweep_workdirs（shutil.rmtree 递归）。
 MF_WORKDIR_PREFIX = "adc_mf_"
-# 设备分段录屏（screenrecord 自动分段 → controllers/record.py）在系统 TEMP 里的
-# 工作目录前缀。与 MF 同源录制同样属于 A 方案：分段落 TEMP、成片回拷保存目录、
-# 收尾零删除、遗留目录下次启动清理。两种前缀都由 sweep_workdirs 统一清理。
+# 历史遗留：旧版「设备分段录屏」（screenrecord 自动分段 → controllers/record.py）
+# 在系统 TEMP 建的工作目录前缀。v36 起录屏全走 MF 单文件，已无任何代码创建
+# adc_seg_ 目录；保留此前缀只为让 sweep_workdirs 能清掉老版本升级后残留在 TEMP
+# 的旧目录（否则会永久堆积）。当前活动的录制工作目录只有 MF_WORKDIR_PREFIX。
 SEG_WORKDIR_PREFIX = "adc_seg_"
 # 所有「录制工作目录」前缀：sweep_workdirs 的默认清理集合。集中在一处，新增
 # 录制路径时只需加在这里，不会出现「建了工作目录却没人清」的 TEMP 堆积。
@@ -141,9 +142,10 @@ def sweep_workdirs(min_age_s=60.0, directory=None, now=None,
     """启动时清理上一轮录制遗留在 TEMP 的工作目录（递归删整个目录）。
 
     与 ``sweep``（只删普通文件）分开：这些是 ``mkdtemp(prefix=adc_mf_ /
-    adc_seg_)`` 建的**目录**，里面是分段的 .tmp.mp4 / mp4 中间态，须用
-    ``shutil.rmtree`` 递归删。默认清理**所有**录制工作目录前缀（MF 同源录制
-    + 设备分段录屏），见 WORKDIR_PREFIXES。
+    adc_seg_)`` 建的**目录**，里面是录制的 .tmp.mp4 / mp4 中间态，须用
+    ``shutil.rmtree`` 递归删。默认清理 WORKDIR_PREFIXES 里的**所有**录制工作
+    目录前缀：当前活动的是 MF 同源录制（adc_mf_），adc_seg_ 是旧版分段录屏的
+    历史前缀、只为清掉升级残留而保留（v36 起已无创建者）。
 
     为什么存在：EDR 误报缓解把收尾的集中 rmtree 从「点停止」移到了「下次启动」
     （见 backend.mf_capture_service._drop_work_dir）。停止瞬间不再批量删除，遗留

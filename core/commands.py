@@ -504,8 +504,11 @@ def _as_text(v) -> str:
 
 
 def save_click_deltas(deltas):
-    """把点击计数增量写回 quick_commands.json（尽力而为，失败静默）。
+    """把点击计数增量写回命令合集文件（尽力而为，失败静默）。
 
+    写入目标由 primary_command_path 决定：优先 commands.json，其次历史
+    quick_commands.json —— 与用户命令的保存目标保持一致，否则计数会写到
+    一个下次加载根本不读的文件里（旧注释只提 quick_commands.json，早已不符）。
     读最新文件 -> 按 id 累加 clickCount -> 原样写回。只动 clickCount 字段，
     comments / 分组结构 / 用户手改的任何格式都保留；文件只读或不存在时
     静默放弃（计数是锦上添花，不能因此打扰命令下发）。

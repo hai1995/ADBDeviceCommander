@@ -9702,3 +9702,46 @@ perf 快照（islice 增量）、后端 `stop_monitors` 两阶段停止等**此�
 - 全量 1937 passed / 1 skipped；`pyflakes` + `ruff check .` 全绿。
 - 本轮仅 Python 侧改动，`native` 未动、指纹保持 `mf-20261204-engineremix-v38`，
   无需 CI 重编 DLL；版本号 2026.1204.1909 → 2026.1204.1946。
+
+---
+
+## 2026-12-04 注释与逻辑一致性专项审查（版本 2026.1204.2015）
+
+本轮不改功能行为，专查「注释声称的行为」与「代码实际行为」不符之处。
+v36 录屏全走 MF 单文件以来，多轮迭代在旧路径残留了一批过时注释与死逻辑，
+本次逐条核实后纠正。**native 未动，指纹仍为 `mf-20261204-engineremix-v38`，
+无需 CI 重编 DLL。**
+
+发现并修复 6 处：
+
+1. `backend/controllers/record.py`（`_screen_record_stop_locked`）——
+   完成提示读 `sess["merged_segs"]` 播报「N 段合并为 1 个视频」，但该字段
+   **全仓无写入点**（分段合并是 v36 已删除的 ffmpeg 老路径产物），分支永远走不到；
+   另一个分支在 `mp4_n>1` 时报「N 段视频，未能合并」——多设备录制时 mp4 本来就
+   不止一个（每台各一个），凭空扣一顶「合并失败」的帽子。
+   修复：删掉死逻辑，改为按实际产出如实说「N 台设备各 1 个视频」。
+2. `backend/mf_capture_service.py`（`stop_all` / `stop` docstring）——
+   标题写「两阶段收尾」，紧接的正文与代码却是**三阶段**（停 producer → 全局清
+   队列 → 逐个 finalize，测试守卫也按三阶段断言）。自相矛盾，统一为「三阶段」。
+3. `core/commands.py`（`save_click_deltas` docstring）——
+   写「写回 quick_commands.json」，实际写入目标由 `primary_command_path()` 决定、
+   优先 `commands.json`。改为如实描述。
+4. `backend/controllers/autorefresh.py`（`_reap_gone_recording`）——
+   注释称「stop_ex 取回全部段记进 `video_segs`，收尾必须一并进包」，但 `video_segs`
+   **全仓无消费者**，且 v36 后 `VideoRecorder.start()` 已无调用点、拿不到分段。
+   移除死写入，注释改为「MF 成片只由 stop_all 产出，此处仅为幂等清残留进程」。
+5. `core/tmpfiles.py`（`SEG_WORKDIR_PREFIX` / `sweep_workdirs` docstring）——
+   把 `adc_seg_` 描述成当前在用的分段录制目录，实际 v36 后**无任何创建者**，
+   仅为清理老版本升级残留而保留。注释改为如实说明其历史遗留定位。
+6. `backend/screen_service.py`（模块 docstring）——
+   「保留 VideoRecorder 供投屏等其它用途」不准确：投屏走 PipeMirror/SnapMirror，
+   与 VideoRecorder 无关；后者实际保留的是静态工具方法与非 MF 会话的兜底 stop。
+   按真实调用点重写。
+
+验证：
+- 新增回归用例 `test_stop_multi_device_toast_says_per_device_not_unmerged`
+  （`test_backend_record_mf_path.py`）：会话里刻意塞入 `merged_segs`，断言完成提示
+  说「2 台设备各 1 个视频」且不含「未能合并/段已合并」。
+- 全量 1938 passed / 1 skipped（较上轮 1937 多 1 例即新增用例）；
+  `ruff check .` + `pyflakes` 全绿。
+- 版本号 2026.1204.1946 → 2026.1204.2015。
