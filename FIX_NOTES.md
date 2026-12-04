@@ -9745,3 +9745,41 @@ v36 录屏全走 MF 单文件以来，多轮迭代在旧路径残留了一批过
 - 全量 1938 passed / 1 skipped（较上轮 1937 多 1 例即新增用例）；
   `ruff check .` + `pyflakes` 全绿。
 - 版本号 2026.1204.1946 → 2026.1204.2015。
+
+---
+
+## 2026-12-04 native 文档注释一致性专项审查（无版本号变更）
+
+延续上一轮「注释与逻辑一致性」专项，本轮把审查范围扩到此前未覆盖的 native
+文档与头文件。**本轮只改文档注释与一个 CI 守卫测试，未改动任何 Python / C++
+运行时语义**：`adc_mf_sink.cpp` 一行未动，`adc_mf_sink.h` 仅改注释（编译后被
+丢弃），因此构建指纹仍为 `mf-20261204-engineremix-v38`、无需重编 DLL，
+Python 版本号保持 `2026.1204.2015` 不变。
+
+发现并修复 4 处注释与逻辑不符（均为 native 文档/头文件）：
+
+1. `native/README.md` 构建指纹写死 `mf-20261124-drain-v34`，而 cpp 源码的
+   `kBuildId` 早已是 v38（v37/v38 升级时只改了 cpp 与 Python 提示，漏改文档）。
+   CI 的 `check_native_dll.py` 只校验「DLL 指纹 == cpp 源码指纹」，不校验 README，
+   所以这处漂移无人拦截。改为 v38 并标注「以 cpp 源码为准」。
+2. `native/README.md` 称音频队列「超限明确失败」，而 `adc_mf_sink.cpp:912-921`
+   的实际逻辑（"修复-真机 overflow"）是**丢弃当前音频块并计数**，`dropped_`
+   在 stats 暴露，不再让 finalize 失败。文档停留在旧实现，改为如实描述。
+3. `native/README.md` 把「分段：每 170s 一个 MP4」写成默认行为，而
+   `backend/mf_capture_service.py` 的 `MF_SINGLE_FILE=True` 默认**忽略**
+   `ADC_ROTATE_PENDING`、整场写单 writer 产出 1 个完整 MP4，切段仅诊断时开启。
+   改为标注「默认关闭，仅诊断用」并说明单文件默认行为。
+4. `native/adc_mf_sink.h` 会话标题写「H264 + AAC 两路流」，`audio_rate` 参数
+   写「必须与 adc_mic_format 一致」，均未反映 v36 引入的无音轨纯视频模式
+   （`audio_rate<=0` 时只建 H264 单流）。改为「H264 + 可选 AAC 流」并补说明。
+
+防复发：新增守卫 `tests/test_ci_native_gate.py::test_readme_build_id_matches_cpp_source`，
+从 cpp 正则解析 `kBuildId`，断言 README 内所有反引号包裹的 `mf-*` 指纹均与之相等，
+杜绝文档指纹再次漂移。
+
+验证：
+- 全量 1939 passed / 1 skipped（较上轮 1938 多 1 例即新增守卫）；
+  `ruff check .` + `pyflakes` 全绿。
+- 用严格状态机验证 `adc_mf_sink.cpp/.h` 的块/行注释与字符串均正常闭合（END_STATE=code，
+  无异常），确认注释改动未引入 `*/` 提前闭合之类的语法坑。
+- 版本、DLL 指纹均未变，无需 CI 重编 native。

@@ -69,15 +69,16 @@ ADC_API int adc_mic_format(int* rate, int* bits, int* channels);
 /* 设备拔插 / 默认设备切换事件计数（只读，供 Python 诊断"是否发生过热切换"）。 */
 ADC_API int adc_mic_device_events(void);
 
-/* ---- 单设备录制会话（一个 SinkWriter，H264 + AAC 两路流）------------- */
+/* ---- 单设备录制会话（一个 SinkWriter：H264 + 可选 AAC 流）------------- */
 
 /* 创建会话。
  *   out_dir_utf8 : 输出目录（UTF-8），临时文件写在同目录。
  *   stem_utf8    : 文件前缀（如 record_<serial>_<ts>）。
  *   width/height : 视频分辨率（偶数，由 Python 侧保证）。
  *   fps_num/den  : 名义帧率（仅用于缺时间戳时的 duration 估算）。
- *   audio_rate/bits/channels : 必须与 adc_mic_format 回读值一致，否则音频流
- *                              媒体类型对不上，Finalize 会失败。
+ *   audio_rate/bits/channels : 带声时须与 adc_mic_format 回读值一致，否则音频流
+ *                              媒体类型对不上，Finalize 会失败；无音轨纯视频
+ *                              模式传 audio_rate<=0，此时不建 AAC 流。
  * 成功返回句柄（>0）并把首个临时文件路径写入 first_tmp_utf8；失败返回 0。 */
 ADC_API long long adc_session_create(const char* out_dir_utf8,
                                      const char* stem_utf8,

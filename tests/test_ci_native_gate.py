@@ -52,3 +52,27 @@ def test_build_py_has_require_native_flag():
     src = (ROOT / "build.py").read_text(encoding="utf-8")
     assert '"--require-native"' in src
     assert "return 7" in src
+
+
+def test_readme_build_id_matches_cpp_source():
+    """native/README.md 里的构建指纹必须与 cpp 的 kBuildId 一致。
+
+    CI 的 check_native_dll.py 只校验「DLL 指纹 == cpp 源码指纹」，不校验 README。
+    README 里手写的指纹（如 mf-20261124-drain-v34）在 v37/v38 升级 cpp 指纹后
+    长期未同步，真机核对日志时会对「文档说 v34、日志显示 v38」而困惑。本守卫
+    把文档指纹也纳入一致性检查，杜绝此类漂移。
+    """
+    import re
+
+    cpp = (ROOT / "native" / "adc_mf_sink.cpp").read_text(encoding="utf-8")
+    m = re.search(r'\bkBuildId\b\s*=\s*"([^"]+)"', cpp)
+    assert m, "cpp 里解析不到 kBuildId"
+    src_id = m.group(1)
+
+    readme = (ROOT / "native" / "README.md").read_text(encoding="utf-8")
+    # 文档里以反引号包裹的指纹串（可能有多处，均须与源码一致）
+    ids = re.findall(r"`(mf-[0-9a-z-]+)`", readme)
+    assert ids, "README 里解析不到构建指纹"
+    assert all(i == src_id for i in ids), (
+        f"README 指纹 {ids} 与 cpp 源码 {src_id} 不一致"
+    )
