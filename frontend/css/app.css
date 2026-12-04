@@ -1777,9 +1777,12 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
 .ui-node-caret {
   flex: none; width: 12px; text-align: center; color: var(--faint);
   user-select: none; transition: transform var(--dur-fast) ease;
+  cursor: pointer;
 }
 .ui-node-caret.is-collapsed { transform: rotate(-90deg); }
-.ui-node-caret.is-leaf { visibility: hidden; }
+.ui-node-caret.is-leaf { visibility: hidden; cursor: default; }
+/* 树形缩进由 JS 按层级设置 paddingLeft（每级 UI_TREE_INDENT=16px），
+   配合 caret 的展开/折叠三角，形成清晰的层级缩进展示。 */
 .ui-node-label { overflow: hidden; text-overflow: ellipsis; }
 .ui-node-class { color: var(--accent); }
 .ui-node-id { color: var(--warn); }
@@ -1800,11 +1803,12 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
   object-fit: contain; background: var(--media-bg);
 }
 .ui-screen-inner.ui-empty-mode { display: none; }
-.ui-overlay { position: absolute; inset: 0; pointer-events: none; }
+/* 覆盖层接住点击（点画面定位元素）；框本身穿透，避免已画的框挡住内部子元素命中 */
+.ui-overlay { position: absolute; inset: 0; pointer-events: auto; cursor: crosshair; }
 .ui-box {
   position: absolute; box-sizing: border-box;
   border: 1px solid var(--accent); background: rgba(52, 224, 234, .06);
-  pointer-events: auto; cursor: pointer; transition: background var(--dur-fast) ease;
+  pointer-events: none; transition: background var(--dur-fast) ease;
 }
 .ui-box:hover { background: rgba(52, 224, 234, .16); }
 /* 搜索命中的框：加粗青色描边 + 发光，与「选中（红）」区分；两者可叠加由选中态胜出 */

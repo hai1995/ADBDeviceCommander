@@ -8412,7 +8412,9 @@
     metaBase: "",        // 截图元信息基串（新鲜度相对时间追加在其后）
     overlayCap: "",      // 高亮框封顶提示（draw 时填，统一在此拼接避免相互覆盖）
     redrawBoxes: null,   // 截图框重绘入口（renderUiImage 的 draw 闭包；搜索/选中时复用）
+    hitTest: null,       // 截图点击命中函数（renderUiImage 注入；点画面定位元素）
     freshTimer: null,    // 新鲜度刷新定时器
+    renderedSigs: new Map(), // order -> 行内容签名（diff 增量更新用）
   };
   const UI_STALE_MS = 60000;   // 超过 60 秒视为快照过期
   const UI_TREE_FOLD_DEPTH = 3; // depth>=此值的子树默认折叠（大树性能）
@@ -8454,13 +8456,18 @@
     els.uiStatus.classList.toggle("warn", kind === "warn");
   }
 
-  /* 采集：调用后端 ui_dump，成功后整体刷新树 / 图 / 属性。 */
-  async function captureUi() {
+  /* 采集：调用后端 ui_dump，成功后刷新树 / 图 / 属性。
+     opts.full=true（手动采 / 换设备）→ 整体重建并重置选中/折叠；
+     自动刷新走 diff：按 order 复用行 DOM，保留滚动位置 / 折叠 / 选中，避免闪烁。 */
+  async function captureUi(opts) {
     if (uiState.busy) return;
     if (!els.uiSerial || !els.uiSerial.value) {
       uiSetStatus("请先连接并选择设备", "warn");
       return;
     }
+    const full = !!(opts && opts.full);
+    // diff 前记下树的滚动位置，重绘后还原——自动刷新时视觉不跳动。
+    const scrollTop = els.uiTree ? els.uiTree.scrollTop : 0;
     const serial = els.uiSerial.value;
     const seq = ++uiState.shotSeq;
     uiState.busy = true;
@@ -8486,18 +8493,26 @@
       n.content_desc = n["content-desc"] || "";
       uiState.byOrder.set(n.order, n);
     });
-    uiState.selected = -1;
-    // 大树性能：深层子树默认折叠，避免一次铺开几百行；浅层仍默认展开便于快速浏览
-    uiState.collapsed = new Set();
-    if (uiState.flat.length > 40) {
-      // 折叠「深层子树的入口」：某节点的子节点已达深层阈值就默认折叠它。
-      // 这样无论深层节点是叶子还是有后代，首屏都不会一次铺开几百行。
-      const parentOf = new Map(uiState.flat.map((n) => [n.order, n.parent]));
-      uiState.flat.forEach((n) => {
-        const par = parentOf.get(n.order);
-        if ((Number(n.depth) || 0) >= UI_TREE_FOLD_DEPTH &&
-            par >= 0) uiState.collapsed.add(par);
-      });
+    if (full) {
+      uiState.selected = -1;
+      // 大树性能：深层子树默认折叠，避免一次铺开几百行；浅层仍默认展开便于快速浏览
+      uiState.collapsed = new Set();
+      if (uiState.flat.length > 40) {
+        // 折叠「深层子树的入口」：某节点的子节点已达深层阈值就默认折叠它。
+        // 这样无论深层节点是叶子还是有后代，首屏都不会一次铺开几百行。
+        uiState.flat.forEach((n) => {
+          const par = n.parent;
+          if ((Number(n.depth) || 0) >= UI_TREE_FOLD_DEPTH && par >= 0) {
+            uiState.collapsed.add(par);
+          }
+        });
+      }
+    } else {
+      // diff：选中/折叠仅保留仍然存在的 order，界面换届后失效项自动淘汰。
+      if (!uiState.byOrder.has(uiState.selected)) uiState.selected = -1;
+      const valid = new Set();
+      uiState.collapsed.forEach((ord) => { if (uiState.byOrder.has(ord)) valid.add(ord); });
+      uiState.collapsed = valid;
     }
     // 快照新鲜度：记下后端采集完成的时刻（后端 time.time() 为秒），无该字段时退化为本地时间
     uiState.capturedAt = typeof res.captured_at === "number" ? res.captured_at * 1000 : Date.now();
@@ -8506,7 +8521,8 @@
     uiState.stable = typeof res.stable === "boolean" ? res.stable : null;
     uiState.captureMs = typeof res.capture_ms === "number" ? res.capture_ms : 0;
     uiState.overlayCap = "";
-    renderUiTree();
+    renderUiTree({ diff: !full });
+    if (!full && els.uiTree) els.uiTree.scrollTop = scrollTop;
     renderUiImage(res);
     const n = res.count || uiState.flat.length;
     let msg = "✓ 已采集 " + n + " 个元素";
@@ -8552,12 +8568,17 @@
     if (els.uiScreenInner) els.uiScreenInner.classList.toggle("ui-stale", stale);
   }
 
-  /* 渲染截图 + 框选覆盖层。框按 bounds_list 相对图片自然尺寸定位：
-     图片用 width:100% 自适应，覆盖层 inset:0 与图片同盒，故百分比可直接换算。 */
+  /* 渲染截图 + 覆盖层。新交互（Inspector 式「点哪选哪」）：
+     · 默认一个框都不画，画面干净不再被上百个半透明框遮挡；
+     · 点截图任意位置 → 用 bounds 命中「面积最小 / 最深」的那个节点并选中；
+     · 只在树或图里选中某元素后，才画那一个框（is-selected）。
+     覆盖层 pointer-events:auto 才能接到点击；框本身 pointer-events:none，
+     点击穿透给覆盖层做命中，不会被已画的框挡住内部子元素。 */
   function renderUiImage(res) {
     if (!els.uiScreenImg || !els.uiOverlay || !els.uiScreenInner) return;
     const img = els.uiScreenImg;
     els.uiOverlay.innerHTML = "";
+    uiState.hitTest = null;
     if (!res.image) {
       uiState.redrawBoxes = null;
       img.removeAttribute("src");
@@ -8571,7 +8592,8 @@
     els.uiScreenInner.classList.remove("ui-empty-mode");
     if (els.uiScreenEmpty) els.uiScreenEmpty.hidden = true;
     if (els.uiScreenMeta) {
-      uiState.metaBase = (res.image_name || "截图") + " · " + uiState.flat.length + " 框";
+      // 元信息不再报「N 框」（现在按需画），改报节点总数，避免误导。
+      uiState.metaBase = (res.image_name || "截图") + " · " + uiState.flat.length + " 元素";
       if (uiState.captureMs > 0) {
         uiState.metaBase += " · 耗时 " + (uiState.captureMs / 1000).toFixed(1) + "s";
       }
@@ -8580,16 +8602,13 @@
       if (uiState.stable === false) {
         uiState.metaBase += " · ⚠ 界面变化中，框可能偏移";
       }
+      uiState.metaBase += " · 点画面定位元素";
     }
     els.uiScreenInner.classList.toggle("ui-unstable", uiState.stable === false);
     renderUiFreshness();
-    // 需要图片自然宽高来把像素 bounds 转成百分比。图片可能还没 load 完，
-    // 用 onload 回调里再画；缓存命中时 complete=true 立即画。
-    const draw = () => {
-      els.uiOverlay.innerHTML = "";   // 重绘前清空，避免搜索/选中时框累加
+    // 画布尺寸：优先图片自然宽高；无解码环境（jsdom / 图未就绪）降级用 bounds 最大值。
+    const canvasSize = () => {
       let w = img.naturalWidth || 0, h = img.naturalHeight || 0;
-      // 无解码环境（jsdom / 图片未就绪）降级：用 bounds 最大值当画布尺寸，
-      // 保证框仍能按比例画出（真实浏览器加载后会以 naturalWidth 重画一次）。
       if (!w || !h) {
         w = 1; h = 1;
         uiState.flat.forEach((n) => {
@@ -8599,56 +8618,78 @@
           }
         });
       }
-      // 大树性能：只画有 bounds 的节点，且优先可交互/有文字的框（用户最关心），
-      // 总数封顶 UI_MAX_BOXES——几百个半透明框既遮挡画面也拖慢渲染。
-      const drawable = uiState.flat.filter((n) => {
+      return { w, h };
+    };
+
+    /* 图片内容在容器里的实际矩形（相对 uiScreenInner，单位 px）。
+       图片 CSS 是 object-fit:contain + max-height，画面在盒内可能上下/左右留白，
+       框定位与点击命中都必须按「内容矩形」换算，否则点出去会偏移。
+       返回 w/h 为图片像素尺寸，bw/bh 为容器盒尺寸（jsdom 未布局时按 1:1 退化）。 */
+    const imageRect = () => {
+      const { w, h } = canvasSize();
+      const rect = els.uiScreenInner.getBoundingClientRect();
+      const bw = rect.width || w, bh = rect.height || h;
+      const scale = Math.min(bw / w, bh / h);
+      const cw = w * scale, ch = h * scale;
+      return { x: (bw - cw) / 2, y: (bh - ch) / 2,
+               cw, ch, bw, bh, w, h, left: rect.left || 0, top: rect.top || 0 };
+    };
+
+    // 点击命中：把点击坐标换算成图片像素，找包含该点且「面积最小、层级最深」的节点。
+    // 面积最小 → 命中内部子元素而非外层容器；这正是「点得到内部元素」的关键。
+    const hitTest = (e) => {
+      const r = imageRect();
+      const px = (e.clientX - r.left - r.x) / r.cw * r.w;
+      const py = (e.clientY - r.top - r.y) / r.ch * r.h;
+      let best = null, bestArea = Infinity, bestDepth = -1;
+      uiState.flat.forEach((n) => {
         const b = n.bounds_list;
-        return b && b.length === 4 && validUiBox(b);
+        if (!b || b.length !== 4 || !validUiBox(b)) return;
+        if (px < b[0] || px > b[2] || py < b[1] || py > b[3]) return;
+        const area = (b[2] - b[0]) * (b[3] - b[1]);
+        const depth = Number(n.depth) || 0;
+        if (area < bestArea || (area === bestArea && depth > bestDepth)) {
+          best = n; bestArea = area; bestDepth = depth;
+        }
       });
-      const q = uiState.search.trim().toLowerCase();
-      // 选中 / 搜索命中的框加权置顶：哪怕大树封顶，也能在截图上看到「刚搜到/选中的那个在哪」。
-      // 这是 Inspector 的核心交互——树里点中的元素必须在画面上有对应高亮，否则等于没定位。
-      const score = (n) => (n.clickable ? 4 : 0) + (n.text ? 2 : 0) +
-        (n.resource_id ? 1 : 0) + (n.enabled ? 1 : 0) +
-        (n.order === uiState.selected ? 10000 : 0) +
-        (q && nodeMatches(n, q) ? 1000 : 0);
-      drawable.sort((a, b) => score(b) - score(a) || a.order - b.order);
-      const shown = drawable.slice(0, UI_MAX_BOXES);
-      // 框数封顶提示存到独立字段，交给 renderUiFreshness 统一拼接，避免
-      // 直接写 textContent 冲掉对齐/新鲜度提示，也避免 draw 重入时重复累加。
-      uiState.overlayCap = drawable.length > shown.length
-        ? " · 仅显示 " + shown.length + "/" + drawable.length + " 个框（优先可交互）" : "";
-      renderUiFreshness();
-      shown.forEach((node) => {
+      return best;
+    };
+    uiState.hitTest = hitTest;
+
+    // 只画当前选中的那一个框；搜索命中由树行高亮体现，导航时会逐个选中。
+    const draw = () => {
+      els.uiOverlay.innerHTML = "";   // 重绘前清空（始终最多一个框，避免累加）
+      uiState.overlayCap = "";
+      const node = uiState.byOrder.get(uiState.selected);
+      if (node) {
         const b = node.bounds_list;
-        const box = document.createElement("div");
-        box.className = "ui-box";
-        if (node.order === uiState.selected) box.classList.add("is-selected");
-        if (q && nodeMatches(node, q)) box.classList.add("is-match");
-        box.dataset.order = String(node.order);
-        box.style.left = (b[0] / w * 100) + "%";
-        box.style.top = (b[1] / h * 100) + "%";
-        box.style.width = ((b[2] - b[0]) / w * 100) + "%";
-        box.style.height = ((b[3] - b[1]) / h * 100) + "%";
-        const tag = document.createElement("span");
-        tag.className = "ui-box-tag";
-        tag.textContent = node.text || (node.resource_id || "").split("/").pop()
-          || (node.class || "").split(".").pop() || ("#" + node.order);
-        box.appendChild(tag);
-        box.addEventListener("click", (e) => {
-          e.stopPropagation();
-          selectUiNode(node.order, true);
-        });
-        els.uiOverlay.appendChild(box);
-      });
-      // 暴露重绘入口：搜索 / 选中后调用，让匹配框即时高亮（闭包持有 img 与尺寸降级逻辑）。
+        if (b && b.length === 4 && validUiBox(b)) {
+          const r = imageRect();
+          const box = document.createElement("div");
+          box.className = "ui-box is-selected";
+          box.dataset.order = String(node.order);
+          // 用内容矩形比例定位，避免 object-fit:contain 留白导致框与画面错位。
+          box.style.left = ((r.x + b[0] / r.w * r.cw) / r.bw * 100) + "%";
+          box.style.top = ((r.y + b[1] / r.h * r.ch) / r.bh * 100) + "%";
+          box.style.width = ((b[2] - b[0]) / r.w * r.cw / r.bw * 100) + "%";
+          box.style.height = ((b[3] - b[1]) / r.h * r.ch / r.bh * 100) + "%";
+          const tag = document.createElement("span");
+          tag.className = "ui-box-tag";
+          tag.textContent = node.text || (node.resource_id || "").split("/").pop()
+            || (node.class || "").split(".").pop() || ("#" + node.order);
+          box.appendChild(tag);
+          els.uiOverlay.appendChild(box);
+        }
+      }
+      renderUiFreshness();
+      // 暴露重绘入口：选中后调用，重画唯一的框（闭包持有 img 与尺寸降级逻辑）。
       uiState.redrawBoxes = draw;
     };
     if (img.complete) draw();
     else img.onload = draw;
     // 兜底：某些内核对 dataURL 不触发 load/complete（或解码失败），
     // 用微任务强制画一次，避免「树有了、框一个都不出现」。
-    setTimeout(() => { if (!els.uiOverlay.querySelector(".ui-box")) draw(); }, 0);
+    setTimeout(() => { if (!uiState.redrawBoxes) draw(); }, 0);
   }
 
   /* bounds 是否可画：尺寸为正、四坐标均在合理范围内（畸形值不画，防撑破画布比例）。 */
@@ -8657,7 +8698,14 @@
       b.every((v) => typeof v === "number" && isFinite(v) && Math.abs(v) <= UI_MAX_BOUND);
   }
 
-  /* 渲染元素树：按 flat 的父子关系递归生成。每个可见节点一行 + 子节点容器。 */
+  /* 元素树渲染：扁平行 + 按层级 paddingLeft 呈现树形缩进。
+     历史 bug：旧版 build(node) 把每一行都 append 到 els.uiTree 根容器，
+     .ui-node-children 的 paddingLeft 从没套到子节点上——所有节点左对齐，
+     看不出层级。现在改成「一层平铺 + 每行的层级缩进」，并顺带支持 diff：
+        · 手动采集 / 换设备 → opts.full=true，整体重建；
+        · 自动刷新 → opts.diff=true，按 order 复用行 DOM，仅在内容/状态变化时更新，
+          保留滚动位置与折叠/选中/搜索体验，不再「清空再灌满」造成闪烁。
+     行结构固定为 caret + label(class/id/text) + badge，故更新时只改文案与 class。 */
   function nodeMatches(node, q) {
     if (!q) return true;
     const hay = [node.text, node.resource_id, node.class, node.content_desc,
@@ -8665,8 +8713,115 @@
     return hay.indexOf(q) >= 0;
   }
 
-  function renderUiTree() {
+  const UI_TREE_INDENT = 16; // 每层缩进像素（配合 .ui-node 的 ::before 竖线呈现树形）
+
+  /* 构建父子映射 + 可见行序列（深度优先）。折叠节点不铺开其子树，
+     大树性能关键：折叠时后代根本不进 DOM。返回 {rows, byOrder, childrenOf, hasParent}。 */
+  function uiTreeLayout() {
+    const byOrder = new Map(uiState.flat.map((n) => [n.order, n]));
+    const childrenOf = new Map();
+    // 父子关系用后端给的 parent 字段（稳定）——不再靠拆 xpath，
+    // resource-id 里的斜杠（com.x:id/btn）会让 split('/') 拆错层级。
+    // 兼容旧 payload（无 parent）：fallback 到 byOrder 推断（同批相邻为子）。
+    const hasParent = uiState.flat.some((n) => typeof n.parent === "number");
+    uiState.flat.forEach((n) => {
+      const p = hasParent
+        ? (n.parent >= 0 ? byOrder.get(n.parent) : null)
+        : (n.order > 0 ? byOrder.get(n.order - 1) : null);
+      if (p) {
+        if (!childrenOf.has(p.order)) childrenOf.set(p.order, []);
+        childrenOf.get(p.order).push(n);
+      }
+    });
+    const roots = uiState.flat.filter((n) => {
+      if (hasParent) return !(n.parent >= 0 && byOrder.has(n.parent));
+      return n.order === 0;
+    });
+    const q = uiState.search.trim().toLowerCase();
+    const rows = [];
+    const walk = (node, level) => {
+      const kids = childrenOf.get(node.order) || [];
+      // 搜索时强制展开（否则深层匹配节点因折叠不在 DOM 里，搜了也看不见）
+      const collapsed = !q && uiState.collapsed.has(node.order);
+      rows.push({ node, level, kids: kids.length, collapsed,
+                  matched: q ? nodeMatches(node, q) : false });
+      if (kids.length && !collapsed) kids.forEach((k) => walk(k, level + 1));
+    };
+    roots.forEach((r) => walk(r, 0));
+    return { rows, byOrder, childrenOf, hasParent };
+  }
+
+  /* 行内容签名：涵盖所有会改变 DOM 的字段。diff 时只重建签名变化的行。 */
+  function uiRowSig(item) {
+    const n = item.node;
+    return [n.order, item.level, item.kids, item.collapsed ? 1 : 0,
+      (n.class || "").split(".").pop(), n.resource_id || "", n.text || "",
+      n.content_desc || "", n.clickable ? 1 : 0, item.matched ? 1 : 0].join("\u0001");
+  }
+
+  function buildUiTreeRow(item) {
+    const n = item.node;
+    const row = document.createElement("div");
+    row.className = "ui-node";
+    row.dataset.order = String(n.order);
+    row.dataset.level = String(item.level);
+    row.setAttribute("role", "treeitem");
+    row.style.paddingLeft = (4 + item.level * UI_TREE_INDENT) + "px";
+    const caret = document.createElement("span");
+    caret.className = "ui-node-caret";
+    caret.textContent = "▾";
+    row.appendChild(caret);
+    const label = document.createElement("span");
+    label.className = "ui-node-label";
+    const c = document.createElement("span");
+    c.className = "ui-node-class";
+    label.appendChild(c);
+    const id = document.createElement("span");
+    id.className = "ui-node-id";
+    label.appendChild(id);
+    const t = document.createElement("span");
+    t.className = "ui-node-text";
+    label.appendChild(t);
+    row.appendChild(label);
+    const badge = document.createElement("span");
+    badge.className = "ui-node-badge";
+    badge.textContent = "可点";
+    row.appendChild(badge);
+    updateUiTreeRow(row, item);
+    return row;
+  }
+
+  /* 就地更新一行（diff 命中复用时用）：只改文案 / class / 缩进，不重建子元素。 */
+  function updateUiTreeRow(row, item) {
+    const n = item.node;
+    row.dataset.level = String(item.level);
+    row.style.paddingLeft = (4 + item.level * UI_TREE_INDENT) + "px";
+    const caret = row.querySelector(".ui-node-caret");
+    caret.className = "ui-node-caret" +
+      (item.kids ? (item.collapsed ? " is-collapsed" : "") : " is-leaf");
+    const cls = row.querySelector(".ui-node-class");
+    cls.textContent = "<" + ((n.class || "node").split(".").pop()) + ">";
+    const id = row.querySelector(".ui-node-id");
+    id.textContent = n.resource_id ? " #" + (n.resource_id.split("/").pop() || n.resource_id) : "";
+    const t = row.querySelector(".ui-node-text");
+    if (n.text) {
+      t.textContent = ' "' + (n.text.length > 24 ? n.text.slice(0, 24) + "…" : n.text) + '"';
+    } else if (n.content_desc) {
+      t.textContent = " @" + (n.content_desc.length > 20 ? n.content_desc.slice(0, 20) + "…" : n.content_desc);
+    } else {
+      t.textContent = "";
+    }
+    const badge = row.querySelector(".ui-node-badge");
+    badge.style.display = n.clickable ? "" : "none";
+    // 折叠切换事件通过委托在容器上统一处理（见 bindUiInspector），这里不再逐行绑定。
+    row.classList.toggle("is-match", item.matched);
+    row.classList.toggle("is-selected", uiState.selected === n.order);
+  }
+
+  function renderUiTree(opts) {
     if (!els.uiTree) return;
+    opts = opts || {};
+    const diff = !!opts.diff;
     // 节点计数徽标：大树时给个直观提示（这也是「何时会卡」的信号）
     if (els.uiTreeCount) {
       const cnt = uiState.flat.length;
@@ -8674,138 +8829,66 @@
       els.uiTreeCount.textContent = cnt + " 节点";
       els.uiTreeCount.classList.toggle("is-large", cnt > 200);
       els.uiTreeCount.title = cnt > 200
-        ? "节点较多：深层已默认折叠、框只画前 " + UI_MAX_BOXES + " 个；可搜索或折叠查看"
+        ? "节点较多：深层已默认折叠；可搜索 / 展开全部查看"
         : "当前界面识别到的元素数";
     }
-    els.uiTree.innerHTML = "";
-    if (!uiState.flat.length) {
-      const e = document.createElement("div");
-      e.className = "ui-empty";
-      e.textContent = "树为空（界面无可识别元素）";
-      els.uiTree.appendChild(e);
-      return;
-    }
+    const { rows, byOrder } = uiTreeLayout();
+
+    // 搜索过滤：只显示「匹配节点 + 其祖先」的行。
     const q = uiState.search.trim().toLowerCase();
-    const childrenOf = new Map();
-    const byOrder0 = new Map(uiState.flat.map((n) => [n.order, n]));
-    // 父子关系用后端给的 parent 字段（稳定）——不再靠拆 xpath，
-    // resource-id 里的斜杠（com.x:id/btn）会让 split('/') 拆错层级。
-    // 兼容旧 payload（无 parent）：fallback 到 byOrder 推断（同批相邻为子）。
-    const hasParent = uiState.flat.some((n) => typeof n.parent === "number");
-    uiState.flat.forEach((n) => {
-      let p;
-      if (hasParent) {
-        p = n.parent >= 0 ? byOrder0.get(n.parent) : null;
-        n._depth = Math.max(0, Number(n.depth) || 0);
-      } else {
-        p = n.order > 0 ? byOrder0.get(n.order - 1) : null;
-        n._depth = 0;
-      }
-      if (p) {
-        if (!childrenOf.has(p.order)) childrenOf.set(p.order, []);
-        childrenOf.get(p.order).push(n);
-      }
-    });
-    const roots = uiState.flat.filter((n) => {
-      if (hasParent) return !(n.parent >= 0 && byOrder0.has(n.parent));
-      return n.order === 0;
-    });
-
-    const build = (node) => {
-      // 搜索时不过滤构建：父不匹配但子匹配时仍要显示父作为路径，
-      // 真正的显隐由下方 matchedOrders 统一决定。
-      const row = document.createElement("div");
-      row.className = "ui-node";
-      row.dataset.order = String(node.order);
-      row.setAttribute("role", "treeitem");
-      const kids = childrenOf.get(node.order) || [];
-      // 搜索时强制展开（否则深层匹配节点因折叠不在 DOM 里，搜了也看不见）
-      const collapsed = !q && uiState.collapsed.has(node.order);
-      const caret = document.createElement("span");
-      caret.className = "ui-node-caret" + (kids.length ? (collapsed ? " is-collapsed" : "") : " is-leaf");
-      caret.textContent = "▾";
-      caret.addEventListener("click", (e) => {
-        e.stopPropagation();
-        if (!kids.length) return;
-        if (uiState.collapsed.has(node.order)) uiState.collapsed.delete(node.order);
-        else uiState.collapsed.add(node.order);
-        renderUiTree();
-      });
-      row.appendChild(caret);
-      const label = document.createElement("span");
-      label.className = "ui-node-label";
-      // class 末段 + 可选 id/文字
-      const cls = (node.class || "node").split(".").pop();
-      const c = document.createElement("span");
-      c.className = "ui-node-class"; c.textContent = "<" + cls + ">";
-      label.appendChild(c);
-      if (node.resource_id) {
-        const id = document.createElement("span");
-        id.className = "ui-node-id";
-        id.textContent = " #" + (node.resource_id.split("/").pop() || node.resource_id);
-        label.appendChild(id);
-      }
-      if (node.text) {
-        const t = document.createElement("span");
-        t.className = "ui-node-text";
-        t.textContent = ' "' + (node.text.length > 24 ? node.text.slice(0, 24) + "…" : node.text) + '"';
-        label.appendChild(t);
-      }
-      if (node.content_desc && !node.text) {
-        const d = document.createElement("span");
-        d.className = "ui-node-text";
-        d.textContent = ' @' + (node.content_desc.length > 20 ? node.content_desc.slice(0, 20) + "…" : node.content_desc);
-        label.appendChild(d);
-      }
-      if (q && nodeMatches(node, q)) row.classList.add("is-match");
-      row.appendChild(label);
-      if (node.clickable) {
-        const badge = document.createElement("span");
-        badge.className = "ui-node-badge"; badge.textContent = "可点";
-        row.appendChild(badge);
-      }
-      if (uiState.selected === node.order) row.classList.add("is-selected");
-      row.addEventListener("click", () => selectUiNode(node.order, false));
-      els.uiTree.appendChild(row);
-
-      // 折叠时不构建子树 DOM（不只是 CSS 隐藏）——大树性能的关键：
-      // 几百个深层节点若都进 DOM，折叠也省不下渲染/布局开销。展开时 caret 会 re-render。
-      if (kids.length && !collapsed) {
-        const box = document.createElement("div");
-        box.className = "ui-node-children";
-        box.style.paddingLeft = "14px";
-        kids.forEach(build);
-        els.uiTree.appendChild(box);
-      }
-    };
-    roots.forEach(build);
-
-    // 搜索过滤：隐藏所有「自身不匹配且后代无匹配」的行。简单做法：按行匹配 +
-    // 保留匹配行的祖先。这里用 xpath 前缀判断祖先是否该留。
+    let keepOrders = null;
     if (q) {
-      const matchedOrders = new Set(
-        uiState.flat.filter((n) => nodeMatches(n, q)).map((n) => n.order));
-      // 祖先链也保留（匹配节点可见需要它的父节点作为路径）
+      keepOrders = new Set();
+      rows.filter((it) => it.matched).forEach((it) => {
+        keepOrders.add(it.node.order);
+      });
+      // 祖先链也保留（匹配节点可见需要父节点作为路径）
       uiState.flat.forEach((n) => {
-        if (!matchedOrders.has(n.order)) return;
+        if (!nodeMatches(n, q)) return;
         let cur = n;
-        while (cur && hasParent && cur.parent >= 0) {
-          const p = byOrder0.get(cur.parent);
+        while (cur && cur.parent >= 0) {
+          const p = byOrder.get(cur.parent);
           if (!p) break;
-          matchedOrders.add(p.order);
+          keepOrders.add(p.order);
           cur = p;
         }
       });
-      // 只显示「匹配节点 + 其祖先」的行；其余整行隐藏。
-      // 搜索时临时展开所有折叠，确保深层匹配项不被折叠容器藏住。
-      Array.from(els.uiTree.querySelectorAll(".ui-node-children")).forEach((box) => {
-        box.classList.remove("is-collapsed");
-      });
-      Array.from(els.uiTree.querySelectorAll(".ui-node")).forEach((row) => {
-        const ord = Number(row.dataset.order);
-        row.classList.toggle("is-hidden", !matchedOrders.has(ord));
+    }
+
+    // diff 模式：复用已有行 DOM，按序追加到 fragment 后一次性替换，
+    // 保留节点身份（滚动位置 / 焦点 / 事件）不因重采丢失。
+    const prevRows = diff
+      ? new Map(Array.from(els.uiTree.querySelectorAll(".ui-node")).map((r) => [Number(r.dataset.order), r]))
+      : new Map();
+    const prevSigs = diff ? (uiState.renderedSigs || new Map()) : new Map();
+    const frag = document.createDocumentFragment();
+    const nextSigs = new Map();
+
+    if (!rows.length) {
+      const e = document.createElement("div");
+      e.className = "ui-empty";
+      e.textContent = "树为空（界面无可识别元素）";
+      frag.appendChild(e);
+    } else {
+      rows.forEach((item) => {
+        const ord = item.node.order;
+        const sig = uiRowSig(item);
+        nextSigs.set(ord, sig);
+        let row = prevRows.get(ord);
+        // 签名一致时连文案都不用改，直接复用（is-selected 可能由 selectUiNode 改过，
+        // 但那也会同步进 renderedSigs 之外的类；这里再按当前状态校正一次）。
+        if (row && prevSigs.get(ord) === sig) {
+          row.classList.toggle("is-selected", uiState.selected === ord);
+        } else {
+          row = buildUiTreeRow(item);
+        }
+        row.classList.toggle("is-hidden", !!(keepOrders && !keepOrders.has(ord)));
+        frag.appendChild(row);
       });
     }
+
+    els.uiTree.replaceChildren(frag);
+    uiState.renderedSigs = nextSigs;
   }
 
   function selectUiNode(order, fromBox) {
@@ -8886,7 +8969,7 @@
   function applyUiSearch() {
     uiState.search = els.uiSearch ? (els.uiSearch.value || "") : "";
     refreshUiSearchHits();
-    renderUiTree();
+    renderUiTree({ diff: true });
     if (uiState.redrawBoxes) uiState.redrawBoxes();
     renderUiSearchCount();
     if (uiState.searchHitIdx >= 0) focusUiHit(uiState.searchHitIdx);
@@ -8919,7 +9002,39 @@
   }
 
   function bindUiInspector() {
-    if (els.uiCapture) els.uiCapture.addEventListener("click", captureUi);
+    if (els.uiCapture) els.uiCapture.addEventListener("click", () => captureUi({ full: true }));
+    // 树行事件用委托：diff 增量更新会复用行 DOM，逐行绑定的闭包会读到旧节点；
+    // 委托到容器上始终从 dataset.order 查最新节点，折叠/选中不会错位。
+    if (els.uiTree) {
+      els.uiTree.addEventListener("click", (e) => {
+        const row = e.target.closest && e.target.closest(".ui-node");
+        if (!row) return;
+        const order = Number(row.dataset.order);
+        const caret = e.target.closest && e.target.closest(".ui-node-caret");
+        if (caret) {
+          e.stopPropagation();
+          if (uiState.search.trim()) return; // 搜索时强制展开，忽略折叠切换
+          const hasKids = uiState.flat.some((n) => n.parent === order);
+          if (!hasKids) return;
+          if (uiState.collapsed.has(order)) uiState.collapsed.delete(order);
+          else uiState.collapsed.add(order);
+          renderUiTree({ diff: true });
+          return;
+        }
+        selectUiNode(order, false);
+      });
+    }
+    // 截图点击命中：点画面任意位置 → 命中面积最小的节点并选中（只画那一个框）。
+    if (els.uiOverlay) {
+      els.uiOverlay.addEventListener("click", (e) => {
+        if (!uiState.hitTest) return;
+        const node = uiState.hitTest(e);
+        if (node) {
+          e.stopPropagation();
+          selectUiNode(node.order, true);
+        }
+      });
+    }
     if (els.uiSerial) els.uiSerial.addEventListener("change", () => {
       // 换设备不自动采（避免误触发 adb），只清状态提示
       // 关键：让在途采集失效。ui_dump 是异步的（1~3s），采集 A 还没返回时
@@ -8935,6 +9050,7 @@
       uiState.capturedAt = 0; uiState.captureSeq = 0; uiState.metaBase = "";
       uiState.overlayCap = ""; uiState.stable = null; uiState.captureMs = 0;
       uiState.redrawBoxes = null;
+      uiState.renderedSigs = new Map();
       uiState.search = ""; uiState.searchHits = []; uiState.searchHitIdx = -1;
       if (els.uiSearch) els.uiSearch.value = "";
       if (els.uiSearchCount) els.uiSearchCount.hidden = true;
@@ -8972,13 +9088,13 @@
       els.uiSearch && (els.uiSearch.value = "");
       uiState.search = "";
       uiState.searchHits = []; uiState.searchHitIdx = -1;
-      renderUiTree();
+      renderUiTree({ diff: true });
       if (uiState.redrawBoxes) uiState.redrawBoxes();
       renderUiSearchCount();
     });
     if (els.uiUnfoldAll) els.uiUnfoldAll.addEventListener("click", () => {
       uiState.collapsed = new Set();
-      renderUiTree();
+      renderUiTree({ diff: true });
     });
     if (els.uiXpathStrategy) els.uiXpathStrategy.addEventListener("change", () => {
       // 切换定位策略：更新下方展示，复制按钮随即复制当前这条

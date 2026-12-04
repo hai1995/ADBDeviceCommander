@@ -129,7 +129,7 @@ async function openUi(d) {
     ok(sel.value === "S1", "下拉默认选第一个受控设备 S1");
   }
 
-  // 2. 采集成功：树渲染 + 框渲染 + 状态
+  // 2. 采集成功：树渲染 + 默认不画框（点画面/选中才画）+ 状态
   {
     const { d } = boot();
     await sleep(700);
@@ -137,10 +137,24 @@ async function openUi(d) {
     d.getElementById("ui-capture").click();
     await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length === 3, 3000, "树渲染");
     ok(d.querySelectorAll("#ui-tree .ui-node").length === 3, "采集后渲染 3 个树节点");
-    await waitFor(() => d.querySelectorAll("#ui-overlay .ui-box").length === 3, 3000, "框渲染");
-    ok(d.querySelectorAll("#ui-overlay .ui-box").length === 3, "截图覆盖层渲染 3 个框");
+    await sleep(60);
+    ok(d.querySelectorAll("#ui-overlay .ui-box").length === 0, "默认不铺框，画面干净");
     ok(/已采集 3 个元素/.test(d.getElementById("ui-status").textContent), "状态显示采集数量");
     ok(d.getElementById("ui-props").hidden === true, "未选中时属性面板隐藏");
+  }
+
+  // 2b. 树形缩进：按层级 paddingLeft 递增（修复旧版所有节点左对齐的 bug）
+  {
+    const { d } = boot();
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length === 3, 3000, "树渲染");
+    const rows = d.querySelectorAll("#ui-tree .ui-node");
+    const p0 = parseFloat(rows[0].style.paddingLeft);
+    const p1 = parseFloat(rows[1].style.paddingLeft);
+    ok(rows[0].dataset.level === "0" && rows[1].dataset.level === "1", "树行带层级 data-level");
+    ok(p1 > p0, "子节点比根节点缩进更深（" + p0 + " → " + p1 + "）");
   }
 
   // 3. 点树节点 → 属性面板 + XPath + 框高亮
@@ -160,19 +174,20 @@ async function openUi(d) {
     ok(/按钮/.test(propText) && /clickable/.test(propText), "属性面板含 text 与 clickable");
   }
 
-  // 4. 点框反查节点
+  // 4. 点画面命中内部元素（无需先画框）：点 (50,120) 落在标题文字 bounds 内
   {
-    const { d } = boot();
+    const { d, w } = boot();
     await sleep(700);
     await openUi(d);
     d.getElementById("ui-capture").click();
     await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length >= 2, 3000, "树就绪");
-    // 框按「可交互优先」排序，DOM 顺序不再等于 order，用 data-order 定位
-    const box = d.querySelector('#ui-overlay .ui-box[data-order="2"]');
-    ok(!!box, "存在 order=2 的框");
-    box.click();
-    ok(d.getElementById("ui-props").hidden === false, "点框后属性面板显示");
-    ok(/标题文字/.test(d.getElementById("ui-prop-grid").textContent), "点框定位到正确节点");
+    ok(d.querySelectorAll("#ui-overlay .ui-box").length === 0, "点画面前无框");
+    const overlay = d.getElementById("ui-overlay");
+    overlay.dispatchEvent(new w.MouseEvent("click", { clientX: 50, clientY: 120, bubbles: true }));
+    ok(d.getElementById("ui-props").hidden === false, "点画面后属性面板显示");
+    ok(/标题文字/.test(d.getElementById("ui-prop-grid").textContent), "点画面命中内部元素（标题文字）");
+    ok(d.querySelectorAll("#ui-overlay .ui-box").length === 1, "命中后只画选中的那 1 个框");
+    ok(!!d.querySelector('#ui-overlay .ui-box[data-order="2"]'), "画出的框是命中节点");
   }
 
   // 5. 搜索过滤：只显示匹配 + 祖先
@@ -364,7 +379,7 @@ async function openUi(d) {
     ok(d.getElementById("ui-screen-inner").classList.contains("ui-stale"), "过期快照画面降饱和");
   }
 
-  // 13. 大树性能：>40 节点默认折叠深层、计数徽标、>200 框只画前 200
+  // 13. 大树性能：>40 节点默认折叠深层、计数徽标、默认不铺框
   {
     // 1 个根 + 60 个 depth=3 子节点，全部带有效 bounds
     const bigFlat = [NODE({ order: 0, parent: -1, depth: 0, text: "",
@@ -392,7 +407,7 @@ async function openUi(d) {
     ok(d.querySelectorAll("#ui-tree .ui-node").length === 61, "展开全部后渲染全部 61 行");
   }
   {
-    // 260 个同级可画框节点，验证上限 200
+    // 260 个同级节点：新交互下默认一个框都不画，避免上百框遮挡画面
     const manyFlat = [NODE({ order: 0, parent: -1, depth: 0, text: "",
       class: "android.widget.FrameLayout", xpath: "/hierarchy/android.widget.FrameLayout",
       bounds_list: [0, 0, 1080, 1920] })];
@@ -407,10 +422,10 @@ async function openUi(d) {
     await sleep(700);
     await openUi(d);
     d.getElementById("ui-capture").click();
-    await waitFor(() => d.querySelectorAll("#ui-overlay .ui-box").length > 0, 3000, "框渲染");
-    const boxCount = d.querySelectorAll("#ui-overlay .ui-box").length;
-    ok(boxCount === 200, "高亮框封顶 200 个（实际 " + boxCount + "）");
-    ok(/200\/260/.test(d.getElementById("ui-screen-meta").textContent), "元信息提示框数量上限");
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length > 0, 3000, "树渲染");
+    await sleep(80);
+    ok(d.querySelectorAll("#ui-overlay .ui-box").length === 0, "大树默认也不铺任何框");
+    ok(/260 元素/.test(d.getElementById("ui-screen-meta").textContent), "元信息报元素总数");
   }
 
   // 14. 对齐质量：stable=false 提示框可能偏移 + 画面虚线标记；耗时显示
@@ -468,7 +483,7 @@ async function openUi(d) {
        "换设备后清除不稳定标记");
   }
 
-  // 16. 搜索命中框高亮 + 封顶外命中元素强制入画 + 选中框高亮且不累加
+  // 16. 搜索只高亮树行 + 自动选中首个命中（画出唯一选中框），不铺满匹配框
   {
     const manyFlat = [NODE({ order: 0, parent: -1, depth: 0, text: "",
       class: "android.widget.FrameLayout", xpath: "/hierarchy/android.widget.FrameLayout",
@@ -484,32 +499,25 @@ async function openUi(d) {
     await sleep(700);
     await openUi(d);
     d.getElementById("ui-capture").click();
-    await waitFor(() => d.querySelectorAll("#ui-overlay .ui-box").length === 200, 3000, "封顶框渲染");
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length > 0, 3000, "树渲染");
 
-    // B259 原本排在 200 个框之外；搜索命中后应强制画出并高亮
+    // 搜索 B259：树行命中高亮，自动选中 → 画唯一的选中框
     const search = d.getElementById("ui-search");
     search.value = "B259";
     search.dispatchEvent(new d.defaultView.Event("input", { bubbles: true }));
     await sleep(60);
-    const hit = d.querySelector('#ui-overlay .ui-box[data-order="259"]');
-    ok(!!hit, "搜索命中的封顶外元素被强制画出");
-    ok(hit && hit.classList.contains("is-match"), "命中框带 is-match 高亮");
-    ok(d.querySelectorAll("#ui-overlay .ui-box.is-match").length === 1, "命中框高亮唯一");
-
-    // 点中命中框 → 选中框唯一高亮，且重绘后框总数仍为 200（不累加）
-    if (hit) hit.click();
-    await sleep(30);
+    const hitRow = d.querySelector('#ui-tree .ui-node[data-order="259"]');
+    ok(hitRow && hitRow.classList.contains("is-match"), "命中节点树行带 is-match 高亮");
+    ok(hitRow && hitRow.classList.contains("is-selected"), "命中节点被自动选中");
+    ok(d.querySelectorAll("#ui-overlay .ui-box").length === 1, "搜索只画 1 个选中框，不铺满匹配框");
     const selBox = d.querySelector('#ui-overlay .ui-box[data-order="259"]');
-    ok(selBox && selBox.classList.contains("is-selected"), "选中框带 is-selected 高亮");
-    ok(selBox && selBox.classList.contains("is-match"), "选中框同时保留命中高亮");
-    ok(d.querySelectorAll("#ui-overlay .ui-box.is-selected").length === 1, "选中框高亮唯一");
-    ok(d.querySelectorAll("#ui-overlay .ui-box").length === 200, "重绘后框总数仍封顶 200（未累加）");
+    ok(selBox && selBox.classList.contains("is-selected"), "画出的框是选中节点且带 is-selected");
 
-    // 清空搜索 → 命中高亮消失，但选中态保留
+    // 清空搜索 → 树行命中高亮消失，选中框保留（仍选中）
     search.value = "";
     search.dispatchEvent(new d.defaultView.Event("input", { bubbles: true }));
     await sleep(30);
-    ok(d.querySelectorAll("#ui-overlay .ui-box.is-match").length === 0, "取消搜索后命中高亮清除");
+    ok(d.querySelectorAll("#ui-tree .ui-node.is-match").length === 0, "取消搜索后树行命中高亮清除");
     const stillSel = d.querySelector('#ui-overlay .ui-box[data-order="259"]');
     ok(!!stillSel && stillSel.classList.contains("is-selected"), "选中元素取消搜索后仍在画面上且保持选中");
   }
@@ -618,17 +626,55 @@ async function openUi(d) {
     await sleep(700);
     await openUi(d);
     d.getElementById("ui-capture").click();
-    await waitFor(() => d.querySelectorAll("#ui-overlay .ui-box").length >= 1, 3000, "框渲染");
-    const boxes = d.querySelectorAll("#ui-overlay .ui-box");
-    ok(boxes.length === 2, "畸形 bounds 节点不画框，只剩根容器+正常框 2 个（实际 " + boxes.length + "）");
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length >= 4, 3000, "树就绪");
+    // 选中正常节点 → 画出 1 个合法框
+    d.querySelector('#ui-tree .ui-node[data-order="1"]').click();
+    await sleep(30);
     ok(!!d.querySelector('#ui-overlay .ui-box[data-order="1"]'), "正常节点框仍画出");
-    ok(!d.querySelector('#ui-overlay .ui-box[data-order="2"]') &&
-       !d.querySelector('#ui-overlay .ui-box[data-order="3"]'), "两个畸形节点框均被过滤");
     const okBox = d.querySelector('#ui-overlay .ui-box[data-order="1"]');
     // 无解码环境下画布尺寸取合法框最大值 200，正常框宽度 = (110-10)/200 = 50%；
     // 若畸形超大坐标参与画布计算，这里会趋近 0。
     const widthPct = parseFloat(okBox.style.width);
     ok(widthPct > 40, "正常框宽度未被畸形坐标压成近 0（实际 " + okBox.style.width + "）");
+    // 选中畸形节点 → 不画框（validUiBox 过滤）
+    d.querySelector('#ui-tree .ui-node[data-order="2"]').click();
+    await sleep(30);
+    ok(d.querySelectorAll("#ui-overlay .ui-box").length === 0, "选中畸形坐标节点不画框");
+    d.querySelector('#ui-tree .ui-node[data-order="3"]').click();
+    await sleep(30);
+    ok(d.querySelectorAll("#ui-overlay .ui-box").length === 0, "选中 Infinity 坐标节点不画框");
+  }
+
+  // 19. 自动刷新 diff：内容未变的行 DOM 被复用（不清空重建），保留选中/滚动
+  {
+    const freshMeta = { ok: true, serial: "S1", flat: FLAT, count: 3,
+      image: "iVBORw0KGgo=", image_name: "shot.png", error: "", partial: false,
+      captured_at: Date.now() / 1000, capture_seq: 1 };
+    const { d, w, state } = boot({ dumpResult: freshMeta });
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length === 3, 3000, "树就绪");
+    // 选中一个节点，记录行 DOM 引用
+    d.querySelectorAll("#ui-tree .ui-node")[1].click();
+    const rowBefore = d.querySelector('#ui-tree .ui-node[data-order="1"]');
+    const tree = d.getElementById("ui-tree");
+    tree.scrollTop = 25;
+    // 通过自动刷新路径间接触发 diff：勾选后短间隔自动采
+    d.getElementById("ui-interval").value = "2";
+    const auto = d.getElementById("ui-auto");
+    auto.checked = true;
+    auto.dispatchEvent(new w.Event("change", { bubbles: true }));
+    const callsBefore = state.dumpCalls.length;
+    // 等到至少一次新采集完成
+    while (state.dumpCalls.length === callsBefore) await sleep(20);
+    await sleep(80);
+    auto.checked = false;
+    auto.dispatchEvent(new w.Event("change", { bubbles: true }));
+    const rowAfter = d.querySelector('#ui-tree .ui-node[data-order="1"]');
+    ok(rowBefore === rowAfter, "内容未变的行 DOM 被复用（diff 未清空重建）");
+    ok(rowAfter && rowAfter.classList.contains("is-selected"), "diff 后选中态保留");
+    ok(tree.scrollTop === 25, "diff 后滚动位置保留");
   }
 
   console.log("\n结果： " + pass + " 通过 / " + fail + " 失败");
