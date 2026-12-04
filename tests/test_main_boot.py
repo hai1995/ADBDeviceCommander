@@ -287,3 +287,23 @@ def test_report_gui_init_failure_logs_and_shows_guide(tmp_path, monkeypatch):
     assert shown and "启动失败" in shown["title"]
     assert any("解除锁定" in line for line in shown["lines"])
     assert any("crash.log" in line for line in shown["lines"])
+
+
+def test_index_url_is_local_file_no_http_port():
+    """前端界面必须走 file:// 本地文件，绝不引入本地 HTTP 服务端口。
+
+    用户安全约定：程序启动加载前端界面时，不得抢占客户机器上已被占用的端口，
+    更不得为了「腾端口」误杀其他程序。当前实现用 file:// 直接读本地 index.html，
+    根本不监听 TCP，天然满足该约定。本守卫把这条不变量锁定：将来若有人把前端
+    改成「起一个本地 HTTP 服务（尤其固定端口）」，这里会第一时间失败，强制其
+    重新评估端口冲突/误杀风险，而不是悄悄引入流氓行为。
+    """
+    from urllib.parse import urlparse
+
+    url = main._resolve_index_url()
+    p = urlparse(url)
+    assert p.scheme == "file", f"前端必须走 file://，实际 {url!r}"
+    assert not p.netloc, f"file URL 不应带主机/端口，实际 {p.netloc!r}"
+    assert p.path.lower().endswith("frontend/index.html"), p.path
+    # 不能出现任何形式的监听端口（IPv4/IPv6 主机:端口）
+    assert ":" not in p.netloc and "@" not in url

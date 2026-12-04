@@ -9814,3 +9814,31 @@ Python 版本号保持 `2026.1204.2015` 不变。
   `ruff check .` + `pyflakes` 全绿。
 - 版本号 2026.1204.2015 → 2026.1204.2215，README 标题同步。
 - 均为 Python 侧改动，native 未动、DLL 指纹不变、无需重编。
+
+---
+
+## 2026-12-04 前端服务端口/误杀风险审查（无版本号变更）
+
+用户关切：程序启动加载前端界面时，不得抢占客户机器上已占用的端口，更不得
+为了「腾端口」误杀其他程序。本轮全链路审查结论：**当前实现已满足，不存在该
+风险**，并把这条不变量固化为注释 + 守卫测试防止回归。本轮无运行时逻辑改动，
+版本号保持 `2026.1204.2215` 不变。
+
+审查证据链：
+1. 前端界面走 `file://`：`main.py::_resolve_index_url()` 返回本地 `index.html`
+   的 file URI，由 WebView2 直接读文件，**不监听任何 TCP 端口**。
+2. 全仓唯一的本地监听是投屏帧服务 `FrameServer`（`backend/mirror_service.py`）：
+   绑 `("127.0.0.1", 0)`——回环 + 内核分配随机端口，不固定、不抢占；绑定失败
+   只返回 0 让调用方降级报错，从不杀进程；handler 还校验来源必须是 `127.*`。
+3. 全仓无「检测端口占用 → 杀占用进程」逻辑（已全局搜索 netstat/lsof/taskkill
+   by port / Get-NetTCPConnection 等，无命中）。`taskkill /F /IM adb.exe` 仅出现在
+   用户主动点击的「重启 ADB」内置命令里，与启动/前端服务无关。
+
+防回归（本轮唯一改动）：
+- `main.py::_resolve_index_url()` docstring 增补「安全约定·勿改成 HTTP 服务」：
+  写明 file:// 是有意的安全设计，将来若改成固定端口本地服务必须先评估端口冲突
+  与误杀风险。
+- `tests/test_main_boot.py::test_index_url_is_local_file_no_http_port`：断言前端
+  URL 是 file scheme、无 netloc/端口、指向 index.html。
+- `tests/test_backend_mirror.py::test_frame_server_binds_loopback_ephemeral_port_never_kills`：
+  断言帧服务绑定地址为回环 + 端口 0，且绑定失败降级返回 0、不抛异常、不杀进程。

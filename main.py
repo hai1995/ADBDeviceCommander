@@ -85,6 +85,13 @@ def _resolve_index_url():
     分隔符，后面全部截断）、`%`、`?` 时 URL 会被改错，窗口直接空白；而打包成
     --windowed 时又没有任何控制台可看。pathlib 的 as_uri() 会按 RFC 3986 正确
     转义与规范化。
+
+    [安全约定·勿改成 HTTP 服务] 前端界面刻意走 file://，由 WebView2 直接读本地
+    文件，**不监听任何 TCP 端口**。这是有意为之：程序启动时绝不抢占用户机器上
+    可能已被别的程序占用的端口，也绝不为了「腾端口」去杀任何进程。将来若有人
+    打算改成「起一个本地 HTTP 服务托管前端」，务必先确认不会固定端口、不会抢占
+    已占用端口、不会误杀其他程序——否则会直接违反这条约定（见
+    tests/test_main_boot.py::test_index_url_is_local_file_no_http_port 守卫）。
     """
     from pathlib import Path
     index = os.path.join(PROJECT_ROOT, "frontend", "index.html")

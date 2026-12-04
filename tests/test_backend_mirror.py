@@ -847,3 +847,38 @@ def test_close_player_closes_pipes_even_when_terminate_raises(monkeypatch):
     m._close_player()
     assert player.stdin.closed is True, "terminate 异常时 stdin 未关闭"
     assert player.stderr.closed is True, "terminate 异常时 stderr 未关闭"
+
+
+def test_frame_server_binds_loopback_ephemeral_port_never_kills(monkeypatch):
+    """[安全约定] 帧服务只绑回环 + 内核随机端口，绑定失败降级、绝不杀进程。
+
+    用户明确要求：本地服务不得抢占已被占用的端口、不得误杀其他程序。FrameServer
+    是全仓唯一的本地监听，实现要点：
+      * 绑定 ("127.0.0.1", 0)——回环地址，端口 0 交给内核分配空闲端口，既不固定
+        抢占，也不会撞上用户其他程序；
+      * 绑定抛异常时只返回 0 让调用方降级报错，不抛异常、更不尝试杀占用者。
+    本守卫锁定这两点，防止将来有人改成固定端口或「杀掉占用端口的进程」。
+    """
+    calls = []
+
+    class _FakeServer:
+        def __init__(self, addr, handler):
+            calls.append(addr)
+            if len(calls) == 1:
+                raise OSError("simulated: address in use")
+
+        server_address = ("127.0.0.1", 12345)
+
+        def serve_forever(self):
+            return None
+
+    monkeypatch.setattr(svc, "_ThreadingFrameServer", _FakeServer)
+    srv = svc.FrameServer()
+
+    # 第一次绑定失败：降级返回 0，不抛异常
+    assert srv.start() == 0
+    assert calls == [("127.0.0.1", 0)], calls
+
+    # 第二次绑定成功：复用同一约定（仍是回环 + 端口 0）
+    assert srv.start() == 12345
+    assert calls == [("127.0.0.1", 0), ("127.0.0.1", 0)], calls
