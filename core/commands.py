@@ -166,6 +166,9 @@ def ensure_unique_ids(cmds, warnings=None):
 
     这里只改**冲突的那一条**（第一条保留原 id），并把改了什么写进 warnings ——
     静默改名会让用户在自己的 json 里找不到命令，反而更难排查。
+    唯一例外是撞的是**内部自动 id**（`autoN`，用户没写 id 时我们补的）：那属于
+    我们自己的命名冲突，静默改名即可 —— 用户的 json 里根本没有 id 字段，
+    播报出去只会让他不知道该改哪儿。
     """
     used = set()
     renamed = []
@@ -184,7 +187,13 @@ def ensure_unique_ids(cmds, warnings=None):
             n += 1
         c["id"] = cid
         used.add(cid)
-        renamed.append((base, c.get("name") or "", cid))
+        # autoN 是 normalize_commands 给「没写 id 的命令」补的内部 id，用户从未
+        # 写过它。多个命令文件都用这种内部 id 时必然撞号（每份文件都从 auto1
+        # 起编），这属于我们自己的命名冲突、不是用户写错了 —— 静默改名即可。
+        # 若把这类撞号也播报出去，用户会在启动日志里看到「有 N 条命令用了相同的
+        # id（内容不同）」却完全无从下手（他的 json 里根本没有 id 字段）。
+        if not re.fullmatch(r"auto\d+", base):
+            renamed.append((base, c.get("name") or "", cid))
     if renamed and warnings is not None:
         head = "；".join(f"「{name or base}」→「{new}」"
                          for base, name, new in renamed[:3])
@@ -321,8 +330,13 @@ def normalize_commands(raw):
     """
     warnings = []
     if isinstance(raw, dict):
-        # 字典两种形状都认：{分组名: [命令…]}（分组文件）与 {"id": {命令}}(极少数)
-        pairs = [(str(k), v) for k, v in raw.items()]
+        # 字典两种形状都认：
+        #   {分组名: [命令…]}   —— 键是分组名（真机用户文件就是这种）；
+        #   {"键": {命令对象}}  —— 键只是个键，不能当分组标签用（否则每条命令的
+        #                          标签会变成 id 之类的怪字符串）。
+        # 只有「值是数组」时才把键当分组名带下去。
+        pairs = [(str(k), v) if isinstance(v, (list, tuple)) else (None, v)
+                 for k, v in raw.items()]
     elif isinstance(raw, list):
         pairs = [(None, v) for v in raw]
     else:

@@ -1042,13 +1042,15 @@ def _two_files(tmp_path, a, b):
 def test_cross_file_duplicate_ids_get_renamed(tmp_path):
     """两份命令文件里同 id、内容不同：不能合并成「点哪条都跑第一条」。
 
-    normalize_commands 只在单个文件内保证 id 唯一；两份文件都没写 id（或都从
-    同一份模板拷来）时各自生成 auto1，合并后内存里有两条同 id 命令。run_command
-    按 id 取第一条匹配 —— 用户点第二张卡片，跑的是第一张的指令，界面与行为不符，
-    且没有任何报错。
+    normalize_commands 只在单个文件内保证 id 唯一；两份文件都写了同一个 id 时，
+    合并后内存里就有两条同 id 命令。run_command 按 id 取第一条匹配 —— 用户点
+    第二张卡片，跑的是第一张的指令，界面与行为不符，且没有任何报错。
+
+    [v37] 只有**用户自己写下的** id 撞车才播报改名（他要在自己的 json 里对上号）；
+    撞的是我们补的内部 id（autoN）时静默改名，见 test_auto_id_collision_is_silent。
     """
-    a = [{"name": "看时间", "commands": [{"command": "date"}]}]
-    b = [{"name": "看内存", "commands": [{"command": "free -m"}]}]
+    a = [{"id": "go", "name": "看时间", "commands": [{"command": "date"}]}]
+    b = [{"id": "go", "name": "看内存", "commands": [{"command": "free -m"}]}]
     cmds, warns, _files = _two_files(tmp_path, a, b)
     ids = [c["id"] for c in cmds]
     assert len(ids) == len(set(ids)), ids
@@ -1119,3 +1121,27 @@ def test_group_depth_limit_does_not_recurse_forever():
     cmds, warns = normalize_commands(raw)      # 不抛异常即达标
     assert isinstance(cmds, list)
     assert warns, "超深嵌套应告警，而不是静默展开"
+
+
+def test_auto_id_collision_is_silent(tmp_path):
+    """多份「没写 id」的命令文件撞号：静默改名，不拿内部 id 去打扰用户。
+
+    用户 json 里根本没有 id 字段，播报「有 N 条命令用了相同的 id（内容不同）」
+    只会让他无从下手（真机四份分组文件全都没有 id，以前还会连着刷「不是对象」）。
+    但 id 仍然必须各自唯一 —— 否则点哪条都跑第一条。
+    """
+    a = {"组A": [{"name": "看时间", "commands": [{"command": "date"}]}]}
+    b = {"组B": [{"name": "看内存", "commands": [{"command": "free -m"}]}]}
+    cmds, warns, _files = _two_files(tmp_path, a, b)
+    ids = [c["id"] for c in cmds]
+    assert len(ids) == len(set(ids)), ids
+    assert not any("已自动改名" in w for w in warns), warns
+
+
+def test_explicit_id_collision_still_warns(tmp_path):
+    """用户**自己写了** id 且撞车：必须播报改名（他要在自己的 json 里对上号）。"""
+    a = [{"id": "go", "name": "A", "commands": [{"command": "date"}]}]
+    b = [{"id": "go", "name": "B", "commands": [{"command": "free -m"}]}]
+    cmds, warns, _files = _two_files(tmp_path, a, b)
+    assert len({c["id"] for c in cmds}) == 2, cmds
+    assert any("已自动改名" in w for w in warns), warns
