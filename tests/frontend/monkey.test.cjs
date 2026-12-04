@@ -6,7 +6,8 @@
  *   3) 全系统模式：切 radio 后隐藏应用区，monkey_start 传空 packages；
  *   4) 高级参数（事件占比 / 忽略选项）正确收集并透传；
  *   5) monkey_state 事件刷新按钮态与统计；结束有崩溃/ANR 时提示；
- *   6) 后端失败原因显示在界面（不静默）；切回 tab 主动拉取状态。
+ *   6) 后端失败原因显示在界面（不静默）；切回 tab 主动拉取状态；
+ *   7) 定时时长（duration）透传、剩余时间展示、导出报告按钮调用 monkey_export_report。
  */
 const fs = require("fs");
 const path = require("path");
@@ -73,6 +74,11 @@ function mkEnv(overrides, stateEvents) {
       calls.push({ fn: "monkey_state", args });
       return Promise.resolve({ ok: true, running: false, runs: [] });
     },
+    monkey_export_report: (...args) => {
+      calls.push({ fn: "monkey_export_report", args });
+      return Promise.resolve({ ok: true, path: "monkey_report_20260101.txt",
+        devices: ["A1"], crashes: 1, anrs: 0 });
+    },
     ...(overrides || {}),
   };
   window.pywebview = {
@@ -102,8 +108,9 @@ const watchdog = setTimeout(() => {
     ["monkey-mode-app", "monkey-mode-all", "monkey-load", "monkey-system",
      "monkey-search", "monkey-count", "monkey-picked", "monkey-list",
      "monkey-events", "monkey-throttle", "monkey-seed", "monkey-verbose",
-     "monkey-pct-touch", "monkey-ignore-crashes", "monkey-ignore-timeouts",
-     "monkey-start", "monkey-stop", "monkey-stats", "monkey-output"].forEach((id) => {
+     "monkey-duration", "monkey-pct-touch", "monkey-ignore-crashes",
+     "monkey-ignore-timeouts", "monkey-start", "monkey-stop", "monkey-export",
+     "monkey-stats", "monkey-stat-remaining", "monkey-output"].forEach((id) => {
       ok(new RegExp('id="' + id + '"').test(html), "面板内有 #" + id);
     });
   }
@@ -127,6 +134,7 @@ const watchdog = setTimeout(() => {
     doc.getElementById("monkey-throttle").value = "50";
     doc.getElementById("monkey-seed").value = "42";
     doc.getElementById("monkey-verbose").value = "2";
+    doc.getElementById("monkey-duration").value = "120";
     doc.getElementById("monkey-pct-touch").value = "40";
     doc.getElementById("monkey-ignore-crashes").checked = true;
     click(window, doc.getElementById("monkey-start"));
@@ -139,6 +147,7 @@ const watchdog = setTimeout(() => {
       "事件数/间隔/种子/详细级别透传");
     ok(s.args[6].touch === "40", "事件占比 touch 透传");
     ok(s.args[7] === true && s.args[8] === true, "忽略崩溃/ANR 透传");
+    ok(s.args[12] === "120", "定时时长 duration 透传（第 13 位参数）");
   }
 
   console.log("[C] 全系统模式：隐藏应用区 + 传空 packages");
@@ -205,6 +214,58 @@ const watchdog = setTimeout(() => {
     await sleep(40);
     ok(calls.filter((c) => c.fn === "monkey_state").length >= 1,
       "切回 Monkey tab 主动拉取 monkey_state");
+  }
+
+  console.log("[G] 定时剩余时间展示 / 定时已停止");
+  {
+    const ev = { kind: "monkey_state", payload: { running: true, runs: [
+      { serial: "A1", script: "monkey 1000", events: 10, crashes: 0, anrs: 0,
+        output: ["Events injected: 10"], elapsed: 5, stopped: false,
+        auto_stopped: false, error: "", duration: 60, deadline: 9999999999,
+        remaining: 55 },
+    ] } };
+    const { window, doc } = mkEnv({}, [ev]);
+    await waitFor(() => doc.getElementById("monkey-stat-events"), 3000, "就绪");
+    await waitFor(() => doc.getElementById("monkey-stat-remaining").hidden === false,
+      3000, "剩余时间");
+    ok(/剩余\s*\d+\s*秒/.test(doc.getElementById("monkey-stat-remaining").textContent),
+      "运行中显示剩余秒数");
+  }
+  {
+    const ev = { kind: "monkey_state", payload: { running: false, runs: [
+      { serial: "A1", script: "monkey 1000", events: 100, crashes: 0, anrs: 0,
+        output: ["Events injected: 100"], elapsed: 60, stopped: true,
+        auto_stopped: true, error: "", duration: 60, deadline: 1,
+        remaining: 0 },
+    ] } };
+    const { window, doc } = mkEnv({}, [ev]);
+    await waitFor(() => doc.getElementById("monkey-stat-events"), 3000, "就绪");
+    await waitFor(() => /定时已停止/.test(doc.getElementById("monkey-stat-remaining").textContent),
+      3000, "定时已停止");
+    ok(/定时已停止/.test(doc.getElementById("monkey-stat-remaining").textContent),
+      "定时自动停止后显示「定时已停止」");
+  }
+
+  console.log("[H] 导出报告：按钮调用 monkey_export_report + 显示路径");
+  {
+    const { window, doc, calls } = mkEnv();
+    await waitFor(() => doc.getElementById("monkey-export"), 3000, "就绪");
+    click(window, doc.getElementById("monkey-export"));
+    await sleep(40);
+    const ex = calls.filter((c) => c.fn === "monkey_export_report").pop();
+    ok(!!ex, "点导出报告调 monkey_export_report");
+    ok(doc.body.textContent.indexOf("monkey_report_20260101.txt") >= 0,
+      "导出成功后显示报告路径");
+  }
+  {
+    const { window, doc } = mkEnv({
+      monkey_export_report: () => Promise.resolve({ ok: false, reason: "no_data" }),
+    });
+    await waitFor(() => doc.getElementById("monkey-export"), 3000, "就绪");
+    click(window, doc.getElementById("monkey-export"));
+    await sleep(40);
+    ok(doc.body.textContent.indexOf("还没有 Monkey 运行记录") >= 0,
+      "无数据时显示友好提示（不静默）");
   }
 
   clearTimeout(watchdog);

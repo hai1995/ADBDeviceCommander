@@ -3,6 +3,7 @@
 
 全部桩掉 subprocess（不真跑 adb），只验证安全边界与编排逻辑。
 """
+import os
 import time
 
 import pytest
@@ -228,3 +229,113 @@ def test_shutdown_cleanup(api, monkeypatch):
     run = api._monkey_runs["A1"]
     assert run["done"] is True and run["stopped"] is True
     assert any(c[-1] == monkey_core.STOP_SCRIPT for c in calls)
+
+
+# ---------------------------------------------------------------------------
+# 定时自动停止
+# ---------------------------------------------------------------------------
+def test_duration_rejected_before_adb(api, monkeypatch):
+    calls = []
+    monkeypatch.setattr(ctrl.subprocess, "Popen",
+                        lambda *a, **k: calls.append(a) or _FakeProc([]))
+    res = api.monkey_start("A1", packages=[], event_count=10,
+                           duration=monkey_core.MAX_DURATION_S + 1)
+    assert res["ok"] is False and "定时" in res["reason"]
+    assert not calls
+
+
+def test_start_stores_deadline_and_duration(api, monkeypatch):
+    monkeypatch.setattr(ctrl.subprocess, "Popen",
+                        lambda *a, **k: _FakeProc(["Events injected: 1"]))
+    res = api.monkey_start("A1", packages=[], event_count=10, duration=30)
+    assert res["ok"] is True and res["duration"] == 30
+    run = api._monkey_runs["A1"]
+    assert run["duration"] == 30
+    assert run["deadline"] is not None
+    assert run["deadline"] > run["started"]
+    assert "定时 30 秒" in run["desc"]
+    _wait_done(api, "A1")
+
+
+def test_state_snapshot_has_duration_fields(api, monkeypatch):
+    monkeypatch.setattr(ctrl.subprocess, "Popen",
+                        lambda *a, **k: _FakeProc([]))
+    now = time.time()
+    api._monkey_runs["A1"] = {
+        "done": False, "proc": _FakeProc([]), "script": "", "desc": "",
+        "started": now, "output": [], "events": 0, "crashes": 0, "anrs": 0,
+        "exit": None, "stopped": False, "auto_stopped": False, "error": "",
+        "duration": 60, "deadline": now + 30,
+    }
+    res = api.monkey_state()
+    r = res["runs"][0]
+    assert r["duration"] == 60
+    assert r["deadline"] is not None
+    assert 0 < r["remaining"] <= 30
+    api._monkey_runs["A1"]["done"] = True
+
+
+def test_watchdog_auto_stops_due_device(api, monkeypatch):
+    """看门狗对到点设备下发停止并标记 auto_stopped。"""
+    runs = []
+    monkeypatch.setattr(ctrl.subprocess, "run",
+                        lambda *a, **k: runs.append(a[0]) or _R())
+    proc = _FakeProc([])
+    now = time.time()
+    api._monkey_runs["A1"] = {
+        "done": False, "proc": proc, "script": "monkey 10", "desc": "",
+        "started": now - 10, "output": [], "events": 0, "crashes": 0, "anrs": 0,
+        "exit": None, "stopped": False, "auto_stopped": False, "error": "",
+        "duration": 5, "deadline": now - 1,  # 已过点
+    }
+    api.state.shutting_down = False
+    # 直接调用一次看门狗逻辑（内部发现 pending 后会 return，不会真 sleep）。
+    api._monkey_watchdog()
+    assert api._monkey_runs["A1"]["stopped"] is True
+    assert api._monkey_runs["A1"]["auto_stopped"] is True
+    assert proc.terminated is True
+    assert any(cmd[-1] == monkey_core.STOP_SCRIPT for cmd in runs)
+
+
+# ---------------------------------------------------------------------------
+# 报告导出
+# ---------------------------------------------------------------------------
+def test_export_report_no_data(api):
+    res = api.monkey_export_report()
+    assert res["ok"] is False and res["reason"] == "no_data"
+
+
+def test_export_report_writes_file(api, monkeypatch, tmp_path):
+    monkeypatch.setattr(api, "_default_save_dir", lambda: str(tmp_path))
+    api._monkey_runs["A1"] = {
+        "done": True, "proc": None, "script": "monkey -p com.foo 100",
+        "desc": "指定应用(com.foo)，100 次事件", "started": time.time() - 12,
+        "output": ["Events injected: 100", "// CRASH: com.foo",
+                   "java.lang.RuntimeException: boom", "Monkey finished"],
+        "events": 100, "crashes": 1, "anrs": 0,
+        "exit": 0, "stopped": False, "error": "",
+    }
+    res = api.monkey_export_report()
+    assert res["ok"] is True
+    assert res["crashes"] == 1 and res["anrs"] == 0
+    assert os.path.isfile(res["path"])
+    with open(res["path"], encoding="utf-8") as f:
+        text = f.read()
+    assert "Monkey 测试报告" in text
+    assert "设备：A1" in text
+    assert "java.lang.RuntimeException: boom" in text
+
+
+def test_export_report_never_overwrites(api, monkeypatch, tmp_path):
+    """同一秒内连导两次，第二次写新文件、不覆盖第一份。"""
+    monkeypatch.setattr(api, "_default_save_dir", lambda: str(tmp_path))
+    api._monkey_runs["A1"] = {
+        "done": True, "proc": None, "script": "monkey 10", "desc": "",
+        "started": time.time(), "output": [], "events": 10, "crashes": 0,
+        "anrs": 0, "exit": 0, "stopped": False, "error": "",
+    }
+    r1 = api.monkey_export_report()
+    r2 = api.monkey_export_report()
+    assert r1["ok"] and r2["ok"]
+    assert r1["path"] != r2["path"]
+    assert os.path.isfile(r1["path"]) and os.path.isfile(r2["path"])

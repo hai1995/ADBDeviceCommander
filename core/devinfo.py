@@ -84,7 +84,7 @@ def all_props(raw):
     前端可直接渲染。raw 无该段时返回空 dict，绝不抛异常。
     """
     return dict(sorted(_parse_props(
-        _section(raw, MARK_PROP, (MARK_WM, MARK_BATT, MARK_DF, MARK_MEM, MARK_UP))
+        _section(raw, MARK_PROP, (MARK_WM, MARK_BATT, MARK_DF, MARK_MEM, MARK_UP)),
     ).items()))
 
 

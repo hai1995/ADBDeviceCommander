@@ -29,6 +29,9 @@ MAX_EVENTS = 1_000_000
 MAX_THROTTLE_MS = 60_000
 MAX_SEED = 2_147_483_647
 MAX_VERBOSE = 3
+# 定时自动停止：0 = 不限时，最长 24 小时（秒）。这是客户端看门狗的时长，
+# 不下发给设备（不进 monkey 命令行），只用于到点由本地下发停止脚本。
+MAX_DURATION_S = 86_400
 
 # 可配置的事件类型百分比（Android monkey --pct-* 选项，取各版本通用子集）。
 PCT_TYPES = (
@@ -70,37 +73,44 @@ def _integer(value, lo, hi, default=None):
 
 
 def normalize(packages=None, event_count=None, throttle=None, seed=None,
-              verbose=None, pct=None, **flags):
+              verbose=None, pct=None, duration=None, **flags):
     """校验全部参数，返回 ``(params, error)``。
 
     * params 为规范化后的字典（键与 build 对齐），error 为 None 或中文说明；
     * packages 为空列表 = 全系统测试（合法）；
+    * duration（秒）是客户端看门狗的定时停止时长，0/空 = 不限时，只进 params
+      不给 build 拼进命令；
     * 任一参数非法即返回 ``(None, 错误说明)``，调用方据此拒绝下发。
     """
     packages = list(packages or [])
     if len(packages) > MAX_PACKAGES:
-        return None, "最多指定 %d 个应用" % MAX_PACKAGES
+        return None, f"最多指定 {MAX_PACKAGES} 个应用"
     clean_pkgs = []
     for p in packages:
         p = str(p).strip()
         if not valid_package(p):
-            return None, "包名不合法：%s" % ((p[:60] + "…" if len(p) > 60 else p) or "(空)")
+            shown = (p[:60] + "…" if len(p) > 60 else p) or "(空)"
+            return None, f"包名不合法：{shown}"
         if p not in clean_pkgs:
             clean_pkgs.append(p)
 
     events = _integer(event_count, MIN_EVENTS, MAX_EVENTS)
     if events is None:
-        return None, "事件数需为 %d~%d 的整数" % (MIN_EVENTS, MAX_EVENTS)
+        return None, f"事件数需为 {MIN_EVENTS}~{MAX_EVENTS} 的整数"
 
     delay = _integer(throttle, 0, MAX_THROTTLE_MS, default=0)
     if delay is None:
-        return None, "事件间隔需为 0~%d 的整数（毫秒）" % MAX_THROTTLE_MS
+        return None, f"事件间隔需为 0~{MAX_THROTTLE_MS} 的整数（毫秒）"
 
     sd = _integer(seed, 0, MAX_SEED, default=None)
 
     vb = _integer(verbose, 0, MAX_VERBOSE, default=0)
     if vb is None:
-        return None, "详细级别需为 0~%d" % MAX_VERBOSE
+        return None, f"详细级别需为 0~{MAX_VERBOSE}"
+
+    dur = _integer(duration, 0, MAX_DURATION_S, default=0)
+    if dur is None:
+        return None, f"定时时长需为 0~{MAX_DURATION_S} 秒的整数（0 = 不限时）"
 
     clean_pct = {}
     pct = pct or {}
@@ -111,12 +121,12 @@ def normalize(packages=None, event_count=None, throttle=None, seed=None,
             continue  # 未提供该项：跳过，不当作 0 也不报错
         v = _integer(raw, 0, 100)
         if v is None:
-            return None, "事件百分比 %s 需为 0~100 的整数" % key
+            return None, f"事件百分比 {key} 需为 0~100 的整数"
         if v:
             clean_pct[key] = v
             total += v
     if total > 100:
-        return None, "事件百分比总和不能超过 100（当前 %d）" % total
+        return None, f"事件百分比总和不能超过 100（当前 {total}）"
 
     bools = {}
     for key, _flag in FLAGS:
@@ -128,6 +138,7 @@ def normalize(packages=None, event_count=None, throttle=None, seed=None,
         "throttle": delay,
         "seed": sd,
         "verbose": vb,
+        "duration": dur,
         "pct": clean_pct,
         "flags": bools,
     }, None
@@ -163,4 +174,4 @@ def describe(params):
         mode = "指定应用(" + ", ".join(params["packages"]) + ")"
     else:
         mode = "全系统"
-    return "%s，%d 次事件" % (mode, params["event_count"])
+    return f"{mode}，{params['event_count']} 次事件"

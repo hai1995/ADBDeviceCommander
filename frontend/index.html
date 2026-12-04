@@ -626,6 +626,8 @@
                   <option value="2">2</option>
                   <option value="3">3</option>
                 </select>
+                <label class="lbl">时长(秒)</label>
+                <input type="number" id="monkey-duration" class="inp monkey-num" min="0" max="86400" value="" placeholder="不限" aria-label="定时自动停止秒数" title="留空/0 = 不限时；到点自动停止">
               </div>
 
               <details class="monkey-advanced">
@@ -649,6 +651,7 @@
               <div class="tool-row monkey-actions">
                 <button id="monkey-start" class="btn accent" data-icon="play">启动测试</button>
                 <button id="monkey-stop" class="btn warn" data-icon="stop" disabled>停止</button>
+                <button id="monkey-export" class="btn" data-icon="download">导出报告</button>
                 <span id="monkey-cmd-preview" class="dim monkey-cmd-preview" title="实际下发的命令"></span>
               </div>
 
@@ -657,6 +660,7 @@
                 <span id="monkey-stat-crashes" class="monkey-stat-bad">崩溃 0</span>
                 <span id="monkey-stat-anrs" class="monkey-stat-bad">ANR 0</span>
                 <span id="monkey-stat-elapsed">0 秒</span>
+                <span id="monkey-stat-remaining" hidden></span>
               </div>
               <pre id="monkey-output" class="monkey-output" hidden></pre>
 
@@ -665,6 +669,8 @@
                 <li>相同种子 + 相同参数可复现同一测试序列；留空则每次随机。</li>
                 <li>多台设备勾选时逐台同时启动，每台各跑一条独立 <code>adb shell monkey</code>；「停止」会终止设备上正在运行的 monkey 进程。</li>
                 <li>高级参数里的事件占比之和不能超过 100；留空表示不指定，由系统自动分配。</li>
+                <li>「时长(秒)」留空或 0 表示不限时；填了正数则到点由程序自动停止（最长 24 小时）。</li>
+                <li>「导出报告」把各设备的崩溃栈 / ANR 与完整输出落盘成文本报告，保存到共享目录。</li>
               </ul>
             </div>
           </div>
@@ -1058,7 +1064,7 @@
                 一次整页显示该项全部功能（长按子 tab 可拖动排序，顺序与上次停留项都会记住）。
                 批量截图（screencap，可同步至系统粘贴板）、录屏（screenrecord；「同步录制 logcat」按全量抓取、不截断不过滤，「结束自动压缩为 zip」默认开启）、
                 投屏（一键调用本机已安装的 scrcpy，自动探测路径，一台设备一个窗口）、
-                应用管理（启动 / 强停 / 清数据 / 启停 / 卸载）、Monkey 测试（指定多个应用或全系统随机压测，实时统计崩溃 / ANR，可随时停止）、
+                应用管理（启动 / 强停 / 清数据 / 启停 / 卸载）、Monkey 测试（指定多个应用或全系统随机压测，实时统计崩溃 / ANR，可随时停止、可定时自动停止、可导出崩溃栈 / ANR 报告）、
                 元素审查（界面树 + 截图框选联动）。<b>保存目录</b>由 工具 / Logcat / 文件 三页共享同一设置。</li>
               <li><b>性能监控</b>：类 PerfDog 的实时面板——CPU / 整机内存 / 应用 PSS / 帧率 / 电量 / 电池温度
                 六项指标实时曲线（点指标卡切换），一键导出 HTML 报告 + CSV（含统计与采样明细）。

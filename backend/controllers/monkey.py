@@ -12,18 +12,24 @@
 * 关闭窗口时 ``_monkey_cleanup`` 兜底收tail，避免残留 monkey 在设备上乱点。
 """
 import contextlib
+import datetime
+import os
 
 from backend.controller import (
     adb_kwargs,
     re,
     subprocess,
     time,
+    unique_path,
 )
 from core import monkey as monkey_core
+from core import monkey_report
 from core.constants import adb_popen_kwargs
+from core.longpath import long_path
 
 _OUTPUT_KEEP = 200        # 每台设备保留的输出尾部行数
 _PUSH_INTERVAL = 0.8      # 状态广播最小间隔（秒），避免输出洪流刷屏
+_WATCH_INTERVAL = 0.5     # 定时自动停止看门狗检查间隔（秒）
 _EVENTS_RE = re.compile(r"Events injected:\s*(\d+)")
 
 
@@ -38,6 +44,7 @@ class MonkeyMixin:
             runs = []
             for s, r in self._monkey_runs.items():
                 started = r.get("started", 0) or time.time()
+                deadline = r.get("deadline")
                 runs.append({
                     "serial": s,
                     "script": r.get("script", ""),
@@ -49,9 +56,14 @@ class MonkeyMixin:
                     "output": list(r.get("output", []))[-_OUTPUT_KEEP:],
                     "exit": r.get("exit"),
                     "stopped": bool(r.get("stopped", False)),
+                    "auto_stopped": bool(r.get("auto_stopped", False)),
                     "error": r.get("error", ""),
                     "started": started,
                     "elapsed": max(0, time.time() - started),
+                    "duration": r.get("duration", 0),
+                    "deadline": deadline,
+                    "remaining": (max(0, deadline - time.time())
+                                  if deadline else None),
                 })
         return {"running": any(x["running"] for x in runs), "runs": runs}
 
@@ -72,7 +84,7 @@ class MonkeyMixin:
                      throttle=None, seed=None, verbose=None, pct=None,
                      ignore_crashes=False, ignore_timeouts=False,
                      ignore_security=False, monitor_native_crashes=False,
-                     kill_process_after_error=False):
+                     kill_process_after_error=False, duration=None):
         """对勾选（或指定）设备启动 monkey 压力测试。
 
         参数全部经 core.monkey 白名单校验；校验失败**不启动任何 adb 进程**。
@@ -82,7 +94,7 @@ class MonkeyMixin:
             return {"ok": False, "reason": "shutting_down"}
         params, err = monkey_core.normalize(
             packages=packages, event_count=event_count, throttle=throttle,
-            seed=seed, verbose=verbose, pct=pct,
+            seed=seed, verbose=verbose, pct=pct, duration=duration,
             ignore_crashes=ignore_crashes, ignore_timeouts=ignore_timeouts,
             ignore_security=ignore_security,
             monitor_native_crashes=monitor_native_crashes,
@@ -91,6 +103,9 @@ class MonkeyMixin:
             return {"ok": False, "reason": err}
         script = monkey_core.build(params)
         desc = monkey_core.describe(params)
+        duration_s = params["duration"]
+        if duration_s:
+            desc += f"（定时 {duration_s} 秒）"
 
         target = (serial or "").strip()
         targets = [target] if target else self._target_serials(None)
@@ -103,11 +118,15 @@ class MonkeyMixin:
                 run = self._monkey_runs.get(s)
                 if run is not None and not run.get("done", False):
                     continue  # 该设备已在跑：跳过，不叠加
+                now = time.time()
                 self._monkey_runs[s] = {
                     "script": script, "desc": desc, "proc": None,
-                    "started": time.time(), "done": False, "exit": None,
+                    "started": now, "done": False, "exit": None,
                     "events": 0, "crashes": 0, "anrs": 0,
                     "output": [], "stopped": False, "error": "",
+                    "duration": duration_s,
+                    "deadline": (now + duration_s) if duration_s else None,
+                    "auto_stopped": False,
                 }
                 started.append(s)
         if not started:
@@ -122,13 +141,55 @@ class MonkeyMixin:
                     run = self._monkey_runs.get(s)
                     if run is not None and run.get("proc") is None:
                         run["done"] = True
-                        run["error"] = "无法启动测试线程：%s" % e
+                        run["error"] = f"无法启动测试线程：{e}"
                 started = [x for x in started if x != s]
         if not started:
             return {"ok": False, "reason": "无法启动 monkey 测试线程"}
+        # 定时自动停止：一条共享看门狗线程盯所有带 deadline 的设备；它只检查
+        # 到点后调 monkey_stop，不重复起 adb（有多台需要停时一次批量停）。
+        if duration_s:
+            self.workers.spawn("monkey_watchdog", self._monkey_watchdog)
         self._push_monkey_state()
-        self._push_status("info", "启动 Monkey：%s（%d 台设备）" % (desc, len(started)))
-        return {"ok": True, "devices": started, "script": script, "desc": desc}
+        self._push_status("info", f"启动 Monkey：{desc}（{len(started)} 台设备）")
+        return {"ok": True, "devices": started, "script": script, "desc": desc,
+                "duration": duration_s}
+
+    def _monkey_watchdog(self):
+        """定时自动停止看门狗：周期性检查 deadline，到点则停掉对应设备。
+
+        单条线程服务所有设备（key 去重）；全部到点 / 无待停任务时自行退出。
+        停止动作复用 monkey_stop 的「设备端 killall + 本地 terminate」路径，
+        并标记 auto_stopped 供报告与状态区分「手动停」与「定时停」。
+        """
+        while not self.state.shutting_down:
+            now = time.time()
+            due = []
+            with self._monkey_lock:
+                for s, r in self._monkey_runs.items():
+                    dl = r.get("deadline")
+                    if (dl and not r.get("done", False)
+                            and not r.get("stopped", False) and now >= dl):
+                        due.append(s)
+            if due:
+                # 只停到点的设备；monkey_stop 会广播状态并标 stopped。
+                result = self._monkey_stop_batch(due, auto=True)
+                if not result.get("ok"):
+                    self._push_status("warn", "⚠ 定时自动停止部分失败："
+                                      + (result.get("reason") or "未知原因"))
+                else:
+                    self._push_status("info", "⏰ 定时到点，已自动停止 Monkey："
+                                      + "、".join(due))
+            # 还有「带 deadline、既没结束也没被停」的任务才继续轮询。
+            # 已被 stop 的 run 要排除：stop 后 done 要等读线程看到管道断开才置位，
+            # 若不排除，看门狗会在 stop→done 的空窗里空转（测试里无读线程则死循环）。
+            with self._monkey_lock:
+                pending = any(
+                    r.get("deadline") and not r.get("done", False)
+                    and not r.get("stopped", False)
+                    for r in self._monkey_runs.values())
+            if not pending:
+                return
+            time.sleep(_WATCH_INTERVAL)
 
     def _monkey_worker(self, serial, script, desc):
         """单台设备的 monkey 后台线程：起进程、读输出、记统计、广播收尾。"""
@@ -176,7 +237,7 @@ class MonkeyMixin:
             with self._monkey_lock:
                 run = self._monkey_runs.get(serial)
                 if run is not None:
-                    run["error"] = "测试异常：%s" % e
+                    run["error"] = f"测试异常：{e}"
                     run["done"] = True
                     run["proc"] = None
         finally:
@@ -200,6 +261,7 @@ class MonkeyMixin:
         target = (serial or "").strip()
         targets = [target] if target else self._target_serials(None)
         if not targets:
+            self._push_status("warn", "⚠ 请先勾选设备再停止 Monkey。")
             return {"ok": False, "reason": "请先勾选设备"}
 
         with self._monkey_lock:
@@ -209,6 +271,13 @@ class MonkeyMixin:
         if not running:
             return {"ok": True, "stopped": [], "note": "没有正在运行的 monkey"}
 
+        return self._monkey_stop_batch(running)
+
+    def _monkey_stop_batch(self, running, auto=False):
+        """对给定的在跑设备列表执行停止（手动调用 / 定时看门狗共用）。
+
+        auto=True 时额外标记 auto_stopped，供状态与报告区分「定时自动停止」。
+        """
         failed = []
         for s in running:
             with self._monkey_lock:
@@ -216,20 +285,58 @@ class MonkeyMixin:
                 proc = run.get("proc") if run else None
                 if run is not None:
                     run["stopped"] = True
+                    if auto:
+                        run["auto_stopped"] = True
             try:
                 subprocess.run(
                     [self._adb_argv(), "-s", s, "shell", monkey_core.STOP_SCRIPT],
                     **adb_kwargs(15))
             except Exception as e:  # noqa: BLE001  单台失败不影响其它设备
-                failed.append("%s：%s" % (s, e))
+                failed.append(f"{s}：{e}")
             if proc is not None:
                 with contextlib.suppress(Exception):
                     proc.terminate()
         self._push_monkey_state()
-        self._push_status("info", "已请求停止 Monkey：%s" % ", ".join(running))
+        if not auto:
+            self._push_status("info", f"已请求停止 Monkey：{', '.join(running)}")
         if failed:
             return {"ok": False, "reason": "停止失败：" + "；".join(failed)}
         return {"ok": True, "stopped": running}
+
+    def monkey_export_report(self, serial=None):
+        """把当前各设备的 monkey 运行快照导出为一份文本报告，落盘到保存目录。
+
+        返回 ``{"ok": True, "path", "devices", "crashes", "anrs"}``；
+        没有运行记录时返回 ``{"ok": False, "reason": "no_data"}``。
+        文件名带时间戳 + unique_path，绝不覆盖上一份报告。
+        """
+        if self.state.shutting_down:
+            return {"ok": False, "reason": "shutting_down"}
+        snap = self._monkey_snapshot()
+        runs = snap.get("runs") or []
+        if not runs:
+            self._push_status("warn", "⚠ 还没有 Monkey 运行记录，先启动测试再导出报告。")
+            return {"ok": False, "reason": "no_data"}
+        stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        generated_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        out_dir = self._default_save_dir()
+        text = monkey_report.build_report(runs, generated_at=generated_at)
+        try:
+            os.makedirs(long_path(out_dir), exist_ok=True)
+            path = unique_path(os.path.join(
+                out_dir, f"monkey_report_{stamp}.txt"))
+            with open(long_path(path), "w", encoding="utf-8") as f:
+                f.write(text)
+        except OSError as e:
+            self._push_status("err", f"⚠ Monkey 报告写入失败：{e}")
+            return {"ok": False, "reason": f"写入失败：{e}"}
+        self._push_status("ok", f"✓ Monkey 报告已生成：{path}")
+        return {
+            "ok": True, "path": path,
+            "devices": [r.get("serial") for r in runs],
+            "crashes": sum(int(r.get("crashes") or 0) for r in runs),
+            "anrs": sum(int(r.get("anrs") or 0) for r in runs),
+        }
 
     def _monkey_cleanup(self):
         """关闭窗口兜底：终止本地进程并通知设备停止（供 shutdown 调用）。"""

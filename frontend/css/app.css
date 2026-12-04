@@ -3135,6 +3135,8 @@ body.tool-sorting, body.tool-sorting * {
   border: 1px solid var(--line); border-radius: 4px; font-size: var(--fs-sm);
 }
 .monkey-stat-bad { color: #e5484d; }
+#monkey-stat-remaining { color: #ffb454; }
+.monkey-num::placeholder { color: var(--muted); opacity: 0.75; }
 .monkey-output {
   margin-top: 8px; padding: 9px 11px; max-height: 34vh; overflow: auto;
   color: var(--text); background: var(--bg-1, var(--bg-2));

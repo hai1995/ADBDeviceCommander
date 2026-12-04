@@ -126,3 +126,27 @@ def test_describe():
     p2, _ = monkey.normalize(packages=[], event_count=20)
     assert "com.foo" in monkey.describe(p1)
     assert "全系统" in monkey.describe(p2)
+
+
+def test_duration_normalized_and_not_in_command():
+    p, err = monkey.normalize(packages=[], event_count=10, duration=60)
+    assert err is None and p["duration"] == 60
+    cmd = monkey.build(p)
+    # duration 是客户端看门狗时长，绝不能拼进设备端 monkey 命令。
+    # event_count=10、无其它参数时命令精确为 "monkey 10"。
+    assert cmd == "monkey 10"
+
+
+def test_duration_default_zero():
+    p, err = monkey.normalize(packages=[], event_count=10)
+    assert err is None and p["duration"] == 0
+
+
+def test_duration_rejects_out_of_range():
+    p, err = monkey.normalize(packages=[], event_count=10, duration=-1)
+    assert p is None and "定时" in err
+    p, err = monkey.normalize(packages=[], event_count=10,
+                              duration=monkey.MAX_DURATION_S + 1)
+    assert p is None and "定时" in err
+    p, err = monkey.normalize(packages=[], event_count=10, duration="abc")
+    assert p is None and "定时" in err

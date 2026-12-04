@@ -103,7 +103,7 @@
     monkeyCount: $("monkey-count"), monkeyPicked: $("monkey-picked"),
     monkeyList: $("monkey-list"), monkeyEvents: $("monkey-events"),
     monkeyThrottle: $("monkey-throttle"), monkeySeed: $("monkey-seed"),
-    monkeyVerbose: $("monkey-verbose"),
+    monkeyVerbose: $("monkey-verbose"), monkeyDuration: $("monkey-duration"),
     monkeyPctTouch: $("monkey-pct-touch"), monkeyPctMotion: $("monkey-pct-motion"),
     monkeyPctNav: $("monkey-pct-nav"), monkeyPctMajornav: $("monkey-pct-majornav"),
     monkeyPctSyskeys: $("monkey-pct-syskeys"), monkeyPctAppswitch: $("monkey-pct-appswitch"),
@@ -112,10 +112,11 @@
     monkeyIgnoreSecurity: $("monkey-ignore-security"),
     monkeyMonitorNative: $("monkey-monitor-native"),
     monkeyStart: $("monkey-start"), monkeyStop: $("monkey-stop"),
-    monkeyPreview: $("monkey-cmd-preview"),
+    monkeyExport: $("monkey-export"), monkeyPreview: $("monkey-cmd-preview"),
     monkeyStats: $("monkey-stats"), monkeyStatEvents: $("monkey-stat-events"),
     monkeyStatCrashes: $("monkey-stat-crashes"), monkeyStatAnrs: $("monkey-stat-anrs"),
-    monkeyStatElapsed: $("monkey-stat-elapsed"), monkeyOutput: $("monkey-output"),
+    monkeyStatElapsed: $("monkey-stat-elapsed"),
+    monkeyStatRemaining: $("monkey-stat-remaining"), monkeyOutput: $("monkey-output"),
     // 工具区子 tab（截图 / 录屏 / 投屏 / 应用安装 / 应用管理 / 诊断包）：每项一个子 tab，
     // 整页展示该项全部功能；顺序可长按拖动调整，落盘 tool_tab_order。
     // 投屏（调用本机 scrcpy）
@@ -4707,6 +4708,7 @@
       throttle: (els.monkeyThrottle && els.monkeyThrottle.value) || "",
       seed: (els.monkeySeed && els.monkeySeed.value || "").trim(),
       verbose: (els.monkeyVerbose && els.monkeyVerbose.value) || "0",
+      duration: (els.monkeyDuration && els.monkeyDuration.value || "").trim(),
       pct: pct,
       ignore_crashes: !!(els.monkeyIgnoreCrashes && els.monkeyIgnoreCrashes.checked),
       ignore_timeouts: !!(els.monkeyIgnoreTimeouts && els.monkeyIgnoreTimeouts.checked),
@@ -4745,6 +4747,18 @@
         els.monkeyStatElapsed.textContent = Math.floor(main.elapsed || 0) + " 秒"
           + (runs.length > 1 ? " · " + runs.length + " 台" : "");
       }
+      if (els.monkeyStatRemaining) {
+        const remaining = main.remaining;
+        if (remaining != null && p.running) {
+          els.monkeyStatRemaining.hidden = false;
+          els.monkeyStatRemaining.textContent = "剩余 " + Math.ceil(remaining) + " 秒";
+        } else if (main.auto_stopped) {
+          els.monkeyStatRemaining.hidden = false;
+          els.monkeyStatRemaining.textContent = "定时已停止";
+        } else {
+          els.monkeyStatRemaining.hidden = true;
+        }
+      }
     }
     if (els.monkeyOutput) {
       els.monkeyOutput.hidden = false;
@@ -4774,7 +4788,7 @@
     const res = await callApi(api.monkey_start(null, params.packages, params.event_count,
       params.throttle, params.seed, params.verbose, params.pct,
       params.ignore_crashes, params.ignore_timeouts, params.ignore_security,
-      params.monitor_native_crashes, false));
+      params.monitor_native_crashes, false, params.duration));
     if (!res) { setMonkeyRunning(false); return; }
     if (res.ok === false) {
       setMonkeyRunning(false);
@@ -4795,6 +4809,22 @@
     }
     setMonkeyRunning(false);
     pushStatus("ok", "✓ 已请求停止 Monkey");
+  }
+
+  async function exportMonkeyReport() {
+    if (!els.monkeyExport) return;
+    markBtnBusy(els.monkeyExport, true);
+    const res = await callApi(api.monkey_export_report());
+    markBtnBusy(els.monkeyExport, false);
+    if (!res || res.ok === false) {
+      const why = (res && res.reason === "no_data")
+        ? "还没有 Monkey 运行记录，先启动测试" : ((res && res.reason) || "未知原因");
+      showToast("warn", "报告导出失败：" + why);
+      return;
+    }
+    showToast("ok", "✓ Monkey 报告已生成（崩溃 " + (res.crashes || 0)
+      + " / ANR " + (res.anrs || 0) + "）：" + res.path);
+    pushStatus("ok", "✓ Monkey 报告：" + res.path);
   }
 
   function setApkRunning(running) {
@@ -10587,6 +10617,7 @@
     if (els.monkeySearch) els.monkeySearch.addEventListener("input", renderMonkeyList);
     if (els.monkeyStart) els.monkeyStart.addEventListener("click", startMonkey);
     if (els.monkeyStop) els.monkeyStop.addEventListener("click", stopMonkey);
+    if (els.monkeyExport) els.monkeyExport.addEventListener("click", exportMonkeyReport);
     syncMonkeyMode();
     renderMonkeyPicked();
     if (els.apkInstall) els.apkInstall.addEventListener("click", installApk);
