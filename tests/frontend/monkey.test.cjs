@@ -369,7 +369,8 @@ const watchdog = setTimeout(() => {
     const ev = { kind: "monkey_state", payload: { running: false, runs: [
       { serial: "A1", script: "monkey 100", events: 100, crashes: 0, anrs: 0,
         output: [], elapsed: 10, stopped: false, error: "",
-        log_dir: "/tmp/monkey_A1", incident_file: "/tmp/monkey_A1/incidents.txt",
+        log_dir: "/tmp/monkey_A1", report_file: "/tmp/monkey_A1/report.txt",
+        incident_file: "/tmp/monkey_A1/incidents.txt",
         logcat_file: "/tmp/monkey_A1/logcat.log", logcat_ok: true,
         log_files: ["/tmp/monkey_A1/monkey.001.log"] },
     ] } };
@@ -377,6 +378,7 @@ const watchdog = setTimeout(() => {
     await waitFor(() => doc.getElementById("monkey-logpaths"), 3000, "就绪");
     await waitFor(() => doc.getElementById("monkey-logpaths").hidden === false, 3000, "日志路径显示");
     ok(doc.getElementById("monkey-log-dir").textContent === "/tmp/monkey_A1", "日志目录显示");
+    ok(/report\.txt/.test(doc.getElementById("monkey-report-file").textContent), "自动报告路径显示");
     ok(/incidents\.txt/.test(doc.getElementById("monkey-incident-file").textContent), "崩溃即时文件路径显示");
     ok(/logcat\.log/.test(doc.getElementById("monkey-logcat-file").textContent), "同步 logcat 路径显示");
   }

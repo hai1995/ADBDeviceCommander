@@ -74,6 +74,7 @@ class MonkeyMixin:
                     "incident_file": r.get("incident_file", ""),
                     "logcat_file": r.get("logcat_file", ""),
                     "logcat_ok": bool(r.get("logcat_ok", False)),
+                    "report_file": r.get("report_file", ""),
                 })
         return {"running": any(x["running"] for x in runs), "runs": runs}
 
@@ -170,7 +171,7 @@ class MonkeyMixin:
                     "log_dir": dev_dir, "incident_file": incident_file,
                     "log_files": [], "logcat_file": "", "logcat_ok": False,
                     "logcat": bool(logcat), "logcat_buffers": list(logcat_buffers or []),
-                    "log_proc": None,
+                    "log_proc": None, "report_file": "",
                 }
                 started.append((s, token))
         if not started:
@@ -383,7 +384,61 @@ class MonkeyMixin:
                 with contextlib.suppress(Exception):
                     if proc is not None and proc.poll() is None:
                         proc.terminate()
+                # 测试结束后自动在本设备日志目录落盘一份报告（尽力而为）。
+                # 放在收尾最后：分段日志已 close、崩溃即时文件已 flush，统计已定型。
+                with contextlib.suppress(Exception):
+                    self._auto_write_report(serial, token)
                 self._push_monkey_state()
+
+    def _auto_write_report(self, serial, token):
+        """测试结束后自动在本设备日志目录写一份报告（幂等、尽力而为）。
+
+        与手动导出共用 monkey_report.build_report；写盘失败不影响主流程，
+        同一会话重复调用只认首份报告。无日志目录 / 会话已被新会话取代时返回 ""。
+        """
+        with self._monkey_lock:
+            run = self._monkey_runs.get(serial)
+            if run is None or run.get("token") != token:
+                return ""
+            existing = run.get("report_file", "")
+            if existing:
+                return existing
+            log_dir = run.get("log_dir", "")
+            if not log_dir:
+                return ""
+            started = run.get("started", 0) or time.time()
+            snap = {
+                "serial": serial,
+                "script": run.get("script", ""),
+                "desc": run.get("desc", ""),
+                "events": run.get("events", 0),
+                "crashes": run.get("crashes", 0),
+                "anrs": run.get("anrs", 0),
+                "output": list(run.get("output", []))[-_OUTPUT_KEEP:],
+                "exit": run.get("exit"),
+                "stopped": bool(run.get("stopped", False)),
+                "auto_stopped": bool(run.get("auto_stopped", False)),
+                "error": run.get("error", ""),
+                "elapsed": max(0, time.time() - started),
+                "log_dir": log_dir,
+                "log_files": list(run.get("log_files", [])),
+                "incident_file": run.get("incident_file", ""),
+                "logcat_file": run.get("logcat_file", ""),
+            }
+        generated_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        text = monkey_report.build_report([snap], generated_at=generated_at)
+        path = os.path.join(log_dir, "report.txt")
+        try:
+            os.makedirs(long_path(log_dir), exist_ok=True)
+            with open(long_path(path), "w", encoding="utf-8") as f:
+                f.write(text)
+        except OSError:
+            return ""
+        with self._monkey_lock:
+            run = self._monkey_runs.get(serial)
+            if run is not None and run.get("token") == token:
+                run["report_file"] = path
+        return path
 
     def _spawn_monkey_logcat(self, serial, dev_dir, buffers):
         """起一条 ``adb logcat`` 进程，输出直接写入 dev_dir 下的分段文件。

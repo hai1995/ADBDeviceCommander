@@ -126,6 +126,7 @@
     monkeyStatElapsed: $("monkey-stat-elapsed"),
     monkeyStatRemaining: $("monkey-stat-remaining"), monkeyOutput: $("monkey-output"),
     monkeyLogPaths: $("monkey-logpaths"), monkeyLogDir: $("monkey-log-dir"),
+    monkeyReportFile: $("monkey-report-file"),
     monkeyIncidentFile: $("monkey-incident-file"), monkeyLogcatFile: $("monkey-logcat-file"),
     monkeyLogFiles: $("monkey-log-files"),
     // 工具区子 tab（截图 / 录屏 / 投屏 / 应用安装 / 应用管理 / 诊断包）：每项一个子 tab，
@@ -226,6 +227,7 @@
     cmdEdit: $("cmd-edit-modal"),
     cmdEditModal: $("cmd-edit-modal"), cmdEditTitle: $("cmd-edit-title"),
     cmdEditName: $("cmd-edit-name"), cmdEditLabels: $("cmd-edit-labels"),
+    cmdLabelSuggest: $("cmd-label-suggest"),
     cmdEditCmds: $("cmd-edit-cmds"), cmdEditInputOnly: $("cmd-edit-inputonly"),
     cmdEditNote: $("cmd-edit-note"),
     cmdEditBg: $("cmd-edit-bg"), cmdEditFg: $("cmd-edit-fg"),
@@ -2711,6 +2713,94 @@
     });
   }
 
+  /* ---------------- 命令标签模糊下拉 ----------------
+     标签是逗号分隔的多值字段。输入时取「最后一个逗号后的片段」做模糊匹配
+     （子串优先、其次子序列），把已有标签列在下拉里；点选 / 回车采纳该标签，
+     自由输入始终保留 —— 下拉只是辅助，不强制只能从列表里选。 */
+  let labelSuggestIdx = -1;
+  let labelSuggestItems = [];
+  let labelSuggestSuppressFocus = false;  // 采纳后程序化 focus 不该重新弹出下拉
+
+  function labelCurrentFragment(value) {
+    const raw = String(value || "");
+    const m = raw.match(/^(.*[,，])?([^,，]*)$/);
+    return { prefix: (m && m[1]) || "", frag: ((m && m[2]) || "").trim() };
+  }
+
+  function fuzzyLabelMatch(query, label) {
+    const q = String(query || "").toLowerCase();
+    const s = String(label || "").toLowerCase();
+    if (!q) return true;
+    if (s.indexOf(q) >= 0) return true;
+    let i = 0;
+    for (const ch of s) {
+      if (ch === q[i]) i += 1;
+      if (i >= q.length) return true;
+    }
+    return false;
+  }
+
+  function hideLabelSuggest() {
+    if (!els.cmdLabelSuggest) return;
+    els.cmdLabelSuggest.hidden = true;
+    if (els.cmdEditLabels) els.cmdEditLabels.setAttribute("aria-expanded", "false");
+    labelSuggestIdx = -1;
+    labelSuggestItems = [];
+  }
+
+  function applyLabelSuggest(label) {
+    if (!els.cmdEditLabels) return;
+    const { prefix } = labelCurrentFragment(els.cmdEditLabels.value);
+    els.cmdEditLabels.value = (prefix + label).replace(/[,，]\s*$/, "") + ", ";
+    hideLabelSuggest();
+    labelSuggestSuppressFocus = true;
+    els.cmdEditLabels.focus();
+    labelSuggestSuppressFocus = false;
+    try {
+      els.cmdEditLabels.setSelectionRange(els.cmdEditLabels.value.length,
+        els.cmdEditLabels.value.length);
+    } catch (_) { /* 某些内核不支持 setSelectionRange，忽略 */ }
+  }
+
+  function refreshLabelSuggest() {
+    if (!els.cmdLabelSuggest || !els.cmdEditLabels) return;
+    const box = els.cmdLabelSuggest;
+    const frag = labelCurrentFragment(els.cmdEditLabels.value).frag;
+    const known = new Set();
+    allCommands.forEach((c) => (c.labels || []).forEach((l) => {
+      if (l) known.add(String(l));
+    }));
+    const matched = Array.from(known)
+      .filter((l) => fuzzyLabelMatch(frag, l))
+      .sort(byTagOrder)
+      .slice(0, 12);
+    labelSuggestItems = matched;
+    labelSuggestIdx = -1;
+    box.textContent = "";
+    if (!matched.length) { hideLabelSuggest(); return; }
+    matched.forEach((label) => {
+      const item = document.createElement("div");
+      item.className = "cmd-label-suggest-item";
+      item.setAttribute("role", "option");
+      item.dataset.label = label;
+      item.textContent = label;
+      // mousedown 阻止默认：点选项时输入框不先失焦，避免触发 blur 收起。
+      item.addEventListener("mousedown", (e) => e.preventDefault());
+      item.addEventListener("click", () => applyLabelSuggest(label));
+      box.appendChild(item);
+    });
+    box.hidden = false;
+    els.cmdEditLabels.setAttribute("aria-expanded", "true");
+  }
+
+  function moveLabelSuggest(delta) {
+    if (!labelSuggestItems.length || !els.cmdLabelSuggest || els.cmdLabelSuggest.hidden) return;
+    labelSuggestIdx = (labelSuggestIdx + delta + labelSuggestItems.length) % labelSuggestItems.length;
+    Array.from(els.cmdLabelSuggest.children).forEach((el, i) => {
+      el.classList.toggle("active", i === labelSuggestIdx);
+    });
+  }
+
   // 打开编辑弹窗：c 为 null 表示新建；c.id 为空（如「复制」克隆）也按新建处理
   function openCmdEdit(c) {
     const editing = !!(c && c.id);
@@ -2735,10 +2825,12 @@
     els.cmdEditBgReset.disabled = !bg;
     els.cmdEditFgReset.disabled = !fg;
     els.cmdEditDelete.hidden = !editing;   // 新建 / 克隆时不显示删除
+    hideLabelSuggest();
     els.cmdEditModal.classList.remove("hidden");
     els.cmdEditName.focus();
   }
   function closeCmdEdit() {
+    hideLabelSuggest();
     els.cmdEditModal.classList.add("hidden"); els.cmdEdit.dataset.id = "";
   }
 
@@ -4802,13 +4894,14 @@
       els.monkeyOutput.textContent = (main.output || []).join("\n");
       els.monkeyOutput.scrollTop = els.monkeyOutput.scrollHeight;
     }
-    // 日志落盘路径：分段日志 / 崩溃即时文件 / 同步 logcat，随状态显示。
+    // 日志落盘路径：测试报告 / 分段日志 / 崩溃即时文件 / 同步 logcat，随状态显示。
     if (els.monkeyLogPaths) {
-      const hasPaths = !!(main.log_dir || main.incident_file ||
+      const hasPaths = !!(main.log_dir || main.report_file || main.incident_file ||
         main.logcat_file || (main.log_files && main.log_files.length));
       els.monkeyLogPaths.hidden = !hasPaths;
       if (hasPaths) {
         if (els.monkeyLogDir) els.monkeyLogDir.textContent = main.log_dir || "—";
+        if (els.monkeyReportFile) els.monkeyReportFile.textContent = main.report_file || "—";
         if (els.monkeyIncidentFile) els.monkeyIncidentFile.textContent = main.incident_file || "—";
         if (els.monkeyLogcatFile) {
           els.monkeyLogcatFile.textContent = main.logcat_ok
@@ -10567,6 +10660,23 @@
     });
     els.cmdEditName.addEventListener("keydown", (e) => { if (e.key === "Enter") saveCmdEdit(); });
     els.cmdEditCmds.addEventListener("keydown", (e) => { if (e.key === "Escape") closeCmdEdit(); });
+    // 标签模糊下拉：输入/聚焦刷新候选，上下键移动、回车采纳、Esc 收起。
+    els.cmdEditLabels.addEventListener("input", refreshLabelSuggest);
+    els.cmdEditLabels.addEventListener("focus", () => {
+      if (!labelSuggestSuppressFocus) refreshLabelSuggest();
+    });
+    els.cmdEditLabels.addEventListener("blur", () => setTimeout(hideLabelSuggest, 120));
+    els.cmdEditLabels.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { hideLabelSuggest(); return; }
+      if (els.cmdLabelSuggest.hidden) return;
+      if (e.key === "ArrowDown") { e.preventDefault(); moveLabelSuggest(1); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); moveLabelSuggest(-1); }
+      else if (e.key === "Enter") {
+        e.preventDefault();
+        const pick = labelSuggestItems[labelSuggestIdx >= 0 ? labelSuggestIdx : 0];
+        if (pick) applyLabelSuggest(pick);
+      }
+    });
     // 配色：dataset 记录「是否真的设置过」。取色器总有一个值，不能把
     // 「没设置」与「设置成了默认色」混为一谈；点「默认」才清掉自定义色。
     const bindColor = (input, reset, key) => {

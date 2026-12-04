@@ -674,6 +674,7 @@
 
               <div id="monkey-logpaths" class="monkey-logpaths dim" hidden>
                 <div>日志目录：<code id="monkey-log-dir"></code></div>
+                <div>测试报告：<code id="monkey-report-file"></code></div>
                 <div>崩溃栈：<code id="monkey-incident-file"></code></div>
                 <div>同步 Logcat：<code id="monkey-logcat-file"></code></div>
                 <div>分段日志：<code id="monkey-log-files"></code></div>
@@ -687,7 +688,7 @@
                 <li>多台设备勾选时逐台同时启动，每台各跑一条独立 <code>adb shell monkey</code>；「停止」会终止设备上正在运行的 monkey 进程。</li>
                 <li>高级参数里的事件占比之和不能超过 100；留空表示不指定，由系统自动分配。</li>
                 <li>运行时逐行落盘：完整输出按 2000 行/段切分保存，<b>崩溃栈 / ANR 即时写独立文件</b>（每行 flush，长时间运行也不丢）；勾选「同步 Logcat」会并行抓取设备日志。</li>
-                <li>「导出报告」把各设备的崩溃栈 / ANR、日志路径与输出摘要落盘成文本报告，保存到共享目录。</li>
+                <li>每台设备测试结束后会<b>自动在日志目录生成 report.txt 报告</b>（含崩溃栈 / ANR 与统计）；「导出报告」可另把全部设备的摘要汇总落盘到共享目录。</li>
               </ul>
             </div>
           </div>
@@ -1309,7 +1310,13 @@
         <label class="fld"><span>名称</span>
           <input id="cmd-edit-name" class="inp" type="text" placeholder="如：[通用] 重启车机" spellcheck="false"></label>
         <label class="fld"><span>标签</span>
-          <input id="cmd-edit-labels" class="inp" type="text" placeholder="逗号分隔，如：通用, PROJ_A" spellcheck="false"></label>
+          <span class="cmd-label-combo">
+            <input id="cmd-edit-labels" class="inp" type="text" placeholder="逗号分隔，可输入或从下拉选择已有标签" spellcheck="false"
+                   autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false">
+            <span id="cmd-label-suggest" class="cmd-label-suggest" role="listbox" hidden></span>
+          </span>
+          <span class="fld-hint dim">多个标签用逗号分隔；输入时按模糊匹配列出已有标签，点选或回车即可采纳。</span>
+        </label>
         <label class="fld fld-col"><span>命令（每行一条）</span>
           <textarea id="cmd-edit-cmds" class="inp" rows="7" spellcheck="false"
             placeholder="adb reboot&#10;adb devices"></textarea>

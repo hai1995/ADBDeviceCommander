@@ -507,3 +507,59 @@ def test_report_includes_log_paths(api, monkeypatch, tmp_path):
     text = open(res["path"], encoding="utf-8").read()
     assert "日志目录" in text and "分段日志" in text
     assert "崩溃栈即时文件" in text and "同步 logcat" in text
+
+
+# ---------------------------------------------------------------------------
+# 测试结束后自动在日志目录生成报告
+# ---------------------------------------------------------------------------
+def test_worker_auto_writes_report_into_log_dir(api, monkeypatch, tmp_path):
+    """每台设备测试结束后，自动在本设备日志目录写一份报告（含崩溃栈）。"""
+    monkeypatch.setattr(api, "_default_save_dir", lambda: str(tmp_path))
+    lines = [
+        "Events injected: 100",
+        "// CRASH: com.foo",
+        "java.lang.RuntimeException: boom",
+        "    at com.foo.Main.onCreate(Main.java:10)",
+        "Monkey finished",
+    ]
+    monkeypatch.setattr(ctrl.subprocess, "Popen",
+                        lambda *a, **k: _FakeProc(lines, code=0))
+    api.monkey_start("A1", packages=["com.foo"], event_count=100)
+    run = _wait_done(api, "A1")
+    log_dir = run["log_dir"]
+    assert log_dir, "应有日志目录"
+    report = os.path.join(log_dir, "report.txt")
+    assert os.path.isfile(report), "测试结束应自动在日志目录生成 report.txt"
+    text = open(report, encoding="utf-8").read()
+    assert "Monkey 测试报告" in text
+    assert "设备：A1" in text
+    assert "java.lang.RuntimeException: boom" in text, "报告含崩溃栈"
+    # 快照把报告路径透出给前端
+    snap = {r["serial"]: r for r in api.monkey_state()["runs"]}["A1"]
+    assert snap["report_file"] == report
+
+
+def test_auto_report_skipped_without_log_dir(api, monkeypatch):
+    """保存目录不可用时没有日志目录：测试照常结束，不报错、不写报告。"""
+    monkeypatch.setattr(api, "_default_save_dir", lambda: "")
+    monkeypatch.setattr(ctrl.subprocess, "Popen",
+                        lambda *a, **k: _FakeProc(["Events injected: 1"]))
+    res = api.monkey_start("A1", packages=[], event_count=10)
+    assert res["ok"] is True
+    run = _wait_done(api, "A1")
+    assert run["log_dir"] == ""
+    assert run.get("report_file", "") == ""
+
+
+def test_auto_report_once_per_run(api, monkeypatch, tmp_path):
+    """同一会话即使 worker 收尾被多次触发，也只保留一份报告路径。"""
+    monkeypatch.setattr(api, "_default_save_dir", lambda: str(tmp_path))
+    monkeypatch.setattr(ctrl.subprocess, "Popen",
+                        lambda *a, **k: _FakeProc(["Events injected: 1"]))
+    api.monkey_start("A1", packages=[], event_count=10)
+    run = _wait_done(api, "A1")
+    first = run["report_file"]
+    assert first
+    # 幂等：重复调用不改路径、不新建副本
+    assert api._auto_write_report("A1", run["token"]) == first
+    assert not os.path.exists(os.path.join(run["log_dir"], "report_2.txt"))
