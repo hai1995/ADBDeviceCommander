@@ -13,6 +13,7 @@
 """
 import contextlib
 import datetime
+import itertools
 import os
 
 from backend.controller import (
@@ -31,6 +32,9 @@ _OUTPUT_KEEP = 200        # 每台设备保留的输出尾部行数
 _PUSH_INTERVAL = 0.8      # 状态广播最小间隔（秒），避免输出洪流刷屏
 _WATCH_INTERVAL = 0.5     # 定时自动停止看门狗检查间隔（秒）
 _EVENTS_RE = re.compile(r"Events injected:\s*(\d+)")
+# 每次启动分配唯一 token：worker 只在自己仍是该设备的最新会话时才写状态，
+# 避免「停止后旧 worker 尚未退出 + 立即重启」时旧线程把输出写进新会话。
+_RUN_TOKENS = itertools.count(1)
 
 
 class MonkeyMixin:
@@ -116,9 +120,13 @@ class MonkeyMixin:
         with self._monkey_lock:
             for s in targets:
                 run = self._monkey_runs.get(s)
-                if run is not None and not run.get("done", False):
-                    continue  # 该设备已在跑：跳过，不叠加
+                # 只有「未结束且未停止」才算真正在跑才跳过；stop 后 done 可能
+                # 尚未被读线程置位，这种「已请求停止」的残态应允许立即重启。
+                if (run is not None and not run.get("done", False)
+                        and not run.get("stopped", False)):
+                    continue
                 now = time.time()
+                token = next(_RUN_TOKENS)
                 self._monkey_runs[s] = {
                     "script": script, "desc": desc, "proc": None,
                     "started": now, "done": False, "exit": None,
@@ -126,32 +134,35 @@ class MonkeyMixin:
                     "output": [], "stopped": False, "error": "",
                     "duration": duration_s,
                     "deadline": (now + duration_s) if duration_s else None,
-                    "auto_stopped": False,
+                    "auto_stopped": False, "token": token,
                 }
-                started.append(s)
+                started.append((s, token))
         if not started:
             return {"ok": False, "reason": "所选设备已在运行 monkey"}
 
-        for s in started:
+        for s, token in started:
             try:
-                self.workers.spawn("monkey_" + s, self._monkey_worker,
-                                   s, script, desc)
+                # key 带 token：旧会话 worker 尚未退出时也能起新的，不被去重挡住。
+                self.workers.spawn(f"monkey_{s}_{token}", self._monkey_worker,
+                                   s, script, desc, token)
             except Exception as e:  # noqa: BLE001  线程起不来必须回滚占位状态
                 with self._monkey_lock:
                     run = self._monkey_runs.get(s)
-                    if run is not None and run.get("proc") is None:
+                    if (run is not None and run.get("token") == token
+                            and run.get("proc") is None):
                         run["done"] = True
                         run["error"] = f"无法启动测试线程：{e}"
-                started = [x for x in started if x != s]
+                started = [x for x in started if x[0] != s]
         if not started:
             return {"ok": False, "reason": "无法启动 monkey 测试线程"}
         # 定时自动停止：一条共享看门狗线程盯所有带 deadline 的设备；它只检查
         # 到点后调 monkey_stop，不重复起 adb（有多台需要停时一次批量停）。
         if duration_s:
             self.workers.spawn("monkey_watchdog", self._monkey_watchdog)
+        devices = [s for s, _ in started]
         self._push_monkey_state()
-        self._push_status("info", f"启动 Monkey：{desc}（{len(started)} 台设备）")
-        return {"ok": True, "devices": started, "script": script, "desc": desc,
+        self._push_status("info", f"启动 Monkey：{desc}（{len(devices)} 台设备）")
+        return {"ok": True, "devices": devices, "script": script, "desc": desc,
                 "duration": duration_s}
 
     def _monkey_watchdog(self):
@@ -191,25 +202,38 @@ class MonkeyMixin:
                 return
             time.sleep(_WATCH_INTERVAL)
 
-    def _monkey_worker(self, serial, script, desc):
-        """单台设备的 monkey 后台线程：起进程、读输出、记统计、广播收尾。"""
+    def _monkey_worker(self, serial, script, desc, token):
+        """单台设备的 monkey 后台线程：起进程、读输出、记统计、广播收尾。
+
+        token 标识本次会话：仅当 self._monkey_runs[serial] 的 token 仍等于自己
+        时才写状态；设备被停止后立即重启时，旧线程的残留输出不会污染新会话。
+        """
         proc = None
+        stale = False  # 是否已被新会话取代（旧线程不再碰任何状态）
+
+        def current_run():
+            """持锁返回本次会话的 run（若已被取代返回 None）。"""
+            run = self._monkey_runs.get(serial)
+            return run if (run is not None and run.get("token") == token) else None
+
         try:
             proc = subprocess.Popen(
                 [self._adb_argv(), "-s", serial, "shell", script],
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 **adb_popen_kwargs())
             with self._monkey_lock:
-                run = self._monkey_runs.get(serial)
+                run = current_run()
                 if run is None:
+                    stale = True
                     return
                 run["proc"] = proc
             last_push = 0.0
             for raw in proc.stdout:
                 line = (raw or "").rstrip("\r\n")
                 with self._monkey_lock:
-                    run = self._monkey_runs.get(serial)
+                    run = current_run()
                     if run is None:
+                        stale = True
                         break
                     run["output"].append(line)
                     if len(run["output"]) > _OUTPUT_KEEP * 2:
@@ -228,23 +252,30 @@ class MonkeyMixin:
                     self._push_monkey_state()
             rc = proc.wait()
             with self._monkey_lock:
-                run = self._monkey_runs.get(serial)
+                run = current_run()
                 if run is not None:
                     run["exit"] = rc
                     run["done"] = True
                     run["proc"] = None
+                else:
+                    stale = True
         except Exception as e:  # noqa: BLE001  后台线程异常不能拖垮进程
             with self._monkey_lock:
-                run = self._monkey_runs.get(serial)
+                run = current_run()
                 if run is not None:
                     run["error"] = f"测试异常：{e}"
                     run["done"] = True
                     run["proc"] = None
+                else:
+                    stale = True
         finally:
-            with contextlib.suppress(Exception):
-                if proc is not None and proc.poll() is None:
-                    proc.terminate()
-            self._push_monkey_state()
+            # 已被新会话取代：本进程的 stop 由新会话自己负责，旧线程只管收尾
+            # 自己的 adb 子进程（若还活着），绝不碰全局状态。
+            if not stale:
+                with contextlib.suppress(Exception):
+                    if proc is not None and proc.poll() is None:
+                        proc.terminate()
+                self._push_monkey_state()
 
     # ------------------------------------------------------------------
     # 停止 / 清理

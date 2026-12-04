@@ -300,6 +300,76 @@ def test_watchdog_auto_stops_due_device(api, monkeypatch):
 # ---------------------------------------------------------------------------
 # 报告导出
 # ---------------------------------------------------------------------------
+def test_restart_after_stop_despite_stale_done(api, monkeypatch):
+    """停止后 done 尚未置位时立即重启：不应被当成「已在运行」而跳过。"""
+    calls = []
+    monkeypatch.setattr(ctrl.subprocess, "Popen",
+                        lambda *a, **k: calls.append(a) or _FakeProc([]))
+    # 模拟 stop 已下发（stopped=True），但读线程还没看到管道断开（done=False）。
+    api._monkey_runs["A1"] = {
+        "done": False, "proc": None, "script": "", "desc": "",
+        "started": time.time(), "output": [], "events": 0, "crashes": 0,
+        "anrs": 0, "exit": None, "stopped": True, "error": "",
+        "duration": 0, "deadline": None, "auto_stopped": False,
+    }
+    res = api.monkey_start("A1", packages=[], event_count=100)
+    assert res["ok"] is True, "停止态设备应可立即重启（实际 " + str(res) + "）"
+    assert "A1" in res["devices"], "A1 应被重新启动"
+    assert len(calls) >= 1, "应真正启动新 adb 进程"
+    _wait_done(api, "A1")
+
+
+def test_old_worker_cannot_pollute_restarted_session(api, monkeypatch):
+    """旧会话 worker 的残留输出不得写进重启后的新会话。"""
+    import threading
+
+    class _GatedProc(_FakeProc):
+        """第一会话：阻塞在 stdout 迭代上，直到 gate 被放开。"""
+
+        def __init__(self, gate):
+            super().__init__([])
+            self._gate = gate
+            self._released = False
+
+        def __iter__(self):
+            self._gate.wait(2.0)          # 等 restart 完成
+            return iter(["STALE-LINE", "Events injected: 999"])
+
+    gate = threading.Event()
+    procs = []
+
+    def fake_popen(*a, **k):
+        p = _GatedProc(gate)
+        procs.append(p)
+        # 首个进程阻塞，后续（重启）用普通进程立即结束
+        if len(procs) > 1:
+            return _FakeProc(["Events injected: 5"])
+        return p
+
+    monkeypatch.setattr(ctrl.subprocess, "Popen", fake_popen)
+    api.monkey_start("A1", packages=[], event_count=100)
+    # 等首个 worker 登记 proc 并阻塞在 stdout
+    t0 = time.time()
+    while api._monkey_runs["A1"].get("proc") is None and time.time() - t0 < 2:
+        time.sleep(0.01)
+    # 模拟 stop：置 stopped（worker 仍卡在 stdout，done=False）
+    with api._monkey_lock:
+        api._monkey_runs["A1"]["stopped"] = True
+    # 立即重启：新会话应启动成功
+    res = api.monkey_start("A1", packages=[], event_count=100)
+    assert res["ok"] is True and "A1" in res["devices"]
+    new_run = api._monkey_runs["A1"]
+    new_token = new_run["token"]
+    # 放开旧 worker：它的残留输出不应污染新会话
+    gate.set()
+    _wait_done(api, "A1")
+    time.sleep(0.1)
+    final = api._monkey_runs["A1"]
+    assert final["token"] == new_token, "仍是新会话"
+    assert final["events"] == 5, "事件数应来自新会话(5)，不是旧会话残留(999)"
+    assert all("STALE" not in str(x) for x in final["output"]), "不含旧会话输出"
+
+
 def test_export_report_no_data(api):
     res = api.monkey_export_report()
     assert res["ok"] is False and res["reason"] == "no_data"

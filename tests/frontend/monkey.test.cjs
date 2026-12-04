@@ -268,6 +268,55 @@ const watchdog = setTimeout(() => {
       "无数据时显示友好提示（不静默）");
   }
 
+  console.log("[I] 多设备：展示正在运行的设备，不被旧设备记录误导");
+  {
+    // 后端 _monkey_runs 按插入顺序保留历史：A1 已停（旧数据），B2 在运行。
+    // 界面必须展示 B2，而不是数组第一项的 A1。
+    const ev = { kind: "monkey_state", payload: { running: true, runs: [
+      { serial: "A1", script: "monkey -p com.old 1000", events: 9999,
+        crashes: 9, anrs: 9, output: ["OLD-DEVICE-OUTPUT"], elapsed: 100,
+        running: false, stopped: true, done: true, error: "" },
+      { serial: "B2", script: "monkey -p com.new 2000", events: 123,
+        crashes: 2, anrs: 1, output: ["Events injected: 123", "NEW-DEVICE-OUTPUT"],
+        elapsed: 5, running: true, stopped: false, done: false, error: "" },
+    ] } };
+    const { window, doc } = mkEnv({}, [ev]);
+    await waitFor(() => doc.getElementById("monkey-stat-events"), 3000, "就绪");
+    await waitFor(() => doc.getElementById("monkey-stat-events").textContent === "事件 123",
+      3000, "运行中设备统计");
+    ok(doc.getElementById("monkey-stat-events").textContent === "事件 123",
+      "多设备时事件数取运行中的 B2，而非第一项旧设备 A1");
+    ok(doc.getElementById("monkey-stat-crashes").textContent === "崩溃 2",
+      "多设备时崩溃数取运行中的 B2");
+    ok(doc.getElementById("monkey-output").textContent.indexOf("NEW-DEVICE-OUTPUT") >= 0
+      && doc.getElementById("monkey-output").textContent.indexOf("OLD-DEVICE-OUTPUT") < 0,
+      "输出区显示运行中设备输出，不含旧设备");
+    ok(doc.getElementById("monkey-cmd-preview").textContent === "monkey -p com.new 2000",
+      "命令预览显示运行中设备的命令");
+  }
+
+  console.log("[J] 崩溃提示只在 running→结束跃变时弹一次（不刷屏）");
+  {
+    const ended = { serial: "A1", script: "monkey 1000", events: 100,
+      crashes: 3, anrs: 1, output: [], elapsed: 10, running: false,
+      stopped: true, error: "" };
+    const evs = [
+      { kind: "monkey_state", payload: { running: true,
+        runs: [{ ...ended, running: true, stopped: false }] } },
+      { kind: "monkey_state", payload: { running: false, runs: [ended] } },
+      { kind: "monkey_state", payload: { running: false, runs: [ended] } },
+    ];
+    const { window, doc } = mkEnv({}, evs);
+    await waitFor(() => doc.getElementById("monkey-start"), 3000, "就绪");
+    // 事件轮询首次在 400ms 后触发；等提示真正出现再计数。
+    await waitFor(() => /Monkey 结束：/.test(doc.getElementById("status").textContent),
+      3000, "结束提示");
+    await sleep(60);
+    const statusText = doc.getElementById("status").textContent;
+    const hits = (statusText.match(/Monkey 结束：/g) || []).length;
+    ok(hits === 1, "连续两次结束状态只提示一次结束（实际 " + hits + " 次）");
+  }
+
   clearTimeout(watchdog);
   console.log("\n==============================================");
   console.log("结果：" + pass + " 通过 / " + fail + " 失败");

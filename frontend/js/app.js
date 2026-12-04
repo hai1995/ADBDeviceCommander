@@ -4600,6 +4600,7 @@
   let monkeyPackages = [];        // 最近一次读到的应用包名列表
   let monkeySelected = [];        // 已勾选的包名（有序、去重）
   let monkeyRunning = false;      // 是否至少有一台设备在跑
+  let monkeyWasRunning = false;   // 上一次状态是否running（用于崩溃提示只在跃变时弹一次）
   const MONKEY_PCT_KEYS = [
     ["monkeyPctTouch", "touch"], ["monkeyPctMotion", "motion"],
     ["monkeyPctNav", "nav"], ["monkeyPctMajornav", "majornav"],
@@ -4728,16 +4729,33 @@
 
   function onMonkeyState(p) {
     const runs = p.runs || [];
-    // 「指定设备」参数当前未暴露，按第一台运行的设备展示统计（多设备时数一致）。
-    const main = runs[0] || null;
-    setMonkeyRunning(!!p.running);
+    // 后端 _monkey_runs 按插入顺序保留历史记录（旧设备停止后仍在数组里），
+    // 绝不能简单取 runs[0]：先跑 A 再跑 B 时会一直显示 A 的旧数据。
+    // 展示优先级：正在运行的设备 > 最近启动的设备（started 最大）。
+    let main = null;
+    if (runs.length) {
+      const live = runs.filter((r) => r && r.running);
+      const pool = live.length ? live : runs;
+      main = pool.reduce((best, r) => {
+        const t = Number(r.started) || 0;
+        const bt = best ? (Number(best.started) || 0) : -1;
+        return t > bt ? r : best;
+      }, null);
+    }
+    // 先记本次跃变再更新，保证即使下面走早退路径也不会漏更新水位。
+    const wasRunning = monkeyWasRunning;
+    const nowRunning = !!p.running;
+    monkeyWasRunning = nowRunning;
+    setMonkeyRunning(nowRunning);
     if (!main) {
       if (els.monkeyStats) els.monkeyStats.hidden = true;
       if (els.monkeyOutput) els.monkeyOutput.hidden = true;
       return;
     }
-    if (els.monkeyCmdPreview) els.monkeyCmdPreview.textContent = main.script || "";
-    if (els.monkeyPreview) els.monkeyPreview.title = main.script || "";
+    if (els.monkeyPreview) {
+      els.monkeyPreview.textContent = main.script || "";
+      els.monkeyPreview.title = main.script || "";
+    }
     if (els.monkeyStats) {
       els.monkeyStats.hidden = false;
       if (els.monkeyStatEvents) els.monkeyStatEvents.textContent = "事件 " + (main.events || 0);
@@ -4765,8 +4783,9 @@
       els.monkeyOutput.textContent = (main.output || []).join("\n");
       els.monkeyOutput.scrollTop = els.monkeyOutput.scrollHeight;
     }
-    // 结束且发现崩溃 / ANR：明确提示（避免用户盯着输出才看见）。
-    if (!p.running && ((main.crashes || 0) > 0 || (main.anrs || 0) > 0)) {
+    // 结束且发现崩溃 / ANR：只在「运行中→结束」这一次跃变时提示。
+    // 后端每 0.8s 广播一次状态，若每帧都弹会刷屏；跃变判断保证只弹一次。
+    if (wasRunning && !nowRunning && ((main.crashes || 0) > 0 || (main.anrs || 0) > 0)) {
       pushStatus("warn", "⚠ Monkey 结束：" + (main.crashes || 0) + " 次崩溃 / "
         + (main.anrs || 0) + " 次 ANR，详见输出。");
     }
