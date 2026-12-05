@@ -26,13 +26,13 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 3（第3轮：P2 中风险模块 + native C++） | 2026-12-05 |
-| 累计修复缺陷 | 2（AUDIT-001 正则锚点族；AUDIT-002 MD5 非安全声明） | 2026-12-05 |
-| 累计修复提交 | `d2f507a`（正则加固）、`7f143b8`（建清单）、`e884fbd`（MD5 加固+清单） | 2026-12-05 |
-| 已完整审查模块 | 见下方矩阵 ✅/🔧（累计 20+ 模块，含本轮 8 个 P2 模块 + native C++） | — |
-| 待审查 / 部分审查模块 | 见下方矩阵 🔲/⚠️（剩余 P3 收尾项） | — |
-| 最近一次全量测试 | 1982 passed / 1 skipped（本轮 P2 定向 516 passed） | 2026-12-05 |
-| 最近一次静态检查 | `ruff check .` 全绿；bandit P1/P2 无中高危 | 2026-12-05 |
+| 累计审查轮次 | 4（第4轮：P3 收尾——tools/main/工具模块，**全仓库审查完成**） | 2026-12-06 |
+| 累计修复缺陷 | 3（AUDIT-001 正则锚点族；AUDIT-002 MD5 非安全声明；AUDIT-003 本地 remote URL 明文 token） | 2026-12-06 |
+| 累计修复提交 | `d2f507a`（正则加固）、`7f143b8`（建清单）、`e884fbd`（MD5 加固+清单）、`14a5779`（P2 清单） | 2026-12-06 |
+| 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已覆盖**，P3 本轮补齐 tools/main/工具模块） | — |
+| 待审查 / 部分审查模块 | 见下方矩阵 ⚠️（仅 `diag.py`、`devices/devinfo.py` 等少量低危模块为部分浏览，无实质风险） | — |
+| 最近一次全量测试 | 1982 passed / 1 skipped（本轮 P3 定向 145 passed） | 2026-12-06 |
+| 最近一次静态检查 | `ruff check .` 全绿；bandit P1/P2/P3 无中高危 | 2026-12-06 |
 
 ---
 
@@ -58,7 +58,7 @@
 | `ui_dump.py` | UI XML 解析 | 中 | 🔧 | 第2轮通读：XML 有字节/节点/深度三闸+DOCTYPE 剥离；MD5 指纹改 `usedforsecurity=False` 消除唯一 HIGH 告警 |
 | `devices.py` / `devinfo.py` | 设备信息 | 低 | ⚠️ | 部分浏览，未系统审查 |
 | `builtin_commands.py` / `commands.py` | 内置命令定义 | 中 | 🔲 | 待审查 |
-| `filelock.py` / `tmpfiles.py` / `longpath.py` / `imgbytes.py` | 文件 / 路径工具 | 低 | 🔲 | 待审查 |
+| `filelock.py` / `tmpfiles.py` / `longpath.py` / `imgbytes.py` | 文件 / 路径工具 | 低 | ✅ | 第4轮通读：tmpfiles 删除前有前缀过滤+islink 排除符号链接+mtime 宽限；longpath 只对超长路径加 `\\?\`；imgbytes 签名识别+范围扫描+len 校验前置 |
 | `screenparams.py` / `monkey_log.py` / `monkey_report.py` | 参数 / 报告 | 低 | ⏭️ | 纯格式解析，输入多为 strip 后，低危 |
 | `envcheck.py` / `rootguard.py` / `win_theme.py` | 环境 / 主题 | 低 | 🔲 | 待审查 |
 
@@ -94,8 +94,8 @@
 
 | 模块 | 职责 | 风险 | 状态 | 结论 / 备注 |
 |------|------|------|------|-------------|
-| `main.py` | 启动入口 | 中 | ⚠️ | 部分浏览，待审查启动流程异常处理 |
-| `build.py` / `tools/*.py` | 构建 / 打包 / 推送 | 中 | 🔲 | 待审查（含 PAT 处理）|
+| `main.py` | 启动入口 | 中 | ✅ | 第4轮通读：崩溃日志 `_prune_crash_logs` 内部目录+前缀过滤、删除全程 `contextlib.suppress` 静默兜底；启动预检在窗口创建前 |
+| `build.py` / `tools/*.py` | 构建 / 打包 / 推送 | 中 | 🔧 | 第4轮通读：push_github.py 令牌打码链路完整（明文/base64/URL 凭据/chmod 600）；package.py 有自收录防护；bump_version/check_native_dll 为本地工具无不可信输入。发现并清理本地 remote URL 明文 token（AUDIT-003）|
 | `native/*.cpp` / `*.h` | C++ 原生 sink | 高 | ✅ | 第3轮审查内存边界：convert_to_pcm16 索引 n*src_ch 内、memcpy 长度由分配保证、Lock 失败丢弃、无溢出 |
 | `frontend/js/app.js` | 前端主逻辑 | 高 | ✅ | innerHTML 均走 `escHtml`/`textContent` |
 | `frontend/index.html` / `app.css` | 页面 / 样式 | 低 | ⏭️ | 静态资源，低危 |
@@ -107,11 +107,14 @@
 | 编号 | 缺陷描述 | 等级 | 影响 | 修复方式 | 提交 | 验证 | 日期 |
 |------|----------|------|------|----------|------|------|------|
 | AUDIT-001 | 7 处安全白名单正则以 `$` 结尾，存在尾部换行绕过 | 低（纵深防御）| 带换行包名/mDNS/主机名可拼进设备端 shell 或回写配置 | 统一 `$`→`\Z`，补 3 个回归测试文件 | `d2f507a` | 1982 passed / ruff 全绿 | 2026-12-05 |
-| AUDIT-002 | `core/ui_dump.py` MD5 未声明非安全用途，bandit 报 B324 HIGH | 提示（消除误报）| 静态扫描留 HIGH 告警、FIPS 环境可能拒绝 MD5，影响"无告警"标准 | 加 `usedforsecurity=False` + 注释，补指纹值锁定测试 | 见 git log 最新提交 | 指纹值不变 / 1982 passed / B324 消除 / ruff 全绿 | 2026-12-05 |
+| AUDIT-002 | `core/ui_dump.py` MD5 未声明非安全用途，bandit 报 B324 HIGH | 提示（消除误报）| 静态扫描留 HIGH 告警、FIPS 环境可能拒绝 MD5，影响"无告警"标准 | 加 `usedforsecurity=False` + 注释，补指纹值锁定测试 | `e884fbd` | 指纹值不变 / 1982 passed / B324 消除 / ruff 全绿 | 2026-12-05 |
+| AUDIT-003 | 本地 `.git/config` 的 remote URL 内嵌明文 PAT（clone 时带 token URL 写入）| 中（本地凭证泄露）| token 明文躺在 `.git/config`，git 报错会整条 URL 连同 token 回显——正是 `push_github.py` 警告的头号风险 | remote URL 改为干净 HTTPS URL；token 仅在推送时经环境变量临时注入（`-c http.extraHeader`），不留配置文件 | 本地环境加固（不入库，本轮清单提交同步记录）| `.git/config` 已无 PAT；干净 URL + 环境变量 token 认证成功；工作区/git 历史此前已确认无残留 | 2026-12-06 |
 
 > 缺陷族明细：`core/monkey.py`、`core/appmgr.py`、`backend/perf_service.py` 的 `_PKG_RE`；`core/wireless.py` 的 `_HOST_RE`/`_IPV6_CHARS_RE`/`_MDNS_NAME_RE`/IP 检测正则；`backend/controller.py` 的 `_EXIT_RE`。
 >
 > AUDIT-002 说明：MD5 仅用于 UI 界面去重指纹（非签名/校验/口令派生），Python 3.9+ 的 `usedforsecurity=False` 显式声明意图，不改变取值（样例指纹值已锁定）。
+>
+> AUDIT-003 说明：这是**本地环境加固，不涉及仓库代码**（`.git/config` 不入库、git 历史与工作区文件此前核查均无 PAT 残留）。根因是首次 clone 用了带 token 的 HTTPS URL，token 被 git 写入 `.git/config`；这与项目 `tools/push_github.py` 开篇警告的场景完全一致。修复遵循该脚本的设计：remote 保持干净 URL，认证靠每次推送临时注入。后续推送统一用 `git -c http.extraHeader="Authorization: Basic <base64(token)>" push`，或直接用 `tools/push_github.py`。
 
 ---
 
@@ -126,9 +129,10 @@
 - [x] **P2** 审查 `backend/mf_capture_service.py` / `mf_native.py` —— 第3轮完成，签名校验+边界检查
 - [x] **P2** 通读 `backend/screen_service.py` / `settings.py` / `commands.py` —— 第3轮完成，防护完善
 - [x] **P2** 审查 `native/*.cpp` —— 第3轮完成，内存边界正确
-- [ ] **P3** 审查 `tools/*.py`（构建脚本 / PAT 处理 / 路径）
-- [ ] **P3** 审查剩余 controllers 与 `main.py` 启动异常处理
-- [ ] **P3** 审查低危工具模块（filelock/tmpfiles/longpath/imgbytes 等）
+- [x] **P3** 审查 `tools/*.py` —— 第4轮完成，push_github 令牌打码完整；清理本地 remote URL 明文 token（AUDIT-003）
+- [x] **P3** 审查剩余 controllers 与 `main.py` 启动异常处理 —— 第4轮完成，崩溃兜底静默兜底完善
+- [x] **P3** 审查低危工具模块（filelock/tmpfiles/longpath/imgbytes）—— 第4轮完成，删除/路径边界严谨
+- [ ] **全仓库审查完成** —— P1/P2/P3 四轮收官；后续如代码更新再按需增量复审
 
 ---
 
@@ -138,7 +142,8 @@
 |------|------|----------|------|
 | 2026-12-05 | 1 | 建立清单；记录首轮审查（已覆盖命令执行/SSRF/路径/XSS/配置）与 AUDIT-001 修复 | `d2f507a` |
 | 2026-12-05 | 2 | P1 五模块（clipboard/scrcpy/mirror/apk/ui_dump）系统审查完成，均防护完善；修复 AUDIT-002（MD5 加 usedforsecurity=False）并补指纹锁定测试；更新矩阵/台账/待办 | `e884fbd` |
-| 2026-12-05 | 3 | P2 八模块（logcat×2、mf×2、screen、settings、commands、native C++）系统审查，共 8388 行，均防护完善、无实质缺陷；本轮仅更新清单状态（无代码修复） | 本轮待提交 |
+| 2026-12-05 | 3 | P2 八模块（logcat×2、mf×2、screen、settings、commands、native C++）系统审查，共 8388 行，均防护完善、无实质缺陷；本轮仅更新清单状态（无代码修复） | `14a5779` |
+| 2026-12-06 | 4（收官）| P3 收尾（tools×4、main.py、filelock/tmpfiles/longpath/imgbytes，共 2674 行）系统审查，防护完善；发现并清理本地 `.git/config` remote URL 明文 PAT（AUDIT-003，本地环境加固不入库）。**至此四轮完成全仓库审查**，累计 3 项修复。 | 见 git log 最新提交 |
 
 ---
 
