@@ -26,13 +26,13 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 2（第2轮：P1 高风险未覆盖模块） | 2026-12-05 |
+| 累计审查轮次 | 3（第3轮：P2 中风险模块 + native C++） | 2026-12-05 |
 | 累计修复缺陷 | 2（AUDIT-001 正则锚点族；AUDIT-002 MD5 非安全声明） | 2026-12-05 |
-| 累计修复提交 | `d2f507a`（正则加固）、`7f143b8`（建清单）、本轮 AUDIT-002 修复（见 git log 最新） | 2026-12-05 |
-| 已完整审查模块 | 见下方矩阵 ✅/🔧（本轮新增 5 个 P1 模块） | — |
-| 待审查 / 部分审查模块 | 见下方矩阵 🔲/⚠️（剩余 P2/P3） | — |
-| 最近一次全量测试 | 1982 passed / 1 skipped | 2026-12-05 |
-| 最近一次静态检查 | `ruff check .` 全绿；bandit P1 无中高危（MD5 B324 已消除） | 2026-12-05 |
+| 累计修复提交 | `d2f507a`（正则加固）、`7f143b8`（建清单）、`e884fbd`（MD5 加固+清单） | 2026-12-05 |
+| 已完整审查模块 | 见下方矩阵 ✅/🔧（累计 20+ 模块，含本轮 8 个 P2 模块 + native C++） | — |
+| 待审查 / 部分审查模块 | 见下方矩阵 🔲/⚠️（剩余 P3 收尾项） | — |
+| 最近一次全量测试 | 1982 passed / 1 skipped（本轮 P2 定向 516 passed） | 2026-12-05 |
+| 最近一次静态检查 | `ruff check .` 全绿；bandit P1/P2 无中高危 | 2026-12-05 |
 
 ---
 
@@ -50,7 +50,7 @@
 | `appmgr.py` | 应用管理命令 | 高 | 🔧 | 本轮修复 `_PKG_RE` 锚点 |
 | `monkey.py` | Monkey 测试命令 | 高 | 🔧 | 本轮修复 `_PKG_RE` 锚点 |
 | `clipboard.py` | 剪贴板 / 脚本拼接 | 中 | ✅ | 第2轮通读：PowerShell 单引号 doubling、AppleScript 反斜杠/双引号转义、全走 argv；PNG 解码有压缩炸弹上限+尺寸校验前置+filter 还原正确 |
-| `logcat.py` | 日志解析 / 时间 | 中 | 🔲 | 待排查 ReDoS、时间解析健壮性 |
+| `logcat.py` | 日志解析 / 时间 | 中 | ✅ | 第3轮通读：过滤用 `in` 子串匹配非正则（无 ReDoS）、异常判定有便宜预筛、固定正则在 constants |
 | `diag.py` | 诊断包收集写盘 | 中 | ⚠️ | 已看写盘段，待通读全文 |
 | `prefs.py` | 配置读写 / 反序列化 | 中 | ✅ | `json.load`，无危险反序列化 |
 | `runtime_log.py` | 日志脱敏 | 中 | ✅ | 覆盖 PAT/token/password/Bearer |
@@ -69,11 +69,11 @@
 | `file_service.py` | 文件操作 | 高 | ✅ | `shq()` POSIX 转义规范 |
 | `perf_service.py` | 性能监控脚本 | 高 | 🔧 | 本轮修复 `_PKG_RE` 锚点 |
 | `controller.py` | 主控 / 退出判定 | 高 | 🔧 | 本轮修复 `_EXIT_RE` 锚点 |
-| `screen_service.py` | 截图 / 录屏 | 高 | ⚠️ | 已看 `rm -f` 段，待通读 |
-| `logcat_service.py` | 日志抓取 | 中 | 🔲 | 待深入审查 |
+| `screen_service.py` | 截图 / 录屏 | 高 | ✅ | 第3轮通读：文件名全 `safe_name` 净化、用户指定保存目录（桌面应用预期）、图片走 imgbytes 净化 |
+| `logcat_service.py` | 日志抓取 | 中 | ✅ | 第3轮通读：argv 执行、行缓冲落盘、path 来自目录对话框+安全文件名、无 ReDoS |
 | `scrcpy_service.py` | 投屏 | 中 | ✅ | 第2轮通读：argv 传序列号、日志名 `safe_name` 净化、启动/关闭竞态有锁与 `_pending`/`_spawning` 状态机 |
 | `mirror_service.py` | 镜像 | 中 | ✅ | 第2轮通读：进程调用全 argv、超时 kill 防孤儿；帧服务绑 127.0.0.1 且校验来源、URL 参数 quote |
-| `mf_capture_service.py` / `mf_native.py` | 录屏（MediaFoundation）| 中 | 🔲 | 待审查 |
+| `mf_capture_service.py` / `mf_native.py` | 录屏（MediaFoundation）| 中 | ✅ | 第3轮通读：跨卷用 copy2、设备数据按 PNG 签名校验、缓冲区索引有边界检查 |
 | `device_service.py` / `device_proc.py` | 设备管理 | 中 | 🔲 | 待审查 |
 | `audio_service.py` | 音频 | 低 | 🔲 | 待审查 |
 | `bus.py` / `state.py` / `workers.py` | 基础设施 | 低 | 🔲 | 待审查 |
@@ -84,8 +84,8 @@
 |------|------|------|------|-------------|
 | `base.py` | 控制器基类 | 中 | ✅ | 已审查 |
 | `file.py` | 文件控制 | 高 | ✅ | 路径校验到位 |
-| `settings.py` | 设置（adb 路径 / WiFi）| 高 | ⚠️ | 已看 adb_path/WiFi 段，待通读 |
-| `commands.py` | 指令台 | 高 | ⚠️ | exit 正则本轮已修，其余待通读 |
+| `settings.py` | 设置（adb 路径 / WiFi）| 高 | ✅ | 第3轮通读：save_prefs_checked 走 sanitize+文件锁、INT_RANGES 数值校验；adb_path 走 argv |
+| `commands.py` | 指令台 | 高 | ✅ | 第3轮通读：导入只保存不自动执行、用户命令送持久 shell 属核心功能、会话锁/关窗兜底完善 |
 | `update.py` | 更新控制 | 中 | ✅ | host 白名单校验完整 |
 | `apk.py` / `appmgr.py` / `logcat.py` / `monkey.py` / `perf.py` | 业务控制器 | 中 | 🔲 | 待审查 |
 | `record.py` / `screenshot.py` / `uielements.py` / `autorefresh.py` / `deviceinfo.py` / `device.py` | 业务控制器 | 中 | 🔲 | 待审查 |
@@ -96,7 +96,7 @@
 |------|------|------|------|-------------|
 | `main.py` | 启动入口 | 中 | ⚠️ | 部分浏览，待审查启动流程异常处理 |
 | `build.py` / `tools/*.py` | 构建 / 打包 / 推送 | 中 | 🔲 | 待审查（含 PAT 处理）|
-| `native/*.cpp` / `*.h` | C++ 原生 sink | 高 | 🔲 | 待排查内存安全 / 缓冲区边界 |
+| `native/*.cpp` / `*.h` | C++ 原生 sink | 高 | ✅ | 第3轮审查内存边界：convert_to_pcm16 索引 n*src_ch 内、memcpy 长度由分配保证、Lock 失败丢弃、无溢出 |
 | `frontend/js/app.js` | 前端主逻辑 | 高 | ✅ | innerHTML 均走 `escHtml`/`textContent` |
 | `frontend/index.html` / `app.css` | 页面 / 样式 | 低 | ⏭️ | 静态资源，低危 |
 
@@ -122,10 +122,10 @@
 - [x] **P1** 深入审查 `core/clipboard.py` 全文 —— 第2轮完成，防护完善
 - [x] **P1** 审查 `backend/scrcpy_service.py` / `mirror_service.py` —— 第2轮完成，进程调用与帧服务安全
 - [x] **P1** 审查 `core/apk.py` / `ui_dump.py` —— 第2轮完成，XML 三闸防护；MD5 加固见 AUDIT-002
-- [ ] **P2** 审查 `backend/logcat_service.py` + `core/logcat.py`（ReDoS / 缓冲区健壮性）
-- [ ] **P2** 审查 `backend/mf_capture_service.py` / `mf_native.py`（录屏路径 / 进程）
-- [ ] **P2** 通读 `backend/screen_service.py` / `settings.py` / `commands.py` 剩余部分
-- [ ] **P2** 审查 `native/*.cpp`（内存安全 / 缓冲区边界）
+- [x] **P2** 审查 `backend/logcat_service.py` + `core/logcat.py` —— 第3轮完成，子串匹配无 ReDoS
+- [x] **P2** 审查 `backend/mf_capture_service.py` / `mf_native.py` —— 第3轮完成，签名校验+边界检查
+- [x] **P2** 通读 `backend/screen_service.py` / `settings.py` / `commands.py` —— 第3轮完成，防护完善
+- [x] **P2** 审查 `native/*.cpp` —— 第3轮完成，内存边界正确
 - [ ] **P3** 审查 `tools/*.py`（构建脚本 / PAT 处理 / 路径）
 - [ ] **P3** 审查剩余 controllers 与 `main.py` 启动异常处理
 - [ ] **P3** 审查低危工具模块（filelock/tmpfiles/longpath/imgbytes 等）
@@ -137,7 +137,8 @@
 | 日期 | 轮次 | 更新内容 | 提交 |
 |------|------|----------|------|
 | 2026-12-05 | 1 | 建立清单；记录首轮审查（已覆盖命令执行/SSRF/路径/XSS/配置）与 AUDIT-001 修复 | `d2f507a` |
-| 2026-12-05 | 2 | P1 五模块（clipboard/scrcpy/mirror/apk/ui_dump）系统审查完成，均防护完善；修复 AUDIT-002（MD5 加 usedforsecurity=False）并补指纹锁定测试；更新矩阵/台账/待办 | 见 git log 最新提交 |
+| 2026-12-05 | 2 | P1 五模块（clipboard/scrcpy/mirror/apk/ui_dump）系统审查完成，均防护完善；修复 AUDIT-002（MD5 加 usedforsecurity=False）并补指纹锁定测试；更新矩阵/台账/待办 | `e884fbd` |
+| 2026-12-05 | 3 | P2 八模块（logcat×2、mf×2、screen、settings、commands、native C++）系统审查，共 8388 行，均防护完善、无实质缺陷；本轮仅更新清单状态（无代码修复） | 本轮待提交 |
 
 ---
 
