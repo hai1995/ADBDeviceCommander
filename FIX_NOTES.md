@@ -9887,3 +9887,51 @@ fallback）、perf/devinfo 解析（正则 + try/except）等兼容性关键区�
   `ruff check .` + `pyflakes` + `node --check` 全绿。
 - 版本 2026.1204.2215 → 2026.1205.0051，README 标题同步。
 - native C++ 未动，DLL 指纹保持 v38、无需重编。
+
+## 运行日志细粒度化（用户现场排障）
+
+背景：程序此前只有 `crash_*.log`（未捕获异常）与临时目录的启动计时日志。
+用户反馈「点了没反应 / 录屏中途断了 / 抓的日志缺一段」时，业务侧大量
+`except` 静默吞掉原因、界面只给一句「失败」，现场无从定位。本轮把「运行
+过程中发生了什么」按统一格式落盘。
+
+### 一、统一基础设施 `core/runtime_log.py`
+
+- 单一入口 `setup / event / error / timed / redact / log_path / shutdown`。
+- 文件落在程序目录旁 `logs/runtime.log`（只读时退系统临时目录，`ADBDC_LOG_DIR`
+  可显式指定），2 MiB 轮转保留 3 份；`ADBDC_LOG_LEVEL=DEBUG` 可开全量轨迹。
+- **脱敏**：token / password / Bearer / ghp_ / github_pat_ 打码，traceback
+  也整段脱敏后再写（异常消息里带签名 URL 是常见泄漏点）；单字段截断 240
+  字符，避免 base64 / 命令全文刷屏；路径特意保留（排障关键信息）。
+- 全程吞异常、幂等、只依赖标准库（长路径工具局部导入），任何写盘失败
+  都不会影响启动与业务。
+
+### 二、接入面
+
+- `main.py`：最早初始化；启动分段打点同步写入运行日志（临时日志每次
+  启动被覆写，运行日志轮转保留可跨次对账）；崩溃摘要、GUI 启动失败、
+  预检阻断、index.html 缺失、退出清理异常均留痕。
+- `WebApiBase`：统一包装 15 个 mixin 的全部公开 js_api 方法，记方法名 /
+  耗时 / 结果 / 参数摘要（只记类型与长度，敏感值打码）；成功为 DEBUG、
+  业务失败与 >1s 慢调用提为 WARNING；异常记 complete traceback 后原样上抛。
+  `take_events / perf_poll / get_state` 成功时不记，避免轮询刷爆日志。
+- `_push_status` 的 err / warn / alert 自动落盘（同类 2s 节流）；事件总线
+  积压丢行、后台线程启动 / 去重 / 收尾也留痕。
+- 业务埋点：截图双通道降级与坏图原因、MF 录制启动 / 麦克风真实格式 /
+  带声降级 / 每个会话成败 / finalize 超时→屏障→捞回→发布全阶段、logcat
+  起停与重连结局、投屏帧服务降级与播放器启动失败、更新源拒绝与网络失败、
+  adb server 自愈决策（含被录屏在途守卫挡下的情况）。
+- 前端：`window.onerror` / `unhandledrejection` / `callApi` 失败 / 事件
+  处理器异常统一上报到运行日志（前后端双层 2s 节流，上报失败绝不干扰业务）。
+- 设置 → 关于页新增「运行日志」行与「打开目录」按钮，新增后端
+  `runtime_log_info / open_log_dir / report_frontend_log`，用户可直接把
+  `runtime.log` 发回排查。
+
+### 三、验证与守卫
+
+- 新增 21 例（基础设施 10 + 后端埋点 11），覆盖脱敏（含 traceback）、
+  目录回退、幂等、API 异常与凭据、状态节流、总线背压、前端上报去重、
+  日志目录入口。
+- 全量测试、ruff / pyflakes / node --check / py_compile 见提交前记录。
+- 版本按工具递增；README「常见问题」新增第 8 条说明日志位置与用法；
+  `.gitignore` 忽略 `logs/` 运行产物。

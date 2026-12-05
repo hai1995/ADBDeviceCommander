@@ -1,6 +1,9 @@
 """backend.controllers.settings —— 设置 / adb 状态 / Wi-Fi 无线调试"""
 
 import contextlib
+import sys
+import threading
+import time
 
 from backend.controller import (
     MAX_ADB_DIRS,
@@ -18,9 +21,16 @@ from backend.controller import (
     subprocess,
     wifi,
 )
+from core import runtime_log as _rlog
 from core import win_theme
 from core.devices import parse_devices
-from core.longpath import path_exists, path_isfile
+from core.longpath import long_path, path_exists, path_isfile
+
+# 前端上报节流：同一句错误 2s 内只落一条。前端事件处理器（尤其事件分发
+# safeHandleEvent）可能在坏数据洪流里每 400ms 抛一次，不节流会把真正的
+# 第一条错误冲掉，也让日志文件无谓膨胀。
+_FRONTEND_LOG_LAST = {}
+_FRONTEND_LOG_LOCK = threading.Lock()
 
 
 def _adb_path_key(path):
@@ -278,6 +288,61 @@ class SettingsMixin:
             "save_dir_effective": eff,
             "note": note,
         }
+
+    def runtime_log_info(self):
+        """运行日志的位置（设置→关于页展示，便于用户把日志发回来排查）。"""
+        path = _rlog.log_path() or ""
+        return {
+            "ok": bool(path),
+            "path": path,
+            "dir": os.path.dirname(path) if path else "",
+        }
+
+    def open_log_dir(self):
+        """在系统文件管理器打开运行日志目录（找不到日志时返回失败原因）。"""
+        path = _rlog.log_path() or ""
+        d = os.path.dirname(path) if path else ""
+        if not d or not os.path.isdir(long_path(d)):
+            self._push_status("err", "⚠ 运行日志尚未生成，无法打开目录")
+            return {"ok": False, "reason": "no_log_dir", "path": d}
+        try:
+            if sys.platform.startswith("win"):
+                os.startfile(d)
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", d])
+            else:
+                subprocess.Popen(["xdg-open", d])
+            return {"ok": True, "path": d}
+        except Exception as ex:  # noqa: BLE001  打开失败只回原因，不影响主流程
+            _rlog.error("runtime_log", ex, scope_detail="open_dir", path=d)
+            self._push_status("err", f"⚠ 无法打开运行日志目录：{ex}")
+            return {"ok": False, "reason": "open_failed", "text": str(ex)}
+
+    def report_frontend_log(self, level, message, extra=None):
+        """前端 JS 异常上报（window.onerror / unhandledrejection / 调用失败）。
+
+        这是「界面没反应但后端一切正常」类问题的唯一证据来源：WebView2 的
+        控制台用户看不到，不落盘就只能让用户描述现象猜。上报内容一律视为
+        不可信输入：限长、限字段数、统一脱敏后再写。
+        """
+        lv = str(level or "error").lower()
+        if lv not in ("debug", "info", "warn", "error"):
+            lv = "error"
+        text = _rlog.redact(message, limit=400)
+        now = time.monotonic()
+        key = (lv, text[:120])
+        with _FRONTEND_LOG_LOCK:
+            if now - _FRONTEND_LOG_LAST.get(key, 0.0) < 2.0:
+                return {"ok": True, "dedup": True}
+            _FRONTEND_LOG_LAST[key] = now
+            if len(_FRONTEND_LOG_LAST) > 500:
+                _FRONTEND_LOG_LAST.clear()
+        fields = {}
+        if isinstance(extra, dict):
+            for k in list(extra)[:10]:
+                fields[_rlog.redact(k, 40)] = _rlog.redact(extra[k], limit=120)
+        _rlog.event("frontend", "report", level=lv, message=text, **fields)
+        return {"ok": True}
 
     def adb_status(self):
         """adb 可用性（路径 / 版本），about 页配置后即时刷新用。"""

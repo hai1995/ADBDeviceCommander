@@ -21,7 +21,10 @@ logcat 的一个 append 事件可携带数百行日志，若只按条数限流�
   take / 积压裁剪不再对同一个事件反复解析 payload。
 """
 import threading
+import time
 from collections import deque
+
+from core import runtime_log as _rlog
 
 
 def _payload_lines(ev):
@@ -137,3 +140,13 @@ class BackendBus:
         if carry:
             self._events.extendleft(reversed(carry))
         self._buf_lines -= dropped
+        if dropped:
+            # 积压丢行是「界面卡住 / 日志不全」的直接原因，必须能在日志里
+            # 查到，否则用户只会说「抓的日志缺了一段」。5s 节流：洪峰期间
+            # 每帧 push 都记一遍会反过来把总线拖慢。
+            now = time.monotonic()
+            if now - getattr(self, "_trim_log_ts", 0.0) >= 5.0:
+                self._trim_log_ts = now
+                _rlog.event("bus", "backpressure", level="WARNING",
+                            dropped_lines=dropped, pending=self._buf_lines,
+                            limit=self.max_pending_lines)

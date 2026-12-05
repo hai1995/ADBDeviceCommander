@@ -27,6 +27,7 @@ import time
 import zipfile
 
 from backend.screen_service import device_present
+from core import runtime_log as _rlog
 from core.constants import (
     LOGCAT_CAP_HOLE_WARN_S,
     LOGCAT_CAP_REBOOT_UPTIME_SLACK_S,
@@ -249,12 +250,17 @@ class LogcatMonitor:
         """
         with self._lock:
             if self._running.get(serial):
+                _rlog.event("logcat", "monitor_dup", level="DEBUG", serial=serial)
                 return False
             self._running[serial] = True
             stop_ev = threading.Event()
             self._stops[serial] = stop_ev
             self._stopreq.discard(serial)
         levels = set("VDIWEF") if level_filter is None else set(level_filter)
+        _rlog.event("logcat", "monitor_start", serial=serial,
+                    buffers=",".join(buffers or ["main"]),
+                    levels="".join(sorted(levels)), keyword=keyword or "",
+                    only_exc=bool(only_exc))
         threading.Thread(
             target=self._worker,
             args=(serial, list(buffers or ["main"]),
@@ -279,7 +285,9 @@ class LogcatMonitor:
         # 故这里主动终止子进程，把阻塞的读循环放出来。
         if proc is not None:
             _terminate(proc)
-        return bool(ev is not None or proc is not None)
+        active = bool(ev is not None or proc is not None)
+        _rlog.event("logcat", "monitor_stop", serial=serial, active=active)
+        return active
 
     def stop_all(self):
         with self._lock:
@@ -739,6 +747,9 @@ class LogcatCapture:
             target=self._worker,
             args=(serial, path, list(buffers or ["main"]), levels),
             daemon=True, name=f"logcat-cap-{serial}").start()
+        _rlog.event("logcat", "capture_start", serial=serial, path=path,
+                    levels=("ALL" if levels is None
+                            else "".join(sorted(levels)) or "NONE"))
         return True
 
     def stop(self, serial, zip_on_stop=True):
@@ -760,6 +771,8 @@ class LogcatCapture:
         if wake is not None:
             wake.set()
         # 收尾由 _worker finally 统一处理（决定是否打包末段）
+        _rlog.event("logcat", "capture_stop", serial=serial,
+                    zip_on_stop=bool(zip_on_stop))
         return True
 
     def stop_all(self, zip_on_stop=True):
@@ -801,16 +814,23 @@ class LogcatCapture:
         deadline = time.time() + LOGCAT_CAP_RECONNECT_MAX_S
         with self._lock:
             wake = self._reconn_wake.setdefault(serial, threading.Event())
+        _rlog.event("logcat", "reconnect_wait", serial=serial,
+                    path=self._files.get(serial, ""),
+                    budget_s=LOGCAT_CAP_RECONNECT_MAX_S)
         while True:
             with self._lock:
                 if serial in self._stopreq:
+                    _rlog.event("logcat", "reconnect_stopped", serial=serial)
                     return "stopped"
             # device_present 异常（adb 缺失/无响应）一律视为「还没回来」，继续等；
             # 它只做 get-state 探测，不会外抛。
             with contextlib.suppress(Exception):
                 if device_present(self.adb_path, serial):
+                    _rlog.event("logcat", "reconnect_ok", serial=serial)
                     return "ok"
             if time.time() >= deadline:
+                _rlog.event("logcat", "reconnect_timeout", level="WARNING",
+                            serial=serial)
                 return "timeout"
             # 用 Event 而不是 sleep：stop() 会立刻 set，停抓取不必等满一个轮询间隔。
             # 复查 _stopreq 与 wake.clear() 必须在**同一把锁**内：stop() 在锁内 add

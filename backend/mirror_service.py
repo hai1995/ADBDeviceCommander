@@ -39,6 +39,7 @@ from urllib.parse import parse_qs, quote
 
 from backend.device_proc import kill_device_process
 from core import imgbytes
+from core import runtime_log as _rlog
 from core.constants import no_window_flags
 from core.longpath import path_isdir, path_isfile
 
@@ -329,6 +330,8 @@ class PipeMirror:
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE, creationflags=no_window_flags())
         except Exception as e:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
+            _rlog.error("mirror", e, scope_detail="player_start",
+                        serial=self.serial, player=self.player_exe)
             return False, f"播放器启动失败：{e}"
         # 必须有人把 stderr 读走：管道容量只有 64KB，mpv / vlc 这类会持续
         # 打日志的播放器写满之后就会**阻塞在写日志上**，随之不再消费 stdin，
@@ -625,12 +628,16 @@ class FrameServer:
             try:
                 server_cls, handler_factory = _ThreadingFrameServer, _make_handler
                 if server_cls is None or handler_factory is None:
+                    _rlog.event("mirror", "frame_http_unavailable",
+                                level="WARNING", reason="http.server 缺失")
                     return 0   # 环境缺 http.server：降级，绝不抛异常到 UI
                 self._httpd = server_cls(("127.0.0.1", 0), handler_factory(self))
                 self._port = self._httpd.server_address[1]
-            except Exception:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
+            except Exception as ex:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
+                _rlog.error("mirror", ex, scope_detail="frame_http_start")
                 self._httpd = None
                 return 0
+            _rlog.event("mirror", "frame_http_started", port=self._port)
             self._thread = threading.Thread(
                 target=self._httpd.serve_forever, daemon=True, name="mirror-frame-http")
             self._thread.start()

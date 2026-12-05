@@ -50,3 +50,6 @@ tests/frontend/node_modules/
 # coverage.py 的数据文件（本地跑覆盖率用，不该进版本库）
 .coverage
 .coverage.*
+
+# 运行期日志（core/runtime_log.py 落盘，用户现场排障用，不是源码）
+logs/

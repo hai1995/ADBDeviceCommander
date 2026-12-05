@@ -186,6 +186,7 @@
     aboutAdbBrowse: $("about-adb-browse"),
     aboutCmdTimeout: $("about-cmd-timeout"),
     aboutConfigPath: $("about-config-path"),
+    aboutLogPath: $("about-log-path"), aboutLogOpen: $("about-log-open"),
     // 配置页（设置 tab）：全局保存目录 + 自动打开总闸
     configDir: $("config-dir"), configDirPick: $("config-dir-pick"),
     configDirOpen: $("config-dir-open"),
@@ -1007,11 +1008,31 @@
        报错，还会提前解锁按钮；后端各步有界、promise 必然落定，不怕等。 */
   const API_TIMEOUT_S = 15;
 
+  /* 前端异常上报：WebView2 的控制台用户看不到，「点了没反应」在后端日志里
+     也毫无痕迹，只有把 JS 异常写进统一运行日志才能串起完整时间线。
+     两层节流（前端 2s + 后端 2s）防止坏数据洪流把日志刷爆。
+     刻意不走 callApi：callApi 自己的失败也要上报，走它会形成递归。 */
+  const _feLogLast = Object.create(null);
+  function reportFrontend(level, message, extra) {
+    try {
+      if (!api || typeof api.report_frontend_log !== "function") return;
+      const msg = String(message || "");
+      const key = level + "|" + msg.slice(0, 120);
+      const now = Date.now();
+      if (now - (_feLogLast[key] || 0) < 2000) return;
+      _feLogLast[key] = now;
+      const p = api.report_frontend_log(level, msg, extra || {});
+      if (p && typeof p.catch === "function") p.catch(() => {});
+    } catch (_) { /* 上报失败绝不能反过来干扰业务 */ }
+  }
+
   async function callApi(promise, timeout = API_TIMEOUT_S) {
     if (timeout === 0) {
       try { return await promise; }
       catch (e) {
-        pushStatus("err", "调用后端失败：" + (e && e.message ? e.message : e));
+        const msg = e && e.message ? e.message : String(e);
+        pushStatus("err", "调用后端失败：" + msg);
+        reportFrontend("error", "callApi failed", { error: msg, timeout: 0 });
         return null;
       }
     }
@@ -1022,7 +1043,9 @@
     try {
       return await Promise.race([promise, timeoutPromise]);
     } catch (e) {
-      pushStatus("err", "调用后端失败：" + (e && e.message ? e.message : e));
+      const msg = e && e.message ? e.message : String(e);
+      pushStatus("err", "调用后端失败：" + msg);
+      reportFrontend("error", "callApi failed", { error: msg, timeout: timeout });
       return null;
     } finally {
       clearTimeout(timer);
@@ -1380,6 +1403,7 @@
       if (_evErrNotified[kind]) return;
       _evErrNotified[kind] = true;
       const msg = (e && e.message) ? e.message : String(e);
+      reportFrontend("error", "event handler failed", { kind: kind, error: msg });
       try {
         pushStatus("err", "事件处理失败（" + kind + "）：" + msg
           + " —— 已跳过该事件，后续事件继续处理");
@@ -1528,6 +1552,19 @@
       els.overlay.classList.add("hidden");
     }
     api = window.pywebview.api;
+    // 全局 JS 异常 / 未处理 Promise 拒绝：界面「点了没反应」时唯一的证据来源。
+    // 只装一次，且只上报、不改变默认处理（浏览器控制台仍可看到）。
+    window.addEventListener("error", (e) => {
+      reportFrontend("error", e.message || "script error", {
+        source: e.filename || "", line: e.lineno || 0, col: e.colno || 0,
+      });
+    });
+    window.addEventListener("unhandledrejection", (e) => {
+      const reason = e && e.reason;
+      reportFrontend("error",
+        reason && reason.message ? reason.message : String(reason),
+        { kind: "unhandledrejection" });
+    });
     bindUI();
     /* 事件轮询与「booted 5s 兜底」必须先于任何一次初始化调用就位：它们是整个
        界面唯一的两条自愈通道。放在初始化之后时，只要其中一步抛异常 / 不返回，
@@ -1552,8 +1589,10 @@
       }
     } catch (e) {
       // 兜底：宁可给出「启动失败 + 真实原因」，也不能安静地停在「连接中…」
+      const msg = e && e.message ? e.message : String(e);
       setPill("启动失败", "err");
-      pushStatus("err", "启动初始化失败：" + (e && e.message ? e.message : e));
+      pushStatus("err", "启动初始化失败：" + msg);
+      reportFrontend("error", "boot failed", { error: msg });
     }
   }
 
@@ -1647,6 +1686,9 @@
       els.aboutConfigPath.textContent = p.config_path;
       els.aboutConfigPath.title = p.config_path;
     }
+    // 运行日志位置只查一次：onAbout 会被设备变化事件反复调用，那里查会
+    // 把 take_events 通道塞满无谓的 API 往返。
+    loadRuntimeLogInfo();
     // 保存目录失效回退：配置里的绝对路径在本机不存在 → 已改用默认目录。
     // 配置文件里的原值保持不动（那是源机器上的正确路径）。
     if (p.save_dir_note) pushStatus("warn", "⚠ " + p.save_dir_note);
@@ -9377,6 +9419,17 @@
     }
   }
 
+  let _runtimeLogInfoLoaded = false;
+  async function loadRuntimeLogInfo() {
+    if (_runtimeLogInfoLoaded || !els.aboutLogPath) return;
+    _runtimeLogInfoLoaded = true;
+    const res = await callApi(api.runtime_log_info());
+    if (res && res.ok && res.path) {
+      els.aboutLogPath.textContent = res.path;
+      els.aboutLogPath.title = res.path;
+    }
+  }
+
   function onAbout(p) {
     if (p && p.version) els.aboutVer.textContent = p.version;
     if (p && p.adb) els.aboutAdb.textContent = p.adb;
@@ -11450,6 +11503,12 @@
           return;
         }
         callApi(api.open_save_dir(dir));
+      });
+    }
+    // 关于页「运行日志→打开目录」：用户反馈问题时把 runtime.log 一起发回
+    if (els.aboutLogOpen) {
+      els.aboutLogOpen.addEventListener("click", () => {
+        callApi(api.open_log_dir());
       });
     }
     // ---- 关于页 adb 多路径下拉 ----

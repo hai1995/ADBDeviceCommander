@@ -1104,6 +1104,15 @@
             把它拷到另一台电脑的同位置即可同步设置；若其中的保存目录在本机不存在，
             程序会自动改用默认目录并提示，文件里的原值保持不变。
           </div>
+          <div class="about-row adb-cfg"><span>运行日志</span>
+            <b id="about-log-path" class="cfg-path" title="运行日志的绝对路径（含启动 / 业务 / 前端异常）">—</b>
+            <button id="about-log-open" class="btn tiny" type="button" data-icon="folder"
+                    title="在系统文件管理器中打开运行日志所在目录">打开目录</button>
+          </div>
+          <div class="about-note">
+            运行日志记录启动各阶段、每次操作的结果与耗时、被程序主动降级 / 拒绝的动作，
+            以及界面抛出的异常。反馈问题时请把这里打开的 <code>runtime.log</code> 一并发回。
+          </div>
           <div class="about-row"><span>快捷命令数</span><b id="about-cmd">—</b></div>
           <div class="about-row"><span>在线设备</span><b id="about-dev">—</b></div>
           <div class="about-row"><span>架构</span><b>pywebview + backend/* + core/*（纯逻辑）</b></div>

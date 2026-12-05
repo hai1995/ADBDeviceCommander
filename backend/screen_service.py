@@ -25,6 +25,7 @@ import time
 
 from backend.device_proc import kill_device_process
 from core import imgbytes
+from core import runtime_log as _rlog
 from core.constants import (
     REC_MAX_SEGMENTS,
     REC_MAX_TOLERANCE_S,
@@ -267,21 +268,36 @@ class ScreenCapturer:
         if data:
             clean, kind, err = ScreenCapturer._validate(data)
             if not err:
-                return ScreenCapturer._save(out, clean, kind), None
+                saved = ScreenCapturer._save(out, clean, kind)
+                _rlog.event("screen", "shot_done", serial=serial,
+                            path=saved, bytes=len(clean), channel="exec-out")
+                return saved, None
             why = err          # 坏图的原因要留住，最后原样告诉用户
+            _rlog.event("screen", "shot_invalid", level="WARNING",
+                        serial=serial, reason=why, channel="exec-out")
+        else:
+            _rlog.event("screen", "exec_out_failed", level="DEBUG",
+                        serial=serial, reason=why)
 
         # 先确认 shell 通道本身可用：车机要密码时，再试任何 adb 命令都只是
         # 「没有输出」，反而把真正的原因（要授权）淹没在一串重试里。
         state, detail = ScreenCapturer._probe_shell(adb, serial)
         if state != "ok":
+            _rlog.event("screen", "shell_blocked", level="WARNING",
+                        serial=serial, state=state, detail=detail or why)
             return None, _shell_blocked_text(state, detail or why, serial)
 
         data, pull_why = ScreenCapturer._pull_capture(adb, serial, out)
         if data:
             clean, kind, err = ScreenCapturer._validate(data)
             if not err:
-                return ScreenCapturer._save(out, clean, kind), None
+                saved = ScreenCapturer._save(out, clean, kind)
+                _rlog.event("screen", "shot_done", serial=serial,
+                            path=saved, bytes=len(clean), channel="pull")
+                return saved, None
             pull_why = err
+        _rlog.event("screen", "shot_failed", level="WARNING", serial=serial,
+                    exec_out_reason=why, pull_reason=pull_why)
         return None, ("两条取图通道都没成功：exec-out 报「{}」；"
                       "设备端落盘再 pull 报「{}」".format(why, pull_why))
     @staticmethod

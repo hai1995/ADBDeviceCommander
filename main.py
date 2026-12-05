@@ -25,6 +25,13 @@ import time
 # 发生在 main() 之前，原来的计时从 main() 起算会把这一段漏掉（实测 0.2s+）。
 _MODULE_T0 = time.perf_counter()
 
+# 运行日志必须最早初始化：启动期任何一步（含 PATH 同步 / 预检 / GUI 初始化）
+# 都可能出问题，日志没就绪就只能留一句用户看不懂的弹窗。core.runtime_log 只
+# 依赖标准库、初始化全程吞异常，放在这里不会拖慢启动，也不会因只读目录崩掉。
+from core import runtime_log as _rlog
+
+_RLOG_PATH = _rlog.setup(stderr=not getattr(sys, "frozen", False))
+
 import contextlib
 
 from backend.controller import WebApi
@@ -100,6 +107,7 @@ def _resolve_index_url():
     # 窗口可能显示空白」，而文件其实好好地在那儿。
     if not path_isfile(index):
         print(f"[main] 警告：未找到 {index}，窗口可能显示空白（前端尚未就绪）。", file=sys.stderr)
+        _rlog.event("boot", "index_missing", level="WARNING", path=index)
     return Path(index).resolve().as_uri()
 
 
@@ -338,6 +346,12 @@ def _write_crash_log(title, exc_type, exc, tb):
                       errors="backslashreplace") as f:
                 f.write(text)
             _prune_crash_logs(d)
+            # 统一日志里留一条可检索摘要：崩溃详情仍在 crash_*.log（含完整
+            # traceback），这里只串时间线，避免同一堆栈在两个文件里各存一份。
+            _rlog.event(
+                "crash", "written", level="ERROR", title=title, path=path,
+                exc_type=getattr(exc_type, "__name__", str(exc_type)),
+                message=_rlog.redact(exc, limit=200))
             return path
         except Exception:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
             continue
@@ -401,6 +415,9 @@ def _preflight():
     problems = [p for p in problems if p.blocking]
     if not problems:
         return
+    _rlog.event("boot", "preflight_blocked", level="ERROR",
+                count=len(problems),
+                problems="; ".join(f"{p.name}: {p.detail}" for p in problems))
     lines = ["检测到以下问题，请处理后重新运行本程序："]
     for p in problems:
         lines.append(f"• {p.name}\n  {p.detail}\n  → {p.fix}")
@@ -431,12 +448,17 @@ def _make_boot_mark(t0):
     """返回启动分段打点函数：同一行既写 stderr（源码跑可见）也追加到日志
     文件——--windowed 打包的 exe 没有控制台，用户只能从文件里读这份分段。"""
     def mark(tag):
-        line = f"[boot {time.perf_counter() - t0:5.2f}s] {tag}"
+        elapsed = time.perf_counter() - t0
+        line = f"[boot {elapsed:5.2f}s] {tag}"
         with contextlib.suppress(Exception):
             print(line, file=sys.stderr, flush=True)
         with contextlib.suppress(Exception):
             with open(long_path(_boot_timing_path()), "a", encoding="utf-8") as f:
                 f.write(line + "\n")
+        # 同一打点写进统一运行日志：adbdc_boot_timing.log 在临时目录且每次
+        # 启动被覆写，用户反馈「上次慢」时那份证据已经没了；运行日志轮转保留，
+        # 还能和后续业务事件（booted / 截图 / 录屏）串在同一条时间线上。
+        _rlog.event("boot", "mark", tag=tag, elapsed_s=round(elapsed, 3))
     return mark
 
 
@@ -684,6 +706,9 @@ def _report_gui_init_failure(exc):
     with contextlib.suppress(Exception):
         with open(long_path(_boot_timing_path()), "a", encoding="utf-8") as f:
             f.write(f"[启动失败] {type(exc).__name__}: {exc}\n")
+    _rlog.event("boot", "failed", level="ERROR",
+                exc_type=type(exc).__name__, message=_rlog.redact(exc, limit=200),
+                crash_log=log or "")
     with contextlib.suppress(Exception):
         _show_native_error("ADB 设备指令台 · 启动失败", lines)
 
@@ -827,6 +852,9 @@ def _launch(args, api, url, _T0=None):
             api.shutdown()
         except Exception as ex:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
             print(f"[main] 退出清理异常：{ex}", file=sys.stderr)
+            _rlog.event("runtime", "shutdown_failed", level="ERROR",
+                        message=_rlog.redact(ex, limit=200))
+        _rlog.event("runtime", "exited", pid=os.getpid())
     return window
 
 

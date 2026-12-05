@@ -23,6 +23,8 @@ import contextlib
 import json
 import re
 
+from core import runtime_log as _rlog
+
 # 更新源：**静态文件优先，API 兜底**。
 #
 # 为什么不一上来就打 API：GitHub 的匿名 REST 接口限流是 **60 次/小时/IP**。
@@ -369,6 +371,8 @@ def check(current: str, feed=None, opener=None, timeout: int = TIMEOUT) -> dict:
     # 错误通道（自动检查静默、手动检查显示），绝不发出任何危险请求。
     unsafe = [f for f in feeds if not feed_url_allowed(f)]
     if unsafe:
+        _rlog.event("update", "feed_rejected", level="WARNING",
+                    host=_host(unsafe[0]))
         return {"status": "error", "current": current or "", "feed": unsafe[0],
                 "version": "", "notes": "", "url": "", "asset": {},
                 "error": ("更新源地址不安全，已拒绝访问：{}（只允许 http/https，"
@@ -404,6 +408,7 @@ def _check_one(current: str, feed: str, opener, timeout: int) -> dict:
     try:
         code, body = opener(feed, timeout)
     except Exception as e:                      # 任何网络异常都要翻译成人话  # noqa: BLE001
+        _rlog.error("update", e, scope_detail="fetch", host=_host(feed))
         out["error"] = ("检查更新失败：连不上 {}（{}）。若这台机器在内网，"
                         "可在 config.json 里把 update_feed 改成内网可访问的版本地址。".format(_host(feed), e))
         return out
@@ -413,6 +418,8 @@ def _check_one(current: str, feed: str, opener, timeout: int) -> dict:
                         "首次发版后这里就能查到版本了。")
         return out
     if code in (403, 429):
+        _rlog.event("update", "http_rejected", level="WARNING",
+                    code=code, host=_host(feed))
         out["error"] = ("更新源暂时拒绝访问（HTTP {}，通常是接口调用次数用尽 —— "
                         "GitHub 匿名接口是 60 次/小时/IP，同一个公司出口 IP 下"
                         "多人共用会更快用完）。稍后再试，或把 update_feed 换成"

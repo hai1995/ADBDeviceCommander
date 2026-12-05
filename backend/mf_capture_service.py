@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 
+from core import runtime_log as _rlog
 from core.constants import no_window_flags, safe_name, unique_path
 from core.longpath import long_path, path_getsize, path_isfile
 from core.tmpfiles import MF_WORKDIR_PREFIX
@@ -472,7 +473,12 @@ class MFCaptureSession:
     def _finalize(self):
         """[多设备收尾根治 v31·阶段3] mark mic stop → finalize → barrier → publish。"""
         if not self._handle:
+            _rlog.event("mf", "finalize_skipped", level="WARNING",
+                        serial=getattr(self, "serial", ""),
+                        reason=self._error or "会话未创建")
             return [], self._error or "会话未创建"
+        _rlog.event("mf", "finalize_begin", serial=getattr(self, "serial", ""),
+                    stem=getattr(self, "stem", ""))
         with self._lock:
             with contextlib.suppress(Exception):
                 self.native.session_mark_mic_stop(self._handle)
@@ -518,8 +524,12 @@ class MFCaptureSession:
             # （overflow / Finalize 报错）task 已执行且失败，无需屏障兜底。
             if "MF worker 调用超时" in str(ex):
                 timed_out = True
+                _rlog.event("mf", "finalize_timeout", level="WARNING",
+                            serial=getattr(self, "serial", ""))
             else:
                 err = err or f"同源合成失败：{ex}"
+                _rlog.error("mf", ex, scope_detail="finalize",
+                            serial=getattr(self, "serial", ""))
         if timed_out:
             # [结构性根治 v33] finalize 超时后，旧实现投递 worker_barrier 等 task
             # 跑完。但屏障本身就是一次 worker.call，与卡住的 finalize 同在单 FIFO
@@ -543,8 +553,13 @@ class MFCaptureSession:
             else:
                 # 屏障超时/失败 = worker 可能被卡死的 native 调用占住；改用纯文件
                 # 系统轮询兜底，等待 finalize task 最终把 .tmp.mp4 改名落盘。
+                _rlog.event("mf", "finalize_barrier_timeout", level="WARNING",
+                            serial=getattr(self, "serial", ""))
                 recovered = self._wait_published_in_workdir(
                     self._recover_published_from_workdir, PUBLISH_POLL_EXTRA_S)
+            _rlog.event("mf", "finalize_recovered",
+                        level="INFO" if recovered else "WARNING",
+                        serial=getattr(self, "serial", ""), recovered=bool(recovered))
             if not recovered:
                 # [成片抢救 v34] 正式 .mp4 没出现，但 .tmp.mp4 可能已写完 moov
                 # （SinkWriter::Finalize 完成、只差 MoveFile 改名，而 worker 正卡在
@@ -571,6 +586,10 @@ class MFCaptureSession:
         # 把成品 copy 回用户保存目录。copy 失败或未落盘的产物不入列表并明确
         # 上报（work_dir 留待下次启动清理，返回 TEMP 路径没有意义），绝不误报成功。
         published, pub_err = self._publish_to_save_dir(paths)
+        _rlog.event("mf", "finalize_done",
+                    level="INFO" if published and not err else "WARNING",
+                    serial=getattr(self, "serial", ""),
+                    published=len(published), err=err or pub_err or "")
         err = err or pub_err
         # session_destroy 同样经 worker.call 投递，FIFO 保证它排在 finalize 之后，
         # finalize 执行时 handle 仍有效，无 use-after-free；worker 真挂死时 destroy
@@ -933,7 +952,12 @@ class MFCaptureService:
         由 controller 大声播报。详见 _start_mic_checked 的说明。
         """
         self.degrade_note = ""      # 每次启动都重置：不留上一次的降级说明
+        _rlog.event("mf", "start", serials=",".join(serials),
+                    with_audio=bool(with_audio), save_dir=save_dir,
+                    build_id=self.build_id)
         if not self.available:
+            _rlog.event("mf", "start_unavailable", level="ERROR",
+                        error=self.error or "同源录制不可用")
             return False, self.error or "同源录制不可用", {}
         worker = self.native.start_worker()
         mic_fmt = None
@@ -941,6 +965,10 @@ class MFCaptureService:
             mic_fmt, note = self._start_mic_checked(mic_endpoint)
             if note:
                 self.degrade_note = note
+                _rlog.event("mf", "audio_degraded", level="WARNING",
+                            reason=note, serials=",".join(serials))
+            else:
+                _rlog.event("mf", "audio_ready", mic_fmt=mic_fmt)
         # [EDR 误报缓解] 建系统 TEMP 工作目录：native 的所有 .tmp.mp4 写入、
         # 改名、取消删除都落这里，用户保存目录不再出现勒索特征文件操作。
         # 所有设备会话共享一个目录（stem 不同天然隔离）；收尾不删，留待下次
@@ -962,10 +990,15 @@ class MFCaptureService:
             ok, err = session.start()
             if ok:
                 started[s] = session
+                _rlog.event("mf", "session_started", serial=s, stem=stem,
+                            size=size or "", with_audio=bool(mic_fmt))
             else:
                 first_err = first_err or f"{s}：{err}"
+                _rlog.event("mf", "session_failed", level="WARNING",
+                            serial=s, stem=stem, reason=err)
                 session.cancel()
         if not started:
+            _rlog.event("mf", "start_failed", level="ERROR", reason=first_err)
             self._stop_mic()
             worker.stop()
             self.native.worker = None
@@ -974,6 +1007,8 @@ class MFCaptureService:
         with self._lock:
             self._sessions.update(started)
         firsts = {s: sess._tmp_first for s, sess in started.items()}
+        _rlog.event("mf", "start_done", count=len(started),
+                    degraded=bool(self.degrade_note))
         return True, "", firsts
 
     def stop_all(self):
@@ -1109,6 +1144,13 @@ class MFCaptureService:
         except Exception as ex:  # noqa: BLE001
             _drop_mic()
             return None, f"读取麦克风格式失败（{ex}），本次只录画面、不含声音"
+        # 记 native 回读的真实格式：4 声道 / 96kHz 阵列麦是否是「带声降级」的
+        # 根因，光看用户描述永远猜不出来，这一行能直接定性。
+        _rlog.event("mf", "mic_format",
+                    rate=mic_fmt[0] if isinstance(mic_fmt, (tuple, list)) and len(mic_fmt) >= 3 else "?",
+                    bits=mic_fmt[1] if isinstance(mic_fmt, (tuple, list)) and len(mic_fmt) >= 3 else "?",
+                    channels=mic_fmt[2] if isinstance(mic_fmt, (tuple, list)) and len(mic_fmt) >= 3 else "?",
+                    endpoint=bool(mic_endpoint))
         if (not isinstance(mic_fmt, (tuple, list)) or len(mic_fmt) != 3
                 or any(not isinstance(x, int) or x <= 0 for x in mic_fmt)):
             _drop_mic()

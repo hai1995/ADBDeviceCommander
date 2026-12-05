@@ -11,6 +11,8 @@ backend.workers —— 后台工作线程管理（去重 / 记档 / 优雅关闭
 import threading
 import time
 
+from core import runtime_log as _rlog
+
 
 class Workers:
     def __init__(self):
@@ -30,6 +32,10 @@ class Workers:
             if key is not None:
                 cur = self._named.get(key)
                 if cur is not None and cur.is_alive():
+                    # 去重命中往往是「用户连点两下」或「上一轮卡住」的信号，
+                    # 留一行 DEBUG，开 DEBUG 级别后能直接看到请求被合并了。
+                    _rlog.event("worker", "spawn_deduped", level="DEBUG",
+                                key=key, target=getattr(fn, "__name__", ""))
                     return cur
             t = threading.Thread(
                 target=fn, args=args, kwargs=kwargs,
@@ -39,6 +45,8 @@ class Workers:
             else:
                 self._anon.append(t)
             t.start()
+            _rlog.event("worker", "spawned", level="DEBUG", key=key or "",
+                        thread=t.name, target=getattr(fn, "__name__", ""))
             return t
 
     def _gc_locked(self):
@@ -84,6 +92,8 @@ class Workers:
         with self._lock:
             targets = list(self._named.values()) + list(self._anon)
         deadline = time.time() + timeout
+        _rlog.event("worker", "shutdown_begin", level="DEBUG",
+                    targets=len(targets), timeout_s=timeout)
         for t in targets:
             if not t.is_alive():
                 continue
@@ -91,4 +101,7 @@ class Workers:
             if remain <= 0:
                 break
             t.join(min(remain, 0.5))
-        return self.alive_count()
+        left = self.alive_count()
+        _rlog.event("worker", "shutdown_done", level="INFO" if left else "DEBUG",
+                    remaining=left, timeout_s=timeout)
+        return left

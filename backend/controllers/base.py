@@ -1,6 +1,9 @@
 """backend.controllers.base —— 共享状态 / 生命周期 / 事件桥 / 点击计数 / 手册"""
 
 import contextlib
+import functools
+import threading
+import time
 
 from backend.controller import (
     AppState,
@@ -26,9 +29,33 @@ from backend.controller import (
     resolve_save_dir,
     resource_path,
     save_click_deltas,
-    threading,
     tmpfiles,
 )
+from core import runtime_log as _rlog
+
+# 状态栏错误自动落日志的节流表：同一句错误 2 秒内只记一次。命令逐行刷
+# status 时若不节流，日志文件会被完全相同的句子淹没，反而盖住真正的第一条。
+_STATUS_LOG_LAST = {}
+_STATUS_LOG_LOCK = threading.Lock()
+
+
+def _log_status(type_, text, toast, alert, alert_title):
+    """把用户可见的错误 / 告警同步写进运行日志（info/ok 级不记）。"""
+    kind = str(type_ or "").lower()
+    severe = kind in ("err", "error", "fatal") or bool(alert)
+    if not severe and kind not in ("warn", "warning"):
+        return
+    now = time.monotonic()
+    key = (kind, str(text)[:120])
+    with _STATUS_LOG_LOCK:
+        if now - _STATUS_LOG_LAST.get(key, 0.0) < 2.0:
+            return
+        _STATUS_LOG_LAST[key] = now
+        if len(_STATUS_LOG_LAST) > 500:  # 长会话防止这张表本身无限增长
+            _STATUS_LOG_LAST.clear()
+    _rlog.event("ui", "status", level="ERROR" if severe else "WARNING",
+                type=kind, text=text, toast=bool(toast), alert=bool(alert),
+                title=alert_title or "")
 
 
 class WebApiBase:
@@ -168,6 +195,88 @@ class WebApiBase:
         self._update_last = None
         # 上次检查完成的时间戳（节流依据）。0 = 本会话还没查过。
         self._update_last_ts = 0.0
+        self._install_api_logging()
+
+    # 高频轮询方法：成功调用不记（只在出错 / 变慢时由包装器记录），
+    # 否则前端 400ms 一次 take_events + 1s 一次 perf_poll 会把日志刷爆。
+    _API_QUIET = frozenset({"take_events", "perf_poll", "get_state"})
+
+    def _install_api_logging(self):
+        """给全部公开 js_api 方法套一层可观测包装（幂等）。
+
+        为什么放在基类而不是每个 mixin 各写一遍：WebApi 由 15 个领域 mixin
+        组合而成，「每个功能页自己记日志」的方案在新增 mixin 时必漏。统一在
+        这里包一次，所有现有和将来的 API 自动纳入。
+        """
+        if getattr(self, "_api_logged", False):
+            return
+        self._api_logged = True
+        for name in dir(type(self)):
+            if name.startswith("_") or name in self._API_QUIET:
+                continue
+            try:
+                fn = getattr(self, name)
+            except Exception:  # noqa: BLE001  描述符取不到就跳过，不影响业务
+                continue
+            if not callable(fn) or getattr(fn, "_rlog_wrapped", False):
+                continue
+            try:
+                setattr(self, name, self._wrap_api(name, fn))
+            except Exception:  # noqa: BLE001  某些对象不允许写属性，跳过即可
+                continue
+
+    @staticmethod
+    def _api_arg_text(args, kwargs):
+        """参数摘要：只记类型和长度，字符串值脱敏后截断（base64 / 命令全文
+        都不进日志）。"""
+        def one(v):
+            if v is None or isinstance(v, (str, int, float, bool)):
+                return _rlog.redact(v, limit=60)
+            try:
+                return f"<{type(v).__name__} len={len(v)}>"
+            except Exception:  # noqa: BLE001
+                return f"<{type(v).__name__}>"
+        parts = [one(v) for v in args]
+        parts += [f"{_rlog.redact(k, 40)}={one(v)}" for k, v in kwargs.items()]
+        return " ".join(parts)
+
+    @staticmethod
+    def _api_result_text(res):
+        """返回值摘要：业务失败（ok=False / 带 reason）提为 WARNING。"""
+        if isinstance(res, dict):
+            fields = {}
+            if "ok" in res:
+                fields["ok"] = res["ok"]
+            reason = res.get("reason")
+            if reason:
+                fields["reason"] = _rlog.redact(reason, limit=80)
+            failed = res.get("ok") is False or bool(reason)
+            return fields, failed
+        return {"result_type": type(res).__name__}, False
+
+    def _wrap_api(self, name, fn):
+        @functools.wraps(fn)
+        def _call(*args, **kwargs):
+            t0 = time.perf_counter()
+            arg_text = self._api_arg_text(args, kwargs)
+            try:
+                res = fn(*args, **kwargs)
+            except Exception as exc:  # log + re-raise：保持原调用语义
+                _rlog.error("api", exc, method=name, args=arg_text)
+                raise
+            ms = (time.perf_counter() - t0) * 1000
+            fields, failed = self._api_result_text(res)
+            if name in self._API_QUIET and ms < 1000 and not failed:
+                return res
+            if ms >= 1000 or failed:
+                level = "WARNING"
+            else:
+                level = "DEBUG"
+            _rlog.event("api", "call", level=level, method=name,
+                        args=arg_text, ms=round(ms, 1), **fields)
+            return res
+        _call._rlog_wrapped = True
+        return _call
 
     def _has_inflight_adb_sessions(self):
         """是否有「长连接」adb 会话在跑：录屏 / 落盘抓取 / 实时监控。
@@ -618,6 +727,7 @@ class WebApiBase:
             payload["alert"] = True
             if alert_title:
                 payload["alert_title"] = alert_title
+        _log_status(type_, text, toast, alert, alert_title)
         self.bus.push("status", payload)
 
     def _push_toast(self, type_, text):

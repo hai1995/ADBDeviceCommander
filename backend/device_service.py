@@ -27,11 +27,11 @@ USB 设备也会周期性重枚举，`adb devices -l` 偶发返回空列表或�
     留在快照里（见 core.devices.plan_devices），卡片置灰、保留勾选，重连后
     自动恢复，不再「瞬间消失又出现」。
 """
-import contextlib
 import subprocess
 import threading
 import time
 
+from core import runtime_log as _rlog
 from core.constants import (
     ABSENT_STATE,
     DEVICE_POLL_TIMEOUT,
@@ -289,10 +289,15 @@ class DeviceManager:
             # 过去即可；若 server 真死了，录屏客户端本来也会一起退出并走收尾，
             # 那时会话已结束，下一轮失败就能正常自愈。
             # 注意这里不置 _heal_pending：等会话结束后仍要允许补上这次自愈。
+            _rlog.event("device", "heal_deferred", level="INFO",
+                        reason="inflight_sessions",
+                        fail_streak=self._fail_streak)
             heal_now = False
         if heal_now:
             with self._lock:
                 self._heal_pending = True
+            _rlog.event("device", "heal_start_server", level="WARNING",
+                        fail_streak=self._fail_streak, adb=adb)
             self._start_server(adb)
 
         had = self._had_devices
@@ -356,8 +361,14 @@ class DeviceManager:
     @staticmethod
     def _start_server(adb):
         """尝试拉起 adb server（自愈）；失败静默（下次轮询会再次尝试）。"""
-        with contextlib.suppress(Exception):
-            subprocess.run([adb, "start-server"], **adb_kwargs(8))  # noqa: PLW1510  失败不致命，调用方自行核对 returncode
+        try:
+            res = subprocess.run([adb, "start-server"], **adb_kwargs(8))  # noqa: PLW1510  失败不致命，调用方自行核对 returncode
+            code = getattr(res, "returncode", "?")
+            _rlog.event("device", "start_server_result",
+                        level="INFO" if code == 0 else "WARNING",
+                        returncode=code)
+        except Exception as ex:  # noqa: BLE001  失败不致命，调用方下一轮再试
+            _rlog.error("device", ex, scope_detail="start_server")
 
     def _inflight_blocks_heal(self):
         """是否有长连接会话在跑，从而必须暂缓 adb server 自愈。
