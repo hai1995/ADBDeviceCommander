@@ -26,13 +26,13 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 1 | 2026-12-05 |
-| 累计修复缺陷 | 1 个缺陷族（7 处正则锚点） | 2026-12-05 |
-| 累计修复提交 | 1（`d2f507a`） | 2026-12-05 |
-| 已完整审查模块 | 见下方矩阵 ✅/🔧 | — |
-| 待审查 / 部分审查模块 | 见下方矩阵 🔲/⚠️ | — |
+| 累计审查轮次 | 2（第2轮：P1 高风险未覆盖模块） | 2026-12-05 |
+| 累计修复缺陷 | 2（AUDIT-001 正则锚点族；AUDIT-002 MD5 非安全声明） | 2026-12-05 |
+| 累计修复提交 | `d2f507a`（正则加固）、`7f143b8`（建清单）、本轮 AUDIT-002 修复（见 git log 最新） | 2026-12-05 |
+| 已完整审查模块 | 见下方矩阵 ✅/🔧（本轮新增 5 个 P1 模块） | — |
+| 待审查 / 部分审查模块 | 见下方矩阵 🔲/⚠️（剩余 P2/P3） | — |
 | 最近一次全量测试 | 1982 passed / 1 skipped | 2026-12-05 |
-| 最近一次静态检查 | `ruff check .` 全绿 | 2026-12-05 |
+| 最近一次静态检查 | `ruff check .` 全绿；bandit P1 无中高危（MD5 B324 已消除） | 2026-12-05 |
 
 ---
 
@@ -49,13 +49,13 @@
 | `wireless.py` | 无线连接 / 地址校验 | 高 | 🔧 | 本轮修复 4 处正则锚点 |
 | `appmgr.py` | 应用管理命令 | 高 | 🔧 | 本轮修复 `_PKG_RE` 锚点 |
 | `monkey.py` | Monkey 测试命令 | 高 | 🔧 | 本轮修复 `_PKG_RE` 锚点 |
-| `clipboard.py` | 剪贴板 / 脚本拼接 | 中 | ⚠️ | 已看脚本拼接段（590-700），待通读全文 |
+| `clipboard.py` | 剪贴板 / 脚本拼接 | 中 | ✅ | 第2轮通读：PowerShell 单引号 doubling、AppleScript 反斜杠/双引号转义、全走 argv；PNG 解码有压缩炸弹上限+尺寸校验前置+filter 还原正确 |
 | `logcat.py` | 日志解析 / 时间 | 中 | 🔲 | 待排查 ReDoS、时间解析健壮性 |
 | `diag.py` | 诊断包收集写盘 | 中 | ⚠️ | 已看写盘段，待通读全文 |
 | `prefs.py` | 配置读写 / 反序列化 | 中 | ✅ | `json.load`，无危险反序列化 |
 | `runtime_log.py` | 日志脱敏 | 中 | ✅ | 覆盖 PAT/token/password/Bearer |
-| `apk.py` | APK 解析 | 中 | 🔲 | 待排查 zip 处理 / 路径穿越 |
-| `ui_dump.py` | UI XML 解析 | 中 | 🔲 | 待排查不可信 XML 解析 |
+| `apk.py` | APK 安装逻辑 | 中 | ✅ | 第2轮通读：纯参数拼装+输出解析，无 zip 解压/路径操作，成功判定不依赖 returncode |
+| `ui_dump.py` | UI XML 解析 | 中 | 🔧 | 第2轮通读：XML 有字节/节点/深度三闸+DOCTYPE 剥离；MD5 指纹改 `usedforsecurity=False` 消除唯一 HIGH 告警 |
 | `devices.py` / `devinfo.py` | 设备信息 | 低 | ⚠️ | 部分浏览，未系统审查 |
 | `builtin_commands.py` / `commands.py` | 内置命令定义 | 中 | 🔲 | 待审查 |
 | `filelock.py` / `tmpfiles.py` / `longpath.py` / `imgbytes.py` | 文件 / 路径工具 | 低 | 🔲 | 待审查 |
@@ -71,8 +71,8 @@
 | `controller.py` | 主控 / 退出判定 | 高 | 🔧 | 本轮修复 `_EXIT_RE` 锚点 |
 | `screen_service.py` | 截图 / 录屏 | 高 | ⚠️ | 已看 `rm -f` 段，待通读 |
 | `logcat_service.py` | 日志抓取 | 中 | 🔲 | 待深入审查 |
-| `scrcpy_service.py` | 投屏 | 中 | 🔲 | 待审查 |
-| `mirror_service.py` | 镜像 | 中 | 🔲 | 待审查 |
+| `scrcpy_service.py` | 投屏 | 中 | ✅ | 第2轮通读：argv 传序列号、日志名 `safe_name` 净化、启动/关闭竞态有锁与 `_pending`/`_spawning` 状态机 |
+| `mirror_service.py` | 镜像 | 中 | ✅ | 第2轮通读：进程调用全 argv、超时 kill 防孤儿；帧服务绑 127.0.0.1 且校验来源、URL 参数 quote |
 | `mf_capture_service.py` / `mf_native.py` | 录屏（MediaFoundation）| 中 | 🔲 | 待审查 |
 | `device_service.py` / `device_proc.py` | 设备管理 | 中 | 🔲 | 待审查 |
 | `audio_service.py` | 音频 | 低 | 🔲 | 待审查 |
@@ -107,8 +107,11 @@
 | 编号 | 缺陷描述 | 等级 | 影响 | 修复方式 | 提交 | 验证 | 日期 |
 |------|----------|------|------|----------|------|------|------|
 | AUDIT-001 | 7 处安全白名单正则以 `$` 结尾，存在尾部换行绕过 | 低（纵深防御）| 带换行包名/mDNS/主机名可拼进设备端 shell 或回写配置 | 统一 `$`→`\Z`，补 3 个回归测试文件 | `d2f507a` | 1982 passed / ruff 全绿 | 2026-12-05 |
+| AUDIT-002 | `core/ui_dump.py` MD5 未声明非安全用途，bandit 报 B324 HIGH | 提示（消除误报）| 静态扫描留 HIGH 告警、FIPS 环境可能拒绝 MD5，影响"无告警"标准 | 加 `usedforsecurity=False` + 注释，补指纹值锁定测试 | 见 git log 最新提交 | 指纹值不变 / 1982 passed / B324 消除 / ruff 全绿 | 2026-12-05 |
 
 > 缺陷族明细：`core/monkey.py`、`core/appmgr.py`、`backend/perf_service.py` 的 `_PKG_RE`；`core/wireless.py` 的 `_HOST_RE`/`_IPV6_CHARS_RE`/`_MDNS_NAME_RE`/IP 检测正则；`backend/controller.py` 的 `_EXIT_RE`。
+>
+> AUDIT-002 说明：MD5 仅用于 UI 界面去重指纹（非签名/校验/口令派生），Python 3.9+ 的 `usedforsecurity=False` 显式声明意图，不改变取值（样例指纹值已锁定）。
 
 ---
 
@@ -116,9 +119,9 @@
 
 按优先级排序，每轮聚焦 1-3 项，完成后更新本清单并推送。
 
-- [ ] **P1** 深入审查 `core/clipboard.py` 全文（脚本拼接是命令注入高发区）
-- [ ] **P1** 审查 `backend/scrcpy_service.py` / `mirror_service.py`（投屏/镜像进程调用）
-- [ ] **P1** 审查 `core/apk.py` / `ui_dump.py`（zip / XML 不可信输入解析）
+- [x] **P1** 深入审查 `core/clipboard.py` 全文 —— 第2轮完成，防护完善
+- [x] **P1** 审查 `backend/scrcpy_service.py` / `mirror_service.py` —— 第2轮完成，进程调用与帧服务安全
+- [x] **P1** 审查 `core/apk.py` / `ui_dump.py` —— 第2轮完成，XML 三闸防护；MD5 加固见 AUDIT-002
 - [ ] **P2** 审查 `backend/logcat_service.py` + `core/logcat.py`（ReDoS / 缓冲区健壮性）
 - [ ] **P2** 审查 `backend/mf_capture_service.py` / `mf_native.py`（录屏路径 / 进程）
 - [ ] **P2** 通读 `backend/screen_service.py` / `settings.py` / `commands.py` 剩余部分
@@ -134,6 +137,7 @@
 | 日期 | 轮次 | 更新内容 | 提交 |
 |------|------|----------|------|
 | 2026-12-05 | 1 | 建立清单；记录首轮审查（已覆盖命令执行/SSRF/路径/XSS/配置）与 AUDIT-001 修复 | `d2f507a` |
+| 2026-12-05 | 2 | P1 五模块（clipboard/scrcpy/mirror/apk/ui_dump）系统审查完成，均防护完善；修复 AUDIT-002（MD5 加 usedforsecurity=False）并补指纹锁定测试；更新矩阵/台账/待办 | 见 git log 最新提交 |
 
 ---
 

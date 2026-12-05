@@ -465,7 +465,12 @@ def hierarchy_fingerprint(xml_text):
             "1" if _attr_bool(a.get("selected")) else "0",
             "1" if _attr_bool(a.get("enabled")) else "0",
         )))
-    return hashlib.md5("\n".join(parts).encode("utf-8", "replace")).hexdigest()
+    # 仅用于判断两帧界面是否相同的去重指纹，不参与任何安全决策（非签名、
+    # 非校验、非口令派生）。显式 usedforsecurity=False 告知 bandit 与 FIPS
+    # 环境此处允许 MD5：值稳定且 32 位 hex 的格式不变，符合去重用途。
+    return hashlib.md5(
+        "\n".join(parts).encode("utf-8", "replace"), usedforsecurity=False,
+    ).hexdigest()
 
 
 def _dump_error_text(stdout, stderr):

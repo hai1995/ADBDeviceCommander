@@ -295,6 +295,12 @@ def test_hierarchy_fingerprint_stable_and_sensitive():
     fp2 = u.hierarchy_fingerprint(_xml())
     assert fp1 and len(fp1) == 32
     assert fp1 == fp2                       # 同一界面指纹稳定
+    # 指纹为 32 位 MD5 hex、非安全用途：usedforsecurity=False 只声明意图，
+    # 不改变取值。固定样例锁定预期值，未来误改成安全哈希会被这里拦下。
+    fixed = ('<hierarchy rotation="0"><node class="android.widget.Button" '
+             'text="OK" resource-id="com.x:id/btn" bounds="[0,0][100,50]" '
+             'clickable="true"/></hierarchy>')
+    assert u.hierarchy_fingerprint(fixed) == "0b9d76d59d8a991bec45593e4aaf3370"
     # 文案变化 → 指纹变化
     changed = u.hierarchy_fingerprint(_xml(text_child='text="另一个按钮" '
         'resource-id="com.x:id/btn" clickable="true"'))
