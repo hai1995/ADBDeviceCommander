@@ -68,7 +68,7 @@
       <button class="tab-btn" data-tab="perf">性能监控</button>
       <button class="tab-btn" data-tab="logcat">Logcat</button>
       <button class="tab-btn" data-tab="files">文件</button>
-      <button class="tab-btn" data-tab="about">关于</button>
+      <button class="tab-btn" data-tab="about">设置</button>
     </nav>
     <div class="pill idle" id="pill">连接中…</div>
     <!-- 主题切换（深 / 浅 / 随系统 三态）：落盘 config.json 的 theme，
@@ -255,6 +255,7 @@
           <div class="lc-card-h">落盘抓取<span class="lc-card-sub">CAPTURE · 写入本地 txt，可同时监控</span></div>
           <div class="lc-ctrls lc-cap">
             <label class="chk" title="勾选（默认开启）：点「停止抓取」时把这份 txt 打包成 zip（源 txt 清理）。抓取过程中不打包、不中断"><input type="checkbox" id="lc-cap-zipstop" checked>结束后打包 zip</label>
+            <label class="chk" title="需在「设置 → 配置」里先打开「自动打开」总闸才生效；勾选后抓取结束自动打开保存目录"><input type="checkbox" id="auto-open-capture">结束后打开文件夹</label>
             <button id="lc-cap-start" class="btn ok" disabled data-icon="play">开始抓取</button>
             <button id="lc-cap-stop" class="btn" disabled data-icon="stop">停止抓取</button>
             <span class="lc-status" id="lc-cap-status">空闲</span>
@@ -384,6 +385,7 @@
               <button id="tool-shot" class="btn accent" data-icon="camera">立即截图</button>
               <label class="chk"><input type="checkbox" id="shot-clipboard" checked>同步至粘贴板</label>
               <label class="chk"><input type="checkbox" id="shot-save-file" checked>自动保存文件</label>
+              <label class="chk" title="需在「设置 → 配置」里先打开「自动打开」总闸才生效；勾选后截图结束自动打开保存目录"><input type="checkbox" id="auto-open-shot">自动打开文件夹</label>
             </div>
             <ul class="tool-tips">
               <li>文件名形如 <code>screenshot_&lt;序列号&gt;_&lt;时间&gt;.png</code>，多台设备各存一张。</li>
@@ -454,6 +456,7 @@
                    录屏前备份原值并开启，停止录屏时自动恢复设备原设置。 -->
               <label class="chk"><input type="checkbox" id="rec-pointer-location" checked>指针位置（画面常驻准星，跟随触摸）</label>
               <label class="chk"><input type="checkbox" id="rec-show-touches" checked>触摸圆点（触摸时屏幕出圆点）</label>
+              <label class="chk" title="需在「设置 → 配置」里先打开「自动打开」总闸才生效；勾选后录制结束自动打开保存目录"><input type="checkbox" id="auto-open-rec">结束后打开文件夹</label>
             </div>
             <div class="tool-desc dim">logcat 走落盘抓取：<b>全部缓冲区</b>（main / system / events / crash / radio …）＋ <b>全部级别</b>（V/D/I/W/E/F），不做任何过滤与截断，结束录制时随视频一并打包（若勾选压缩）。<b>电脑麦克风</b>录的是<b>本机麦克风</b>的说话声，不是电脑正在播放的声音（系统声音回环暂不支持），使用<b>系统默认输入设备</b>；仅 Windows 可用。<b>桌面程序不会弹出「允许访问麦克风」的申请窗口，这是正常的</b>（那是应用商店应用的机制）——只需确认系统「隐私和安全性 → 麦克风 → 让桌面应用访问麦克风」总开关为开。<b>若录出的视频没有声音</b>，最常见原因是默认输入设备被<b>虚拟麦克风</b>（钉钉、EV录屏等软件会创建）占用，请到系统「声音设置 → 输入」把真实麦克风设为默认；画面与麦克风语音由 Windows 系统媒体基础（Media Foundation）同源合成，<b>无需安装 ffmpeg</b>；录屏依赖随包的 native 录制组件，仅在 Windows 上可用，组件缺失时程序会明确报错。指针位置 / 触摸圆点为设备系统 overlay（settings put system pointer_location / show_touches），停止录屏时自动恢复设备原设置。取消录制 = 停止并删除本次已产生的文件（不打包）。</div>
             <!-- 录制时长 / 自动续流说明（常驻，放在操作区块**下方**）：
@@ -705,6 +708,7 @@
             <div class="tool-row">
               <button id="diag-collect" class="btn accent" data-icon="download" disabled>收集诊断包</button>
               <label class="chk"><input type="checkbox" id="diag-logcat" checked>含 logcat 尾部</label>
+              <label class="chk" title="需在「设置 → 配置」里先打开「自动打开」总闸才生效；勾选后收集结束自动打开保存目录"><input type="checkbox" id="auto-open-diag">收集后打开文件夹</label>
               <select id="diag-lines" class="inp sel-inp" title="logcat 只取最后 N 行（越大越慢，5 万行约 7 MB）">
                 <option value="1000">1000 行</option>
                 <option value="2000" selected>2000 行</option>
@@ -972,6 +976,7 @@
             <label class="chk"><input type="checkbox" id="file-sel-all">全选</label>
             <button id="file-batch-dl" class="btn" disabled data-icon="download">下载选中</button>
             <button id="file-batch-del" class="btn" disabled data-icon="trash">删除选中</button>
+            <label class="chk" title="需在「设置 → 配置」里先打开「自动打开」总闸才生效；勾选后下载完成自动打开保存目录"><input type="checkbox" id="auto-open-download">下载后打开文件夹</label>
             <span id="file-sel-count" class="dim">已选 0 项</span>
           </div>
           <!-- 上传队列：每项一条进度条，失败/完成项可点击重试/移除。
@@ -1011,8 +1016,40 @@
       <!-- ============ 关于 ============ -->
       <section class="tab" data-tab="about">
         <div class="about-subtabs">
-          <button class="about-subtab active" data-about-tab="overview">概览</button>
+          <button class="about-subtab active" data-about-tab="overview">关于</button>
+          <button class="about-subtab" data-about-tab="config" data-icon="settings">配置</button>
           <button class="about-subtab" data-about-tab="manual" data-icon="book">使用说明</button>
+        </div>
+        <!-- 配置页：全局文件路径 + 全局自动打开开关（总闸）。与工具/Logcat/文件
+             三页的保存目录输入框实时镜像，同属一份 config.json 的 save_dir。 -->
+        <div class="about-pane" data-about-pane="config" hidden>
+          <div class="about">
+            <h2>配置</h2>
+            <div class="about-row"><span>保存目录</span>
+              <div class="cfg-save-dir">
+                <input id="config-dir" type="text" class="inp grow" placeholder="全局保存目录（截图 / 录屏 / 下载 / 抓取 / 诊断包）"
+                       title="全局保存目录：与「工具」「Logcat」「文件」页的输入框实时同步，改一处四处一致">
+                <button id="config-dir-pick" class="btn tiny" type="button" data-icon="folder" title="浏览选择目录">选择</button>
+                <button id="config-dir-open" class="btn tiny" type="button" data-icon="folder" title="在文件管理器打开此目录">打开</button>
+              </div>
+            </div>
+            <div class="about-row"><span>自动打开</span>
+              <label class="chk" title="全局总闸：关掉后所有功能都不会在操作结束时弹文件夹；开启后各功能还需在自己的页面勾选对应分项才生效">
+                <input type="checkbox" id="auto-open-dir">操作结束后自动打开所在文件夹（总开关）
+              </label>
+            </div>
+            <div class="about-note">
+              上图总开关是<b>总闸</b>，需与各功能页里的分项复选框<b>同时勾选</b>才生效：
+              截图的「自动打开文件夹」、录屏的「结束后打开文件夹」、文件的「下载后打开文件夹」、
+              Logcat 落盘抓取的「结束后打开文件夹」、诊断包的「收集后打开文件夹」。
+              全部默认关闭——自动弹文件管理器会抢焦点，批量操作时尤其打扰，按需开启即可。
+            </div>
+            <div class="about-note">
+              保存目录与所有开关都记在同一份 <code>config.json</code>（程序目录旁）。
+              拷走这一个文件即可在另一台电脑同步设置；若保存目录在本机不存在，
+              程序会自动改用默认目录并提示，但文件里的原值保持不变，拷回去依然有效。
+            </div>
+          </div>
         </div>
         <div class="about-pane" data-about-pane="overview">
         <div class="about">

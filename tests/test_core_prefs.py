@@ -375,6 +375,13 @@ _BOOL_KEY_TO_HTML_ID = {
     "diag_with_logcat": "diag-logcat",
     # 版本更新（关于页「更新」行的自动检查复选框）
     "update_check": "about-update-auto",
+    # 操作结束后自动打开保存目录：设置页「配置」的总闸 + 各功能页分项
+    "auto_open_dir": "auto-open-dir",
+    "auto_open_shot": "auto-open-shot",
+    "auto_open_rec": "auto-open-rec",
+    "auto_open_download": "auto-open-download",
+    "auto_open_capture": "auto-open-capture",
+    "auto_open_diag": "auto-open-diag",
 }
 
 # 没有对应 HTML 复选框的布尔键：设备栏收起是「标题前的 « / » 按钮切换」，
@@ -1016,3 +1023,31 @@ def test_concurrent_processes_do_not_lose_updates(monkeypatch, tmp_path):
     assert final.get("cmd_filter") == "kw-A", f"进程 A 的写入丢失：{final}"
     assert final.get("adb_dir") == "dir-B", f"进程 B 的写入丢失：{final}"
     assert final.get("save_dir") == "seed", "无关字段不应被并发写破坏"
+
+
+def test_auto_open_prefs_default_off_and_roundtrip(tmp_path, monkeypatch):
+    """[自动打开文件夹] 6 个开关默认全关，且能正确落盘 / 读取 / 非法值回退。
+
+    两级开关是「全局总闸 AND 分项」，默认全关是有意设计：自动弹文件管理器会
+    抢焦点。锁默认值防将来有人改 schema 时顺手把某个翻成 True 却没同步前端。
+    """
+    keys = ("auto_open_dir", "auto_open_shot", "auto_open_rec",
+            "auto_open_download", "auto_open_capture", "auto_open_diag")
+    for k in keys:
+        assert prefs.PREFS_DEFAULTS[k] is False, f"{k} 默认必须关闭"
+        assert k in prefs.BOOL_KEYS, f"{k} 必须被识别为布尔键"
+
+    cfg = tmp_path / "config.json"
+    monkeypatch.setattr(prefs, "prefs_path", lambda: cfg)
+    # 显式开启总闸 + 截图分项，落盘后读回
+    prefs.save_prefs({"auto_open_dir": True, "auto_open_shot": True,
+                      "auto_open_rec": False})
+    got = prefs.load_prefs()
+    assert got["auto_open_dir"] is True
+    assert got["auto_open_shot"] is True
+    assert got["auto_open_rec"] is False
+    # 未写的分项不回填（load_prefs 的既定约定），取默认值即为关
+    assert got.get("auto_open_download", prefs.PREFS_DEFAULTS["auto_open_download"]) is False
+    # 非法字符串回退默认（BOOL_KEYS 的防错约定）
+    prefs.save_prefs({"auto_open_dir": "true"})
+    assert prefs.load_prefs().get("auto_open_dir", False) is False

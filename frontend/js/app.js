@@ -186,6 +186,13 @@
     aboutAdbBrowse: $("about-adb-browse"),
     aboutCmdTimeout: $("about-cmd-timeout"),
     aboutConfigPath: $("about-config-path"),
+    // 配置页（设置 tab）：全局保存目录 + 自动打开总闸
+    configDir: $("config-dir"), configDirPick: $("config-dir-pick"),
+    configDirOpen: $("config-dir-open"),
+    autoOpenDir: $("auto-open-dir"),
+    autoOpenShot: $("auto-open-shot"), autoOpenRec: $("auto-open-rec"),
+    autoOpenDownload: $("auto-open-download"), autoOpenCapture: $("auto-open-capture"),
+    autoOpenDiag: $("auto-open-diag"),
     // 版本更新：关于页一行（自动检查 + 上次结果 + 手动检查）+ 新版本弹窗
     aboutUpdateAuto: $("about-update-auto"),
     aboutUpdateState: $("about-update-state"),
@@ -1423,9 +1430,11 @@
             els.diagResult.title = p.path;
             els.diagResult.classList.remove("dim");
           }
+          maybeAutoOpen("diag", 400);
         } else if (p.type === "screenshot" && p.path) {
           // 每次截屏完在卡片下方生成预览图（默认宽度自适应、可拖拽改大小）
           showShotPreview(p.path);
+          maybeAutoOpen("shot", 400);
         }
         break;
       case "stop_state": {
@@ -1643,7 +1652,7 @@
     if (p.save_dir_note) pushStatus("warn", "⚠ " + p.save_dir_note);
     if (p.adb_ok === false) {
       els.aboutAdbDir.classList.add("err");
-      pushStatus("warn", "⚠ 未检测到 adb：可在「关于」页添加 adb 目录并在下拉中选中，即自动切换生效。");
+      pushStatus("warn", "⚠ 未检测到 adb：可在「设置 → 关于」页添加 adb 目录并在下拉中选中，即自动切换生效。");
     }
     renderCommands(p.commands || []);
     onAbout(p);
@@ -1704,6 +1713,13 @@
       wsMap.forEach((ws) => applyCmdCollapsed(ws, cmdPanelCollapsed, false));
     }
     if (typeof s.save_dir === "string" && s.save_dir) setSaveDirInputs(s.save_dir);
+    // 自动打开文件夹两级开关：缺省不写保持 HTML 默认（全不勾选）；显式设过以设置为准。
+    [["autoOpenDir", "auto_open_dir"], ["autoOpenShot", "auto_open_shot"],
+     ["autoOpenRec", "auto_open_rec"], ["autoOpenDownload", "auto_open_download"],
+     ["autoOpenCapture", "auto_open_capture"], ["autoOpenDiag", "auto_open_diag"]]
+      .forEach(([el, key]) => {
+        if (els[el] && typeof s[key] === "boolean") els[el].checked = s[key];
+      });
     // adb 候选路径：boot 载荷里带 adb_dir（当前生效）+ adb_dirs（JSON 数组字符串）。
     // 先用它们同步把下拉渲染出来（不等 adb_path_list 的桥接往返），页面 reload
     // 后列表/选中项也能立即看到；切到关于 tab 时还会用 adb_path_list 拉一次权威数据。
@@ -4190,6 +4206,7 @@
           + (p.size ? " · " + fmtSize(p.size) : "") + (name ? " → " + name : "");
         pushStatus("ok", done);
         showToast("ok", done);
+        maybeAutoOpen("capture");
       }
       if (p.zip_error) {
         // 勾了「结束后打包」却没打成：用户会按承诺去目录里找 zip，得说清为什么没有。
@@ -4203,6 +4220,7 @@
       const zip = "✓ Logcat 抓取完毕，已打包: " + String(p.path || "").split(/[\\/]/).pop();
       pushStatus("ok", "✓ " + (p.text || "已打包"));
       showToast("ok", zip);
+      maybeAutoOpen("capture");
     }
     if (p.status === "error") { lcCapRunning = false; lcCapSerial = null; els.lcCapStatus.textContent = "错误"; els.lcCapStop.disabled = true; els.lcCapStart.disabled = !checkedDevices().length; markBtnBusy(els.lcCapStop, false); pushStatus("err", "⚠ " + (p.text || "抓取错误")); }
   }
@@ -8214,6 +8232,7 @@
       setUploadTask(id, { status: "downloading", percent: p.percent || 0 });
     } else if (p.status === "done") {
       setUploadTask(id, { status: "done", percent: 100, error: "", local: p.local || "" });
+      maybeAutoOpen("download", 400);
     } else if (p.status === "cancelled") {
       setUploadTask(id, { status: "cancelled", error: "" });
     } else if (p.status === "failed") {
@@ -9653,7 +9672,7 @@
     if (persist) persistPref("sidebar_collapsed", !!collapsed);
   }
 
-  /* ---------------- 关于页子 tab（概览 / 使用说明）---------------- */
+  /* ---------------- 设置页子 tab（关于 / 配置 / 使用说明）---------------- */
   let _manualLoaded = false;
   function bindAboutSubtabs() {
     els.aboutSubtabs.forEach((btn) => {
@@ -10865,12 +10884,15 @@
     // 点的是同一个 open_save_dir(saveDir())，属重复入口。需要翻目录时去工具页，
     // 或点性能页「报告目录」。
     els.toolOpen.addEventListener("click", () => callApi(api.open_save_dir(saveDir())));
+    if (els.configDirOpen) {
+      els.configDirOpen.addEventListener("click", () => callApi(api.open_save_dir(saveDir())));
+    }
     // 「选择」：弹出系统文件夹对话框代替手动输入路径（同样只在工具页保留入口）
     // 三档结果必须分开处理：选中 → 写输入框并落盘；取消 → 静默（不打扰）；
     // 打不开 → 必须说一句。旧实现把后两者都当「取消」吞掉，于是按钮点下去
     // 毫无反应 —— 用户只能反复点，还以为程序卡了。
     // 点击瞬间先禁用：Windows 上首次弹对话框要几百毫秒，没有反馈会被当成没点上。
-    [["toolPick", els.toolDir]]
+    [["toolPick", els.toolDir], ["configDirPick", els.configDir]]
       .forEach(([key, input]) => {
         if (!els[key] || !input) return;
         els[key].addEventListener("click", async () => {
@@ -10929,6 +10951,13 @@
      ["recShowTouches", "rec_show_touches"]].forEach(([el, key]) => {
       if (els[el]) els[el].addEventListener("change", () => persistPref(key, !!els[el].checked));
     });
+    // 「操作结束后自动打开文件夹」两级开关：全局总闸 + 各功能页分项，即时落盘。
+    [["autoOpenDir", "auto_open_dir"], ["autoOpenShot", "auto_open_shot"],
+     ["autoOpenRec", "auto_open_rec"], ["autoOpenDownload", "auto_open_download"],
+     ["autoOpenCapture", "auto_open_capture"], ["autoOpenDiag", "auto_open_diag"]]
+      .forEach(([el, key]) => {
+        if (els[el]) els[el].addEventListener("change", () => persistPref(key, !!els[el].checked));
+      });
     // 工具区子 tab：点击切换 + 长按拖动排序（与指令卡同一套长按手势）
     bindToolSubtabs();
     bindToolTabDrag();
@@ -11317,6 +11346,9 @@
            「当前没有进行中的录屏」）刻意不带 message —— 它不算失败，不该
            再弹一条 err toast 把「已经停了」说成「停止失败」。 */
         pushStatus("err", "⚠ 停止录屏失败：" + res.message);
+      } else if (res && res.ok === true) {
+        // 录制真正收尾成功才自动打开；失败 / no_session 都不打扰。
+        maybeAutoOpen("rec");
       }
       setRecRunning(false);
     });
@@ -11382,12 +11414,12 @@
         setRecRunning(false);
       });
     }
-    // 保存目录（工具 / Logcat / 文件 三处输入共享）：任一输入实时镜像到另两处，
+    // 保存目录（工具 / Logcat / 文件 / 设置-配置 四处输入共享）：任一输入实时镜像到其余，
     // 失焦/回车时写入 settings.json（下次启动 default_save_dir 直接用它）。
-    [els.toolDir, els.lcDir, els.fileDir].forEach((el) => {
+    [els.toolDir, els.lcDir, els.fileDir, els.configDir].forEach((el) => {
       el.addEventListener("input", () => {
         const v = el.value;
-        [els.toolDir, els.lcDir, els.fileDir].forEach((o) => {
+        [els.toolDir, els.lcDir, els.fileDir, els.configDir].forEach((o) => {
           if (o && o !== el && o.value !== v) o.value = v;
         });
       });
@@ -11532,7 +11564,7 @@
     }
     if (els.updateClose) els.updateClose.addEventListener("click", hideUpdateModal);
     if (els.updateLater) els.updateLater.addEventListener("click", hideUpdateModal);
-    // ---- 关于页子 tab（概览 / 使用说明）----
+    // ---- 设置页子 tab（关于 / 配置 / 使用说明）----
     bindAboutSubtabs();
     if (els.updateDownload) {
       els.updateDownload.addEventListener("click", async () => {
@@ -11859,13 +11891,39 @@
     };
     return (els.lcBuf && fallback[els.lcBuf.value]) || ["main"];
   }
-  // 保存目录三处输入（工具 / Logcat / 文件）共享同一值：其一变更即同步其余两处。
+  // 保存目录四处输入（工具 / Logcat / 文件 / 设置-配置）共享同一值：其一变更即同步其余。
   function setSaveDirInputs(value) {
-    [els.toolDir, els.lcDir, els.fileDir].forEach((el) => {
+    [els.toolDir, els.lcDir, els.fileDir, els.configDir].forEach((el) => {
       if (el && el.value !== value) el.value = value;
     });
   }
   function saveDir() { return (els.toolDir.value || "").trim() || undefined; }
+
+  /* 操作结束后自动打开保存目录（两级开关）：全局总闸 auto-open-dir 与对应功能页
+     分项同时勾选才生效。只打开**所在文件夹**（不是产物文件本身）——多设备批量
+     产物都落在同一目录，开一次就能看到全部，不必逐个弹文件。
+     用 void 触发即忘：打开目录是锦上添花，失败也不该影响已完成的操作。 */
+  let _autoOpenTimer = null;
+  function maybeAutoOpen(feature, debounceMs = 0) {
+    const totalEl = els.autoOpenDir;
+    const itemMap = {
+      shot: els.autoOpenShot, rec: els.autoOpenRec, download: els.autoOpenDownload,
+      capture: els.autoOpenCapture, diag: els.autoOpenDiag,
+    };
+    const itemEl = itemMap[feature];
+    if (!totalEl || !totalEl.checked || !itemEl || !itemEl.checked) return;
+    // 批量下载会连续触发多次 done：合并成一次打开，避免连弹多个窗口。
+    if (debounceMs > 0) {
+      if (_autoOpenTimer) clearTimeout(_autoOpenTimer);
+      _autoOpenTimer = setTimeout(() => {
+        _autoOpenTimer = null;
+        void callApi(api.open_save_dir(saveDir()));
+      }, debounceMs);
+      return;
+    }
+    void callApi(api.open_save_dir(saveDir()));
+  }
+
   function startLc() {
     // 重新开监控：立刻清掉上一轮的视图与计数，不等首帧回来才刷新
     els.lcView.innerHTML = "";

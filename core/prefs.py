@@ -12,6 +12,10 @@ dist/（与 exe 同目录），用户打开目录就能看到全部可配置项�
 
 配置项清单：
   * save_dir   默认保存目录（截图 / 录屏 / 下载，三页共享）
+  * auto_open_dir + auto_open_shot/rec/download/capture/diag
+               操作结束后自动打开保存目录的两级开关（全局总闸 AND 分项），
+               默认全关。见 PREFS_DEFAULTS 内说明；配置页管总闸与全局路径，
+               各功能页管自己的分项复选框。
   * adb_dir    当前生效的 adb 目录（可为空 = 用系统 PATH；由关于页下拉选中后写入）
   * adb_dirs   用户保存的多个 adb 候选目录（JSON 数组字符串，去重/规整；
                关于页下拉列出这些，选中某项即写回 adb_dir 并即时切换生效）
@@ -108,6 +112,20 @@ VALID_LEVELS = ("V", "D", "I", "W", "E", "F")
 PREFS_DEFAULTS = {
     # 通用
     "save_dir": "",
+    # 操作结束后自动打开保存目录（两级开关，必须**都为真**才生效）：
+    #   auto_open_dir    全局总闸（配置页）。关掉=所有功能都不弹文件夹；
+    #                    这是总开关，避免批量操作时被连续弹出的窗口打断。
+    #   auto_open_shot / rec / download / capture / diag
+    #                    各功能页级复选框。全局开时，只有对应分项也勾上的功能
+    #                    才在完成后打开所在文件夹（shot=截图, rec=录屏,
+    #                    download=文件下载, capture=logcat 落盘抓取, diag=诊断包）。
+    # 默认全关：自动弹文件管理器会抢焦点，尤其批量操作时很打扰，必须由用户显式开启。
+    "auto_open_dir": False,
+    "auto_open_shot": False,
+    "auto_open_rec": False,
+    "auto_open_download": False,
+    "auto_open_capture": False,
+    "auto_open_diag": False,
     "adb_dir": "",
     # 关于页保存的多个 adb 候选目录（JSON 数组字符串）。下拉列出这些路径，
     # 选中后写回 adb_dir 并即时切换生效。空串 = 没有额外保存过路径。

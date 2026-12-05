@@ -2368,6 +2368,10 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
 .about-row .adb-path-main .btn,
 .about-row .adb-path-add-row .btn { flex: none; }
 .about-row .adb-path-add-row .inp { flex: 1; min-width: 0; }
+/* 设置→配置页的全局保存目录行：输入 + 选择 + 打开，与 adb 路径行同款排布 */
+.cfg-save-dir { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
+.cfg-save-dir .inp { flex: 1; min-width: 0; }
+.cfg-save-dir .btn { flex: none; }
 .about-note { color: var(--muted); font-size: var(--fs-sm); line-height: 1.65; margin: 10px 0 4px;
   padding: 9px 12px; border-left: 2px solid var(--line); background: rgba(255, 255, 255, .02);
   border-radius: 0 var(--r-sm, 4px) var(--r-sm, 4px) 0; }
