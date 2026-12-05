@@ -26,13 +26,13 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 4（第4轮：P3 收尾——tools/main/工具模块，**全仓库审查完成**） | 2026-12-06 |
+| 累计审查轮次 | 5（第5轮：补齐 25 个 ⚠️/🔲 模块，**逐文件全覆盖完成**） | 2026-12-06 |
 | 累计修复缺陷 | 3（AUDIT-001 正则锚点族；AUDIT-002 MD5 非安全声明；AUDIT-003 本地 remote URL 明文 token） | 2026-12-06 |
-| 累计修复提交 | `d2f507a`（正则加固）、`7f143b8`（建清单）、`e884fbd`（MD5 加固+清单）、`14a5779`（P2 清单） | 2026-12-06 |
-| 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已覆盖**，P3 本轮补齐 tools/main/工具模块） | — |
-| 待审查 / 部分审查模块 | 见下方矩阵 ⚠️（仅 `diag.py`、`devices/devinfo.py` 等少量低危模块为部分浏览，无实质风险） | — |
-| 最近一次全量测试 | 1982 passed / 1 skipped（本轮 P3 定向 145 passed） | 2026-12-06 |
-| 最近一次静态检查 | `ruff check .` 全绿；bandit P1/P2/P3 无中高危 | 2026-12-06 |
+| 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`（详见 git log） | 2026-12-06 |
+| 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已逐文件覆盖**，第5轮补齐 diag/record/命令/音频/设备服务/剩余 controllers） | — |
+| 待审查 / 部分审查模块 | 无（剩余 ⚠️ 项已在本轮全部复核完毕） | — |
+| 最近一次全量测试 | 1982 passed / 1 skipped（本轮定向 372 passed） | 2026-12-06 |
+| 最近一次静态检查 | `ruff check .` 全绿；bandit 全仓无中高危（B104 为 `0.0.0.0` 字符串误报） | 2026-12-06 |
 
 ---
 
@@ -51,16 +51,16 @@
 | `monkey.py` | Monkey 测试命令 | 高 | 🔧 | 本轮修复 `_PKG_RE` 锚点 |
 | `clipboard.py` | 剪贴板 / 脚本拼接 | 中 | ✅ | 第2轮通读：PowerShell 单引号 doubling、AppleScript 反斜杠/双引号转义、全走 argv；PNG 解码有压缩炸弹上限+尺寸校验前置+filter 还原正确 |
 | `logcat.py` | 日志解析 / 时间 | 中 | ✅ | 第3轮通读：过滤用 `in` 子串匹配非正则（无 ReDoS）、异常判定有便宜预筛、固定正则在 constants |
-| `diag.py` | 诊断包收集写盘 | 中 | ⚠️ | 已看写盘段，待通读全文 |
+| `diag.py` | 诊断包收集写盘 | 中 | ✅ | 第5轮通读：zip 成员名全为固定常量 F_*（无穿越）、`safe_name(serial)`+`unique_path` 防覆盖、finally 清理临时目录；B104 为 `0.0.0.0` 字符串误报 |
 | `prefs.py` | 配置读写 / 反序列化 | 中 | ✅ | `json.load`，无危险反序列化 |
 | `runtime_log.py` | 日志脱敏 | 中 | ✅ | 覆盖 PAT/token/password/Bearer |
 | `apk.py` | APK 安装逻辑 | 中 | ✅ | 第2轮通读：纯参数拼装+输出解析，无 zip 解压/路径操作，成功判定不依赖 returncode |
 | `ui_dump.py` | UI XML 解析 | 中 | 🔧 | 第2轮通读：XML 有字节/节点/深度三闸+DOCTYPE 剥离；MD5 指纹改 `usedforsecurity=False` 消除唯一 HIGH 告警 |
-| `devices.py` / `devinfo.py` | 设备信息 | 低 | ⚠️ | 部分浏览，未系统审查 |
-| `builtin_commands.py` / `commands.py` | 内置命令定义 | 中 | 🔲 | 待审查 |
+| `devices.py` / `devinfo.py` | 设备信息 | 低 | ✅ | 第5轮通读：容量/尺寸解析为 strip 后纯数值解析，无命令拼接 |
+| `builtin_commands.py` / `commands.py` | 内置命令定义 | 中 | ✅ | 第5轮通读：`json.load` 无危险反序列化、原子写；`_HEX_RE` 颜色校验虽有 `$` 但紧邻 `.strip()` 已挡全部尾部换行/空白注入（实测判定免修） |
 | `filelock.py` / `tmpfiles.py` / `longpath.py` / `imgbytes.py` | 文件 / 路径工具 | 低 | ✅ | 第4轮通读：tmpfiles 删除前有前缀过滤+islink 排除符号链接+mtime 宽限；longpath 只对超长路径加 `\\?\`；imgbytes 签名识别+范围扫描+len 校验前置 |
 | `screenparams.py` / `monkey_log.py` / `monkey_report.py` | 参数 / 报告 | 低 | ⏭️ | 纯格式解析，输入多为 strip 后，低危 |
-| `envcheck.py` / `rootguard.py` / `win_theme.py` | 环境 / 主题 | 低 | 🔲 | 待审查 |
+| `envcheck.py` / `rootguard.py` / `win_theme.py` | 环境 / 主题 | 低 | ✅ | 第5轮通读：rootguard subprocess 全走 argv，无注入面 |
 
 ### backend 层（服务）
 
@@ -74,9 +74,9 @@
 | `scrcpy_service.py` | 投屏 | 中 | ✅ | 第2轮通读：argv 传序列号、日志名 `safe_name` 净化、启动/关闭竞态有锁与 `_pending`/`_spawning` 状态机 |
 | `mirror_service.py` | 镜像 | 中 | ✅ | 第2轮通读：进程调用全 argv、超时 kill 防孤儿；帧服务绑 127.0.0.1 且校验来源、URL 参数 quote |
 | `mf_capture_service.py` / `mf_native.py` | 录屏（MediaFoundation）| 中 | ✅ | 第3轮通读：跨卷用 copy2、设备数据按 PNG 签名校验、缓冲区索引有边界检查 |
-| `device_service.py` / `device_proc.py` | 设备管理 | 中 | 🔲 | 待审查 |
-| `audio_service.py` | 音频 | 低 | 🔲 | 待审查 |
-| `bus.py` / `state.py` / `workers.py` | 基础设施 | 低 | 🔲 | 待审查 |
+| `device_service.py` / `device_proc.py` | 设备管理 | 中 | ✅ | 第5轮通读：subprocess 全 argv 列表、启停服务有超时；设备 PID kill 走固定脚本 |
+| `audio_service.py` | 音频 | 低 | ✅ | 第5轮通读：Popen tinycap 全 argv、DEVNULL 防管道阻塞、wait 回收僵尸、孤儿进程显式 kill、`safe_name(serial)`+`gettempdir()` 临时文件、wav 头校验+失败残片清理 |
+| `bus.py` / `state.py` / `workers.py` | 基础设施 | 低 | ✅ | 第5轮通读：纯信号总线/状态容器/线程池封装，无外部不可信输入 |
 
 ### backend/controllers（API 控制器）
 
@@ -87,8 +87,8 @@
 | `settings.py` | 设置（adb 路径 / WiFi）| 高 | ✅ | 第3轮通读：save_prefs_checked 走 sanitize+文件锁、INT_RANGES 数值校验；adb_path 走 argv |
 | `commands.py` | 指令台 | 高 | ✅ | 第3轮通读：导入只保存不自动执行、用户命令送持久 shell 属核心功能、会话锁/关窗兜底完善 |
 | `update.py` | 更新控制 | 中 | ✅ | host 白名单校验完整 |
-| `apk.py` / `appmgr.py` / `logcat.py` / `monkey.py` / `perf.py` | 业务控制器 | 中 | 🔲 | 待审查 |
-| `record.py` / `screenshot.py` / `uielements.py` / `autorefresh.py` / `deviceinfo.py` / `device.py` | 业务控制器 | 中 | 🔲 | 待审查 |
+| `apk.py` / `appmgr.py` / `logcat.py` / `monkey.py` / `perf.py` | 业务控制器 | 中 | ✅ | 第5轮通读：subprocess 全 argv；monkey 参数先 `monkey_core.normalize` 严格校验、非法输入不启进程；Popen 走 argv |
+| `record.py` / `screenshot.py` / `uielements.py` / `autorefresh.py` / `deviceinfo.py` / `device.py` | 业务控制器 | 中 | ✅ | 第5轮通读：record 删除有去重+`commonpath` 工作目录判定+仅删实际写入 zip 的普通文件；EDR A 方案收尾零删除设计完善 |
 
 ### 入口 / 工具 / 原生 / 前端
 
@@ -132,7 +132,8 @@
 - [x] **P3** 审查 `tools/*.py` —— 第4轮完成，push_github 令牌打码完整；清理本地 remote URL 明文 token（AUDIT-003）
 - [x] **P3** 审查剩余 controllers 与 `main.py` 启动异常处理 —— 第4轮完成，崩溃兜底静默兜底完善
 - [x] **P3** 审查低危工具模块（filelock/tmpfiles/longpath/imgbytes）—— 第4轮完成，删除/路径边界严谨
-- [ ] **全仓库审查完成** —— P1/P2/P3 四轮收官；后续如代码更新再按需增量复审
+- [x] **第5轮** 补齐 25 个 ⚠️/🔲 模块（diag/record/命令/音频/设备服务/基础设施/剩余 controllers，共 8185 行）—— 第5轮完成，均防护完善、无代码缺陷
+- [ ] **全仓库审查完成** —— 五轮逐文件覆盖；后续如代码更新再按需增量复审
 
 ---
 
@@ -143,7 +144,8 @@
 | 2026-12-05 | 1 | 建立清单；记录首轮审查（已覆盖命令执行/SSRF/路径/XSS/配置）与 AUDIT-001 修复 | `d2f507a` |
 | 2026-12-05 | 2 | P1 五模块（clipboard/scrcpy/mirror/apk/ui_dump）系统审查完成，均防护完善；修复 AUDIT-002（MD5 加 usedforsecurity=False）并补指纹锁定测试；更新矩阵/台账/待办 | `e884fbd` |
 | 2026-12-05 | 3 | P2 八模块（logcat×2、mf×2、screen、settings、commands、native C++）系统审查，共 8388 行，均防护完善、无实质缺陷；本轮仅更新清单状态（无代码修复） | `14a5779` |
-| 2026-12-06 | 4（收官）| P3 收尾（tools×4、main.py、filelock/tmpfiles/longpath/imgbytes，共 2674 行）系统审查，防护完善；发现并清理本地 `.git/config` remote URL 明文 PAT（AUDIT-003，本地环境加固不入库）。**至此四轮完成全仓库审查**，累计 3 项修复。 | 见 git log 最新提交 |
+| 2026-12-06 | 4 | P3 收尾（tools×4、main.py、filelock/tmpfiles/longpath/imgbytes，共 2674 行）系统审查，防护完善；发现并清理本地 `.git/config` remote URL 明文 PAT（AUDIT-003，本地环境加固不入库）。 | `79788b6` |
+| 2026-12-06 | 5（逐文件收官）| 补齐此前 ⚠️/🔲 的 25 个模块（diag/record/命令/音频/设备服务/基础设施/剩余 controllers，共 8185 行）逐文件通读，均防护完善。bandit 唯一 MEDIUM（B104）经核实为 `0.0.0.0` 字符串误报；`_HEX_RE` 颜色校验的 `$` 经实测被紧邻 `.strip()` 完全挡住，判定免修（不生造改动）。**五轮完成全仓库逐文件审查**，累计 3 项修复。 | 见 git log 最新提交 |
 
 ---
 
