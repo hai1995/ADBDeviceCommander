@@ -28,8 +28,14 @@ class AppManagerMixin:
         if include_system:
             packages += list(r.get("system") or [])
             packages = sorted(set(packages))
+        # 破坏性动作清单由 core.appmgr.ACTIONS 单一数据源下发：前端据此决定
+        # 二次确认与警示样式。此前前端写死了一份 {clear,disable,uninstall}，
+        # 后端新增/调整破坏性动作时前端不会同步，二次确认会漏；这里补齐下发，
+        # 前端拿到后用权威清单，拿不到（老版本/异常）仍回退到本地常量。
+        destructive = [k for k, meta in appmgr_core.ACTIONS.items() if meta[1]]
         return {"ok": True, "serial": target, "packages": packages,
-                "total": r.get("total", len(packages))}
+                "total": r.get("total", len(packages)),
+                "destructive_actions": destructive}
 
     def appmgr_action(self, serial=None, package="", action=""):
         """对设备执行一条应用管理动作；参数全部白名单校验后才下发。

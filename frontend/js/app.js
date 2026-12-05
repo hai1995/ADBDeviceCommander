@@ -4629,7 +4629,10 @@
     ["launch", "启动"], ["force_stop", "强停"], ["clear", "清数据"],
     ["disable", "停用"], ["enable", "启用"], ["uninstall", "卸载"],
   ];
-  const APPMGR_DESTRUCTIVE = { clear: 1, disable: 1, uninstall: 1 };
+  // 本地兜底清单：后端 appmgr_list 下发权威 destructive_actions 后覆盖它。
+  // 后端 core.appmgr.ACTIONS 是单一数据源，避免新增破坏性动作时这里漏同步。
+  const APPMGR_DESTRUCTIVE_FALLBACK = { clear: 1, disable: 1, uninstall: 1 };
+  let appmgrDestructive = APPMGR_DESTRUCTIVE_FALLBACK;
 
   async function loadAppmgrPackages() {
     if (!els.appmgrLoad) return;
@@ -4644,6 +4647,12 @@
       return pushStatus("warn", "⚠ 读取应用列表失败：" + (res.reason || "未知原因"));
     }
     appmgrPackages = res.packages || [];
+    // 用后端权威清单替换本地兜底：数组转 set，便于 O(1) 查。
+    // 后端没下发（老版本 / 异常数据）时保留兜底，行为与之前一致。
+    if (Array.isArray(res.destructive_actions)) {
+      appmgrDestructive = {};
+      res.destructive_actions.forEach((a) => { appmgrDestructive[a] = 1; });
+    }
     renderAppmgrList();
     pushStatus("ok", "✓ 已读取 " + appmgrPackages.length + " 个应用");
   }
@@ -4677,7 +4686,7 @@
       APPMGR_ACTIONS.forEach(([act, label]) => {
         const b = document.createElement("button");
         b.type = "button";
-        b.className = "btn tiny appmgr-op" + (APPMGR_DESTRUCTIVE[act] ? " warn" : "");
+        b.className = "btn tiny appmgr-op" + (appmgrDestructive[act] ? " warn" : "");
         b.textContent = label;
         b.dataset.pkg = pkg;
         b.dataset.act = act;
@@ -4692,7 +4701,7 @@
   async function onAppmgrAction(pkg, act) {
     if (!pkg || !act) return;
     const label = (APPMGR_ACTIONS.find((a) => a[0] === act) || ["", act])[1];
-    if (APPMGR_DESTRUCTIVE[act]) {
+    if (appmgrDestructive[act]) {
       const yes = await askConfirm({
         title: label + "应用",
         text: "确定要" + label + " " + pkg + " 吗？" +

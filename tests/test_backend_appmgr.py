@@ -135,6 +135,26 @@ def test_appmgr_list_reuses_pkg_service(api, monkeypatch):
     assert res2["packages"] == ["android", "com.a"]  # 合并后排序去重
 
 
+def test_appmgr_list_emits_authoritative_destructive_actions(api, monkeypatch):
+    """[功能完整性守卫] appmgr_list 必须下发 core.ACTIONS 的破坏性动作清单。
+
+    前端据此决定二次确认与警示样式；此前前端写死一份，后端新增破坏性动作时
+    不会同步。这里锁定清单来自单一数据源，杜绝两份清单漂移。
+    """
+    import backend.controllers.appmgr as am
+    monkeypatch.setattr(am, "perf_list_packages",
+                        lambda adb, serial: {"ok": True, "third": ["com.a"],
+                                             "system": [], "total": 1})
+    res = api.appmgr_list("A1")
+    # 下发值与 core 权威判定逐项一致
+    expected = sorted(k for k in appmgr.ACTIONS if appmgr.is_destructive(k))
+    assert sorted(res["destructive_actions"]) == expected
+    assert set(res["destructive_actions"]) == {"clear", "disable", "uninstall"}
+    # 非破坏性动作不得混入
+    assert "launch" not in res["destructive_actions"]
+    assert "enable" not in res["destructive_actions"]
+
+
 def test_appmgr_list_no_device(api, monkeypatch):
     api.devices.device_checked = {}
     res = api.appmgr_list(None)

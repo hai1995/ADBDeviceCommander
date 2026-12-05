@@ -459,14 +459,3 @@ def summary(res: dict) -> str:
         return "本机版本 {} 比发布版 {} 更新（开发版）".format(res.get("current"),
                                                           res.get("version"))
     return res.get("error") or "检查更新未完成"
-
-
-def download_size(res: dict) -> str:
-    """把资产体积格式化成 MB 文本（无资产信息时返回空串）。"""
-    try:
-        n = int((res or {}).get("asset", {}).get("size") or 0)
-    except (TypeError, ValueError):
-        n = 0
-    if n <= 0:
-        return ""
-    return f"{n / 1024.0 / 1024.0:.1f} MB"

@@ -420,13 +420,6 @@ def test_summary_covers_every_status():
     assert update.summary(None) == ""
 
 
-def test_download_size_formats_mb():
-    assert update.download_size({"asset": {"size": 20 * 1024 * 1024}}) == "20.0 MB"
-    assert update.download_size({"asset": {}}) == ""
-    assert update.download_size({}) == ""
-    assert update.download_size(None) == ""
-
-
 def test_pick_asset_handles_non_finite_size():
     """更新源 size 是 1e999（json.loads 得 inf）时不能抛 OverflowError。
 

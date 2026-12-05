@@ -17,7 +17,7 @@ _MAX_DENSITY = 640
 
 
 def valid_size(size):
-    """分辨率字符串是否合法（WxH，宽高各 2~5 位数字）。"""
+    """分辨率字符串是否合法（WxH，宽高各 3~5 位数字）。"""
     m = _SIZE_RE.match(str(size or "").strip())
     return bool(m)
 
