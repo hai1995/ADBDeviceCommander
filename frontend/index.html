@@ -504,6 +504,25 @@
               <button id="tool-mirror-stop" class="btn" disabled data-icon="stop">停止投屏</button>
               <span id="mirror-state" class="scrcpy-state">未开启</span>
             </div>
+            <!-- 投屏默认占位图：未开画面时这里不是空框，而是一张设备示意图。
+                 scrcpy 画面在独立窗口，只有备用投屏的低帧率预览才会内嵌到下方预览块，
+                 所以这张图在 scrcpy 模式下也会一直留着，并说明画面去哪看。 -->
+            <div class="mirror-placeholder" id="mirror-placeholder">
+              <svg class="mirror-placeholder-art" viewBox="0 0 120 190" fill="none"
+                   stroke="currentColor" stroke-width="2.4" stroke-linecap="round"
+                   stroke-linejoin="round" aria-hidden="true">
+                <rect x="12" y="6" width="96" height="178" rx="14" opacity=".55"/>
+                <path d="M50 15h20" opacity=".55"/>
+                <rect x="20" y="27" width="80" height="136" rx="4" opacity=".3"/>
+                <rect x="28" y="40" width="30" height="6" rx="3" opacity=".5"/>
+                <rect x="28" y="54" width="64" height="5" rx="2.5" opacity=".32"/>
+                <rect x="28" y="65" width="48" height="5" rx="2.5" opacity=".32"/>
+                <rect x="28" y="84" width="64" height="50" rx="4" opacity=".28"/>
+                <circle cx="60" cy="148" r="5" opacity=".5"/>
+              </svg>
+              <div class="mirror-placeholder-txt">设备画面预览</div>
+              <div class="mirror-placeholder-sub">Scrcpy 画面在独立窗口 · 备用投屏画面显示于此</div>
+            </div>
             <div id="mirror-preview" class="mirror-preview" hidden>
               <div class="mirror-frame" id="mirror-frame">
                 <img id="mirror-view" alt="设备画面预览">
@@ -783,7 +802,26 @@
                       <img id="ui-screen-img" alt="当前界面截图">
                       <div class="ui-overlay" id="ui-overlay" aria-hidden="true"></div>
                     </div>
-                    <div class="ui-empty" id="ui-screen-empty">尚无截图</div>
+                    <div class="ui-empty ui-empty-figure" id="ui-screen-empty">
+                      <svg class="ui-empty-art" viewBox="0 0 120 190" fill="none"
+                           stroke="currentColor" stroke-width="2.4" stroke-linecap="round"
+                           stroke-linejoin="round" aria-hidden="true">
+                        <rect x="12" y="6" width="96" height="178" rx="14" opacity=".5"/>
+                        <path d="M50 15h20" opacity=".5"/>
+                        <rect x="20" y="27" width="80" height="136" rx="4" opacity=".28"/>
+                        <rect x="28" y="40" width="30" height="6" rx="3" opacity=".45"/>
+                        <rect x="28" y="54" width="64" height="5" rx="2.5" opacity=".3"/>
+                        <rect x="28" y="65" width="48" height="5" rx="2.5" opacity=".3"/>
+                        <!-- 选中框：呼应「点树节点高亮截图控件」的联动 -->
+                        <rect x="27" y="82" width="58" height="42" rx="2" stroke-width="3" opacity=".85"/>
+                        <circle cx="27" cy="82" r="2.6" fill="currentColor" stroke="none" opacity=".85"/>
+                        <circle cx="85" cy="82" r="2.6" fill="currentColor" stroke="none" opacity=".85"/>
+                        <circle cx="27" cy="124" r="2.6" fill="currentColor" stroke="none" opacity=".85"/>
+                        <circle cx="85" cy="124" r="2.6" fill="currentColor" stroke="none" opacity=".85"/>
+                      </svg>
+                      <span>尚无截图</span>
+                      <span class="ui-empty-sub">点「获取当前界面」后，设备截图会显示在这里</span>
+                    </div>
                   </div>
                 </div>
               </div>

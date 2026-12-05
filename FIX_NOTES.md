@@ -9935,3 +9935,38 @@ fallback）、perf/devinfo 解析（正则 + try/except）等兼容性关键区�
 - 全量测试、ruff / pyflakes / node --check / py_compile 见提交前记录。
 - 版本按工具递增；README「常见问题」新增第 8 条说明日志位置与用法；
   `.gitignore` 忽略 `logs/` 运行产物。
+
+## 投屏 / 元素审查：默认占位图
+
+### 一、问题
+
+两个画面预览区在没有真实内容时都是空的：投屏未开启时下方什么都没有（一旦
+显示还会露出没设 src 的破图），元素审查未采集时只有一行干巴巴的「尚无截图」。
+用户看到空区不知道该做什么、也不确定画面会出现在哪里。
+
+### 二、改动
+
+- 投屏页新增常驻占位图 `#mirror-placeholder`：内联 SVG 设备示意 + 「设备画面
+  预览」+ 说明「Scrcpy 画面在独立窗口 · 备用投屏画面显示于此」。虚线边框表达
+  「还没有真实画面」；低帧率预览真正出帧时隐藏、停止后恢复。
+  保持 `#mirror-preview` 未投屏仍带 hidden 的旧契约不变。
+- 元素审查空态 `#ui-screen-empty` 升级为占位图版式：内联 SVG 设备示意（带一个
+  选中框，呼应「点树节点高亮截图控件」）+ 原提示 + 「点『获取当前界面』后，
+  设备截图会显示在这里」。采集到截图后仍由既有逻辑自动隐藏，零行为变化。
+- 两处 SVG 都用 `currentColor` + 设计令牌，自动跟随深浅主题；无新图片资源、
+  无新增依赖。
+
+### 三、验证与守卫
+
+- 新增前端测试 `preview_placeholders.test.cjs`（18 断言）：结构 / 默认可见 /
+  显隐切换 / 旧契约回归；mirror_resize、mirror_fallback、ui_inspector、
+  ui_layout_fixes、tools_rec_collapse_scrcpy 等相关旧测试全部通过。
+- 顺带修正 3 个上一轮遗留的过时断言：`checkbox_switch_style`（复选框 39→45，
+  含自动打开开关）、`tool_cards_layout`（录屏开关序列末尾补 auto-open-rec）、
+  `update_hint`（保存目录「选择 / 打开目录」精简后只留工具页入口，lc/file
+  断言改为「不再重复」）。均与本次占位图无关，属测试与真实 UI 的漂移。
+- 加固 `tool_card_order` 的历史 flaky：方向键导航的固定 `sleep(40)` 改为
+  「等目标 tab 真正 active」的轮询，连跑 5 次稳定通过（55/55）。
+- 前端 121 个测试文件经 `npm test` 统一跑过；`node --check` 通过。
+- 深浅主题无头浏览器截图复核：SVG 示意清晰、文字无溢出、无破版。
+- 版本按工具递增。

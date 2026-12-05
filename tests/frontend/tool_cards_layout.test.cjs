@@ -228,8 +228,8 @@ const pane = (doc, key) => doc.querySelector('.tool-pane[data-tool-pane="' + key
     ok(!!opts, "开关容器 .rec-opts 仍在 #rec-pane 内");
     const ids = Array.from(opts.querySelectorAll("input[type=checkbox]"))
       .map((c) => c.id);
-    ok(ids.join(",") === "rec-logcat,rec-mic,rec-zip,rec-pointer-location,rec-show-touches",
-       "开关顺序：同步 logcat / 电脑麦克风 / 打包 zip / 指针位置 / 触摸圆点（实际 "
+    ok(ids.join(",") === "rec-logcat,rec-mic,rec-zip,rec-pointer-location,rec-show-touches,auto-open-rec",
+       "开关顺序：同步 logcat / 电脑麦克风 / 打包 zip / 指针位置 / 触摸圆点 / 自动打开文件夹（实际 "
        + ids.join(",") + "）");
     ok(ids.indexOf("rec-logcat") === 0, "「同步录制 logcat」仍是第一个开关");
   }

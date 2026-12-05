@@ -126,8 +126,8 @@ console.log("\n[G] 日志级别 title 提示（一眼看懂 V/D/I/W/E/F）");
 console.log("\n[C] 结构完整性：复选框集合未被意外改动");
 {
   const boxes = html.match(/<input type="checkbox"/g) || [];
-  ok(boxes.length === 39,
-    "index.html 静态复选框为 39 个（keep-input×1 + 监控级别×6 + 抓取级别×6 + Logcat×3 + 录屏×5 + 工具×6 + APK 安装选项×3 + 应用管理「含系统应用」×1 + Monkey「含系统应用」×1 + Monkey 忽略选项×4 + Monkey「同步 Logcat」×1 + 诊断包×1 + 元素审查「自动刷新」×1 + 全选×1 + 命令编辑「仅输入」×1 + 应用包名「含系统应用」×1 + 关于页「自动检查更新」×1）"
+  ok(boxes.length === 45,
+    "index.html 静态复选框为 45 个（keep-input×1 + 监控级别×6 + 抓取级别×6 + Logcat×3 + 录屏×6[含自动打开] + 工具×6 + APK 安装选项×3 + 应用管理「含系统应用」×1 + Monkey「含系统应用」×1 + Monkey 忽略选项×4 + Monkey「同步 Logcat」×1 + 诊断包×1 + 元素审查「自动刷新」×1 + 全选×1 + 命令编辑「仅输入」×1 + 应用包名「含系统应用」×1 + 关于页「自动检查更新」×1 + 配置页「自动打开总闸」×1 + 下载/Logcat/诊断包「自动打开」×3）"
     + " -> 实际 " + boxes.length);
   ok(!/appearance:\s*checkbox/.test(css),
     "没有任何地方把复选框退回原生 appearance:checkbox");

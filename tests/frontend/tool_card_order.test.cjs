@@ -248,25 +248,25 @@ function pane(doc, key) { return doc.querySelector('.tool-pane[data-tool-pane="'
     await waitFor(() => subBtn(doc, "shot"), 3000, "就绪");
     const key = (el, k) =>
       el.dispatchEvent(new window.KeyboardEvent("keydown", { key: k, bubbles: true }));
+    // 每次按键后等目标 tab 真正 active 再断言：boot 的事件轮询偶尔会在按键间隙
+    // 重绘子 tab 栏，固定 sleep(40) 会撞上这个窗口导致随机失败（与被测逻辑无关）。
+    const keyTo = async (el, k, target) => {
+      key(el, k);
+      await waitFor(() => subBtn(doc, target).classList.contains("active"), 2000, k + " → " + target);
+    };
 
-    key(subBtn(doc, "shot"), "ArrowRight");
-    await sleep(40);
+    await keyTo(subBtn(doc, "shot"), "ArrowRight", "rec");
     ok(subBtn(doc, "rec").classList.contains("active"), "ArrowRight：截图 → 录屏");
     ok(pane(doc, "rec").hidden === false, "录屏面板显示");
-    key(subBtn(doc, "rec"), "ArrowRight");
-    await sleep(40);
+    await keyTo(subBtn(doc, "rec"), "ArrowRight", "scrcpy");
     ok(subBtn(doc, "scrcpy").classList.contains("active"), "ArrowRight：录屏 → 投屏");
-    key(subBtn(doc, "scrcpy"), "ArrowLeft");
-    await sleep(40);
+    await keyTo(subBtn(doc, "scrcpy"), "ArrowLeft", "rec");
     ok(subBtn(doc, "rec").classList.contains("active"), "ArrowLeft：投屏 → 录屏");
-    key(subBtn(doc, "rec"), "End");
-    await sleep(40);
+    await keyTo(subBtn(doc, "rec"), "End", "ui");
     ok(subBtn(doc, "ui").classList.contains("active"), "End：跳到最后一个（元素审查）");
-    key(subBtn(doc, "ui"), "Home");
-    await sleep(40);
+    await keyTo(subBtn(doc, "ui"), "Home", "shot");
     ok(subBtn(doc, "shot").classList.contains("active"), "Home：回到第一个（截图）");
-    key(subBtn(doc, "shot"), "ArrowLeft");
-    await sleep(40);
+    await keyTo(subBtn(doc, "shot"), "ArrowLeft", "ui");
     ok(subBtn(doc, "ui").classList.contains("active"), "首个再 ArrowLeft 循环到最后一个（元素审查）");
 
     // roving tabindex：只有当前子 tab 能被 Tab 键停住

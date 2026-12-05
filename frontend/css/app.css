@@ -1672,6 +1672,23 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
 .mirror-preview-tip {
   font: 400 var(--fs-sm)/1.4 var(--font-mono); color: var(--faint);
 }
+/* 投屏默认占位图：未开画面时给一张设备示意，避免预览位置空成一块（还带破图）。
+   scrcpy 画面在独立窗口、只有备用投屏低帧率画面才内嵌进下方预览块，故默认常驻；
+   真正有画面时由 JS 隐藏本块。虚线边框明确表达「这里还没有真实画面」。 */
+.mirror-placeholder {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 6px; width: 168px; padding: 14px 8px 12px; margin: 8px 0 2px;
+  border: 1px dashed var(--line-strong); border-radius: var(--r-sm);
+  background: var(--surface-2); color: var(--faint);
+}
+.mirror-placeholder-art { display: block; width: 76px; height: auto; }
+.mirror-placeholder-txt {
+  font: 500 var(--fs-sm)/1.4 var(--font-display); color: var(--muted);
+}
+.mirror-placeholder-sub {
+  font: 400 var(--fs-xs)/1.5 var(--font-mono); color: var(--faint);
+  text-align: center;
+}
 /* 截图预览：每次截屏后在卡片下方生成，默认宽度自适应工具卡内容区的最大宽度，
    右下角手柄可拖动改变大小、双击恢复自适应（与备用投屏预览同一手感）。 */
 .shot-preview {
@@ -1803,6 +1820,12 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
   object-fit: contain; background: var(--media-bg);
 }
 .ui-screen-inner.ui-empty-mode { display: none; }
+/* 元素审查空态占位图：没采集到截图时给一张设备示意 + 引导文案，
+   取代原先干巴巴的一行「尚无截图」。复用 .ui-empty 的居中布局，这里只做
+   纵向排列与图形尺寸；有真实截图后整个 #ui-screen-empty 由 hidden 隐藏。 */
+.ui-empty-figure { flex-direction: column; gap: 8px; }
+.ui-empty-art { display: block; width: 64px; height: auto; }
+.ui-empty-sub { font: 400 var(--fs-xs)/1.5 var(--font-mono); color: var(--faint); }
 /* 覆盖层接住点击（点画面定位元素）；框本身穿透，避免已画的框挡住内部子元素命中 */
 .ui-overlay { position: absolute; inset: 0; pointer-events: auto; cursor: crosshair; }
 .ui-box {

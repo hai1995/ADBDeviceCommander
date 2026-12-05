@@ -137,6 +137,7 @@
     // 备用投屏（没装 scrcpy 时的 screenrecord 管道 / 低帧率预览）
     toolMirror: $("tool-mirror"), toolMirrorStop: $("tool-mirror-stop"),
     mirrorState: $("mirror-state"), mirrorPreview: $("mirror-preview"),
+    mirrorPlaceholder: $("mirror-placeholder"),
     mirrorView: $("mirror-view"), mirrorSize: $("mirror-size"),
     mirrorFrame: $("mirror-frame"), mirrorGrip: $("mirror-grip"),
     mirrorBitrate: $("mirror-bitrate"), mirrorFps: $("mirror-fps"),
@@ -5824,6 +5825,8 @@
     if (!url || !els.mirrorView) return;
     mirrorFrameUrl = url;
     if (els.mirrorPreview) els.mirrorPreview.hidden = false;
+    // 真实画面开始刷新了，收起默认占位图（stopMirrorPreview 里再恢复）
+    if (els.mirrorPlaceholder) els.mirrorPlaceholder.hidden = true;
     const tick = () => {
       if (!els.mirrorView) return;
       els.mirrorView.src = url + "&t=" + Date.now();
@@ -5839,6 +5842,8 @@
     if (mirrorTimer) { clearInterval(mirrorTimer); mirrorTimer = null; }
     mirrorFrameUrl = "";
     if (els.mirrorPreview) els.mirrorPreview.hidden = true;
+    // 投屏停了，恢复默认占位图，别让预览位置空成一块
+    if (els.mirrorPlaceholder) els.mirrorPlaceholder.hidden = false;
     if (els.mirrorView) els.mirrorView.removeAttribute("src");
     if (els.toolMirrorStop) els.toolMirrorStop.disabled = true;
   }
