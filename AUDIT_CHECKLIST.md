@@ -1,0 +1,140 @@
+# ADBDeviceCommander 审查修复清单
+
+> 本文件是**活文档**，用于跟踪漏洞缺陷审查与修复进度。
+> 仓库：`hai1995/ADBDeviceCommander` · 分支：`main`（单分支开发）· 创建日期：2026-12-05
+
+## 使用与更新规则
+
+1. **每轮审查后**：在「二、模块审查矩阵」更新对应模块的状态与结论。
+2. **每轮修复后**：在「三、已修复缺陷台账」新增一条记录，并在「五、更新日志」记一笔。
+3. **推送要求**：清单改动随当轮修复一并提交，推送到 `main`，保持单分支、代码纯净。
+4. **状态符号**：
+
+| 符号 | 含义 |
+|------|------|
+| ✅ | 已审查，未发现需修复的问题 |
+| 🔧 | 已审查并发现缺陷、已修复 |
+| ⚠️ | 部分审查（仅覆盖局部，待补全） |
+| 🔲 | 待审查 |
+| ⏭️ | 已评估，判定无需深入（原因见结论） |
+
+5. **风险等级**：高 = 涉及命令执行/网络/不可信输入；中 = 文件操作/解析/配置；低 = 纯展示/工具函数。
+
+---
+
+## 一、进度总览
+
+| 指标 | 数值 | 更新时间 |
+|------|------|----------|
+| 累计审查轮次 | 1 | 2026-12-05 |
+| 累计修复缺陷 | 1 个缺陷族（7 处正则锚点） | 2026-12-05 |
+| 累计修复提交 | 1（`d2f507a`） | 2026-12-05 |
+| 已完整审查模块 | 见下方矩阵 ✅/🔧 | — |
+| 待审查 / 部分审查模块 | 见下方矩阵 🔲/⚠️ | — |
+| 最近一次全量测试 | 1982 passed / 1 skipped | 2026-12-05 |
+| 最近一次静态检查 | `ruff check .` 全绿 | 2026-12-05 |
+
+---
+
+## 二、模块审查矩阵
+
+### core 层（核心工具）
+
+| 模块 | 职责 | 风险 | 状态 | 结论 / 备注 |
+|------|------|------|------|-------------|
+| `shell.py` | 命令执行封装 | 高 | ✅ | argv 列表执行，无 `shell=True` |
+| `adb_inject.py` | PowerShell 注入防护 | 高 | ✅ | 转义细致；确立 `\Z` 安全约定（本轮修复参照基准）|
+| `constants.py` | 安全辅助（safe_name/posix_join/shq）| 高 | ✅ | 转义规范 |
+| `update.py` | 更新源 / SSRF 防护 | 高 | ✅ | 白名单 + 逐跳重定向校验 + IP 别名拦截 |
+| `wireless.py` | 无线连接 / 地址校验 | 高 | 🔧 | 本轮修复 4 处正则锚点 |
+| `appmgr.py` | 应用管理命令 | 高 | 🔧 | 本轮修复 `_PKG_RE` 锚点 |
+| `monkey.py` | Monkey 测试命令 | 高 | 🔧 | 本轮修复 `_PKG_RE` 锚点 |
+| `clipboard.py` | 剪贴板 / 脚本拼接 | 中 | ⚠️ | 已看脚本拼接段（590-700），待通读全文 |
+| `logcat.py` | 日志解析 / 时间 | 中 | 🔲 | 待排查 ReDoS、时间解析健壮性 |
+| `diag.py` | 诊断包收集写盘 | 中 | ⚠️ | 已看写盘段，待通读全文 |
+| `prefs.py` | 配置读写 / 反序列化 | 中 | ✅ | `json.load`，无危险反序列化 |
+| `runtime_log.py` | 日志脱敏 | 中 | ✅ | 覆盖 PAT/token/password/Bearer |
+| `apk.py` | APK 解析 | 中 | 🔲 | 待排查 zip 处理 / 路径穿越 |
+| `ui_dump.py` | UI XML 解析 | 中 | 🔲 | 待排查不可信 XML 解析 |
+| `devices.py` / `devinfo.py` | 设备信息 | 低 | ⚠️ | 部分浏览，未系统审查 |
+| `builtin_commands.py` / `commands.py` | 内置命令定义 | 中 | 🔲 | 待审查 |
+| `filelock.py` / `tmpfiles.py` / `longpath.py` / `imgbytes.py` | 文件 / 路径工具 | 低 | 🔲 | 待审查 |
+| `screenparams.py` / `monkey_log.py` / `monkey_report.py` | 参数 / 报告 | 低 | ⏭️ | 纯格式解析，输入多为 strip 后，低危 |
+| `envcheck.py` / `rootguard.py` / `win_theme.py` | 环境 / 主题 | 低 | 🔲 | 待审查 |
+
+### backend 层（服务）
+
+| 模块 | 职责 | 风险 | 状态 | 结论 / 备注 |
+|------|------|------|------|-------------|
+| `file_service.py` | 文件操作 | 高 | ✅ | `shq()` POSIX 转义规范 |
+| `perf_service.py` | 性能监控脚本 | 高 | 🔧 | 本轮修复 `_PKG_RE` 锚点 |
+| `controller.py` | 主控 / 退出判定 | 高 | 🔧 | 本轮修复 `_EXIT_RE` 锚点 |
+| `screen_service.py` | 截图 / 录屏 | 高 | ⚠️ | 已看 `rm -f` 段，待通读 |
+| `logcat_service.py` | 日志抓取 | 中 | 🔲 | 待深入审查 |
+| `scrcpy_service.py` | 投屏 | 中 | 🔲 | 待审查 |
+| `mirror_service.py` | 镜像 | 中 | 🔲 | 待审查 |
+| `mf_capture_service.py` / `mf_native.py` | 录屏（MediaFoundation）| 中 | 🔲 | 待审查 |
+| `device_service.py` / `device_proc.py` | 设备管理 | 中 | 🔲 | 待审查 |
+| `audio_service.py` | 音频 | 低 | 🔲 | 待审查 |
+| `bus.py` / `state.py` / `workers.py` | 基础设施 | 低 | 🔲 | 待审查 |
+
+### backend/controllers（API 控制器）
+
+| 模块 | 职责 | 风险 | 状态 | 结论 / 备注 |
+|------|------|------|------|-------------|
+| `base.py` | 控制器基类 | 中 | ✅ | 已审查 |
+| `file.py` | 文件控制 | 高 | ✅ | 路径校验到位 |
+| `settings.py` | 设置（adb 路径 / WiFi）| 高 | ⚠️ | 已看 adb_path/WiFi 段，待通读 |
+| `commands.py` | 指令台 | 高 | ⚠️ | exit 正则本轮已修，其余待通读 |
+| `update.py` | 更新控制 | 中 | ✅ | host 白名单校验完整 |
+| `apk.py` / `appmgr.py` / `logcat.py` / `monkey.py` / `perf.py` | 业务控制器 | 中 | 🔲 | 待审查 |
+| `record.py` / `screenshot.py` / `uielements.py` / `autorefresh.py` / `deviceinfo.py` / `device.py` | 业务控制器 | 中 | 🔲 | 待审查 |
+
+### 入口 / 工具 / 原生 / 前端
+
+| 模块 | 职责 | 风险 | 状态 | 结论 / 备注 |
+|------|------|------|------|-------------|
+| `main.py` | 启动入口 | 中 | ⚠️ | 部分浏览，待审查启动流程异常处理 |
+| `build.py` / `tools/*.py` | 构建 / 打包 / 推送 | 中 | 🔲 | 待审查（含 PAT 处理）|
+| `native/*.cpp` / `*.h` | C++ 原生 sink | 高 | 🔲 | 待排查内存安全 / 缓冲区边界 |
+| `frontend/js/app.js` | 前端主逻辑 | 高 | ✅ | innerHTML 均走 `escHtml`/`textContent` |
+| `frontend/index.html` / `app.css` | 页面 / 样式 | 低 | ⏭️ | 静态资源，低危 |
+
+---
+
+## 三、已修复缺陷台账
+
+| 编号 | 缺陷描述 | 等级 | 影响 | 修复方式 | 提交 | 验证 | 日期 |
+|------|----------|------|------|----------|------|------|------|
+| AUDIT-001 | 7 处安全白名单正则以 `$` 结尾，存在尾部换行绕过 | 低（纵深防御）| 带换行包名/mDNS/主机名可拼进设备端 shell 或回写配置 | 统一 `$`→`\Z`，补 3 个回归测试文件 | `d2f507a` | 1982 passed / ruff 全绿 | 2026-12-05 |
+
+> 缺陷族明细：`core/monkey.py`、`core/appmgr.py`、`backend/perf_service.py` 的 `_PKG_RE`；`core/wireless.py` 的 `_HOST_RE`/`_IPV6_CHARS_RE`/`_MDNS_NAME_RE`/IP 检测正则；`backend/controller.py` 的 `_EXIT_RE`。
+
+---
+
+## 四、待办清单（下一轮目标）
+
+按优先级排序，每轮聚焦 1-3 项，完成后更新本清单并推送。
+
+- [ ] **P1** 深入审查 `core/clipboard.py` 全文（脚本拼接是命令注入高发区）
+- [ ] **P1** 审查 `backend/scrcpy_service.py` / `mirror_service.py`（投屏/镜像进程调用）
+- [ ] **P1** 审查 `core/apk.py` / `ui_dump.py`（zip / XML 不可信输入解析）
+- [ ] **P2** 审查 `backend/logcat_service.py` + `core/logcat.py`（ReDoS / 缓冲区健壮性）
+- [ ] **P2** 审查 `backend/mf_capture_service.py` / `mf_native.py`（录屏路径 / 进程）
+- [ ] **P2** 通读 `backend/screen_service.py` / `settings.py` / `commands.py` 剩余部分
+- [ ] **P2** 审查 `native/*.cpp`（内存安全 / 缓冲区边界）
+- [ ] **P3** 审查 `tools/*.py`（构建脚本 / PAT 处理 / 路径）
+- [ ] **P3** 审查剩余 controllers 与 `main.py` 启动异常处理
+- [ ] **P3** 审查低危工具模块（filelock/tmpfiles/longpath/imgbytes 等）
+
+---
+
+## 五、更新日志
+
+| 日期 | 轮次 | 更新内容 | 提交 |
+|------|------|----------|------|
+| 2026-12-05 | 1 | 建立清单；记录首轮审查（已覆盖命令执行/SSRF/路径/XSS/配置）与 AUDIT-001 修复 | `d2f507a` |
+
+---
+
+> **维护提示**：每完成一轮审查或修复，请同步更新「进度总览」「模块审查矩阵」「已修复缺陷台账」「待办清单」「更新日志」五个部分，并随代码一并提交推送到 `main`。
