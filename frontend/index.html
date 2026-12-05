@@ -220,9 +220,8 @@
              避免「这张卡里的设置那张卡到底用不用」的疑惑。 -->
         <div class="savedir-row">
           <label class="lbl">保存目录</label>
-          <input id="lc-dir" type="text" class="inp grow" placeholder="Logcat 抓取保存目录">
-          <button id="lc-pick" class="btn" data-icon="folder">选择</button>
-          <button id="lc-open" class="btn" data-icon="folder">打开目录</button>
+          <input id="lc-dir" type="text" class="inp grow" placeholder="Logcat 抓取保存目录"
+                 title="此目录与「工具」「文件」页共享，三处实时同步；改目录请到「工具」页点「选择」浏览，或在此直接输入路径">
           <label class="lbl">缓冲区</label>
           <select id="lc-buf" class="inp sel-inp" title="监控与抓取共同读取的日志缓冲区范围">
             <option>main（主日志）</option>
@@ -859,7 +858,7 @@
           <button id="perf-start" class="btn accent" disabled data-icon="pulse">开始监控</button>
           <button id="perf-stop" class="btn" disabled data-icon="stop">停止</button>
           <button id="perf-export" class="btn" disabled data-icon="report">导出报告</button>
-          <button id="perf-view" class="btn" data-icon="folder">查看报告</button>
+          <button id="perf-view" class="btn" data-icon="folder" title="打开报告所在的保存目录文件夹（导出报告会自动用浏览器打开报告本身）">报告目录</button>
           <button id="perf-metrics-btn" class="btn" data-icon="settings"
                   title="设置需要监测和显示的指标（取消勾选可省设备端采样开销）">设置</button>
           <button id="perf-th" class="btn" data-icon="sliders"
@@ -945,9 +944,8 @@
       <section class="tab" data-tab="files">
         <div class="savedir-row">
           <label class="lbl">保存目录</label>
-          <input id="file-dir" type="text" class="inp grow" placeholder="文件下载保存目录">
-          <button id="file-pick" class="btn" data-icon="folder">选择</button>
-          <button id="file-open" class="btn" data-icon="folder">打开目录</button>
+          <input id="file-dir" type="text" class="inp grow" placeholder="文件下载保存目录"
+                 title="此目录与「工具」「Logcat」页共享，三处实时同步；改目录请到「工具」页点「选择」浏览，或在此直接输入路径">
         </div>
         <div class="file-panel">
           <div class="file-bar">

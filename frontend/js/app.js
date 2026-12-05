@@ -44,7 +44,7 @@
     lcCapZipstop: $("lc-cap-zipstop"),
     lcCapStart: $("lc-cap-start"), lcCapStop: $("lc-cap-stop"),
     lcCapStatus: $("lc-cap-status"), lcCapLevels: $("lc-cap-levels"),
-    lcDir: $("lc-dir"), lcOpen: $("lc-open"), lcPick: $("lc-pick"),
+    lcDir: $("lc-dir"),
     // tools
     toolDir: $("tool-dir"), toolOpen: $("tool-open"), toolPick: $("tool-pick"),
     toolShot: $("tool-shot"), shotClipboard: $("shot-clipboard"),
@@ -172,7 +172,7 @@
     fileTouch: $("file-touch"), fileUpload: $("file-upload"),
     fileUploadBtn: $("file-upload-btn"),
     fileBody: $("file-body"),
-    fileDir: $("file-dir"), fileOpen: $("file-open"), filePick: $("file-pick"),
+    fileDir: $("file-dir"),
     fileSelAll: $("file-sel-all"), fileBatchDl: $("file-batch-dl"),
     fileBatchDel: $("file-batch-del"), fileSelCount: $("file-sel-count"),
     fileTableWrap: $("file-table-wrap"), fileDropOverlay: $("file-drop-overlay"),
@@ -8096,8 +8096,7 @@
      按钮），避免误操作打断 adb 传输。只置灰 + 提示，不改数据；传输结束/取消后
      由 renderUploadQueue 调本函数自动解锁。查看其它页签不受影响。 */
   const GUARD_BTN_IDS = ["file-up", "file-refresh", "file-mkdir", "file-touch",
-                         "file-batch-dl", "file-batch-del", "file-upload-btn",
-                         "file-pick", "file-open"];
+                         "file-batch-dl", "file-batch-del", "file-upload-btn"];
   function applyTransferGuard() {
     const busy = guardActive();
     // 有传输但还没到阈值：安排一次延时复核（无进度事件的大文件也能按时锁上）。
@@ -10861,16 +10860,17 @@
         els.lcCapStop.disabled = !lcCapRunning;
       }
     });
-    // tools
+    // 「打开目录」只在「工具」页保留一处：三个保存目录输入是同一份配置、实时
+    // 镜像（见下方 input/change 同步），此前工具/Logcat/文件三页各挂一个按钮，
+    // 点的是同一个 open_save_dir(saveDir())，属重复入口。需要翻目录时去工具页，
+    // 或点性能页「报告目录」。
     els.toolOpen.addEventListener("click", () => callApi(api.open_save_dir(saveDir())));
-    els.lcOpen.addEventListener("click", () => callApi(api.open_save_dir(saveDir())));
-    els.fileOpen.addEventListener("click", () => callApi(api.open_save_dir(saveDir())));
-    // 「选择」：弹出系统文件夹对话框代替手动输入路径
+    // 「选择」：弹出系统文件夹对话框代替手动输入路径（同样只在工具页保留入口）
     // 三档结果必须分开处理：选中 → 写输入框并落盘；取消 → 静默（不打扰）；
     // 打不开 → 必须说一句。旧实现把后两者都当「取消」吞掉，于是按钮点下去
     // 毫无反应 —— 用户只能反复点，还以为程序卡了。
     // 点击瞬间先禁用：Windows 上首次弹对话框要几百毫秒，没有反馈会被当成没点上。
-    [["lcPick", els.lcDir], ["toolPick", els.toolDir], ["filePick", els.fileDir]]
+    [["toolPick", els.toolDir]]
       .forEach(([key, input]) => {
         if (!els[key] || !input) return;
         els[key].addEventListener("click", async () => {
