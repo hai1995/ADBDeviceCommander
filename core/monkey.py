@@ -21,7 +21,10 @@ core.monkey —— Monkey 压力测试参数校验与命令构造（纯逻辑）
 import re
 
 # 与 core.appmgr / perf_service 保持一致的严格包名正则。
-_PKG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.]*$")
+# 用 \Z 而非 $：$ 在末尾换行前也匹配，"com.foo\n" 会被误判为合法包名，
+# 拼进设备端 shell 后尾部换行被当成命令分隔符（见 adb_inject._SAFE_SERIAL_RE
+# 的同款注释）。\Z 才是真正的串尾，杜绝尾部换行绕过。
+_PKG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.]*\Z")
 
 MAX_PACKAGES = 20
 MIN_EVENTS = 1

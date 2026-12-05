@@ -89,7 +89,8 @@ from backend.perf_service import (
 PERF_THRESHOLDS = DEFAULT_THRESHOLDS
 PERF_MAX_DEVICES = 4
 PERF_PKG_CACHE_S = 120
-_EXIT_RE = re.compile(r"^exit(?:\s+-?\d+)?$", re.IGNORECASE)
+# \Z 而非 $：$ 在末尾换行前也匹配，与项目其它安全/边界校验正则保持同一约定。
+_EXIT_RE = re.compile(r"^exit(?:\s+-?\d+)?\Z", re.IGNORECASE)
 _UPDATE_HOSTS = (
     "github.com", "api.github.com", "codeload.github.com",
     "objects.githubusercontent.com", "raw.githubusercontent.com",

@@ -6,6 +6,17 @@ from core import wireless as w
 
 
 # ---------------------------------------------------------------- 地址规范化
+def test_security_regexes_reject_trailing_newline():
+    r"""安全白名单正则必须用 \Z 而非 $：$ 在末尾换行前也匹配，会让
+    尾部带换行的输入蒙混过关（与 adb_inject._SAFE_SERIAL_RE 同款约定）。"""
+    assert w._MDNS_NAME_RE.match("adb-XXXX._adb-tls-connect._tcp")
+    assert not w._MDNS_NAME_RE.match("adb-XXXX._adb-tls-connect._tcp\n")
+    assert w._IPV6_CHARS_RE.match("fe80::1")
+    assert not w._IPV6_CHARS_RE.match("fe80::1\n")
+    assert w._HOST_RE.match("android-abc.local")
+    assert not w._HOST_RE.match("android-abc.local\n")
+
+
 def test_normalize_accepts_plain_ip_and_adds_default_port():
     assert w.normalize_endpoint("192.168.1.23") == ("192.168.1.23:5555", "")
 

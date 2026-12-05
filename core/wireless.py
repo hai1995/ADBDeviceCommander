@@ -28,17 +28,20 @@ _IPV4_RE = re.compile(
     r"^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}"
     r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$")
 # 主机名：字母数字开头结尾，中间允许点和横线（手机热点常给 `android-abc.local`）
+# \Z 而非 $：前瞻与串尾都用绝对锚点，尾巴带换行的主机名不能混过白名单。
 _HOST_RE = re.compile(
-    r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
-_IPV6_CHARS_RE = re.compile(r"^[0-9A-Fa-f:.]+$")
+    r"^(?=.{1,253}\Z)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\Z")
+_IPV6_CHARS_RE = re.compile(r"^[0-9A-Fa-f:.]+\Z")
 
 # mDNS 无线设备的序列号里没有冒号，形如
 # `adb-26151FDF60083B-9tP4nl._adb-tls-connect._tcp`（Android 11+ 无线调试）
 _MDNS_MARKERS = ("_adb-tls-connect", "_adb-tls-pairing")
 # mDNS 服务名的合法字符：字母数字 + `.` `-` `_`（下划线是 mDNS 服务标签的一部分，
 # 也是它过不了普通主机名白名单的唯一原因）。
-_MDNS_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$")
+# \Z 而非 $：$ 在末尾换行前也匹配，尾部带换行的服务名会蒙混过关、被拼进
+# adb connect 参数并回写配置（与 adb_inject._SAFE_SERIAL_RE 同款约定）。
+_MDNS_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,252}\Z")
 
 
 def is_wireless_serial(serial) -> bool:
@@ -137,7 +140,7 @@ def normalize_endpoint(text, default_port=DEFAULT_PORT):
     # 否则它会落进主机名白名单被当成合法主机名，一路走到 adb connect 才失败，
     # 用户看到的是「连接超时 / 无法解析」——与真正的原因（地址写错）无关。
     # 不带点的纯数字（如 `12345`）仍按主机名处理：那不像 IP，拦下来反而误伤。
-    if re.match(r"^[0-9]+\.[0-9.]+$", host) and not _IPV4_RE.match(host):
+    if re.match(r"^[0-9]+\.[0-9.]+\Z", host) and not _IPV4_RE.match(host):
         return "", "IP 地址不合法（四段 0~255，形如 192.168.1.23）"
     if not (_IPV4_RE.match(host) or _HOST_RE.match(host)):
         return "", "IP / 主机名含非法字符（只允许字母、数字、点、横线）"

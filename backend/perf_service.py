@@ -68,7 +68,7 @@ MAX_FAILS = 3
 
 # 包名白名单：它会直接拼进设备端 shell 脚本，绝不能让 `;`、`$()`、反引号
 # 之类的东西漏进去（那等于给设备执行任意命令的口子）。
-_PKG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.]*$")
+_PKG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.]*\Z")
 
 # 指标元数据：key -> (标题, 单位, 固定上限或 None)
 METRICS = (

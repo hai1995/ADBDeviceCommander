@@ -46,6 +46,10 @@ def test_valid_package_whitelist():
     assert not appmgr.valid_package("com.foo;rm -rf /")
     assert not appmgr.valid_package("com foo")
     assert not appmgr.valid_package("-p")
+    # 尾部换行：$ 会在末尾换行前匹配从而误放行，必须用 \Z 拒绝，
+    # 否则 build() 会把它当包名拼进设备端 shell 命令。
+    assert not appmgr.valid_package("com.foo\n")
+    assert not appmgr.valid_package("com.foo\r\n")
 
 
 def test_build_actions_tokens():

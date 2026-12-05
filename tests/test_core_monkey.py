@@ -10,7 +10,9 @@ def test_valid_package_whitelist():
     assert monkey.valid_package("a")
     assert monkey.valid_package("com.foo_1.bar2")
     for bad in ("", None, "com foo", "com.foo;rm -rf /", "$(id)",
-                "a`id`", "a|b", "a&&b", "a\nb", "-p"):
+                "a`id`", "a|b", "a&&b", "a\nb", "-p",
+                # 尾部换行：$ 会在末尾换行前匹配从而误放行，必须用 \Z 拒绝。
+                "com.foo\n", "com.foo\r\n"):
         assert not monkey.valid_package(bad), bad
 
 

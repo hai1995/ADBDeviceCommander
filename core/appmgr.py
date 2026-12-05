@@ -16,7 +16,8 @@ core.appmgr —— 应用管理动作（纯逻辑：动作白名单 + 命令构�
 import re
 
 # 与 perf_service._PKG_RE 保持一致（刻意各自持有，避免 core 反向依赖 backend）。
-_PKG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.]*$")
+# \Z 而非 $：尾部换行不能被当成合法包名拼进设备端 shell（详见 monkey 同款注释）。
+_PKG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.]*\Z")
 
 # 动作 -> (中文名, 是否破坏性操作)。破坏性操作前端要二次确认。
 ACTIONS = {
