@@ -10,6 +10,8 @@
 """
 import json
 
+import pytest
+
 from core import update
 
 FEED = "https://api.github.com/repos/x/y/releases/latest"
@@ -443,3 +445,67 @@ def test_pick_asset_handles_non_finite_size():
         '{"tag_name":"v2026.1120.0912","assets":['
         '{"name":"app_win64.zip","browser_download_url":"http://x/a.zip","size":NaN}]}')
     assert update.normalize(payload2)["asset"]["size"] == 0
+
+
+def test_http_get_rejects_unsafe_redirect_target(monkeypatch):
+    """[SSRF 守卫] urlopen 默认跟随 302，必须对每一跳重定向重新过白名单。
+
+    初始 URL 合法但 302 到 169.254.169.254（云元数据）是经典的带回显 SSRF 绕过：
+    只校验初始 URL 挡不住。这里用本地服务器真发一次 302，验证重定向目标被拦截、
+    元数据正文绝不会被读回。放行初始 URL 用 monkeypatch（它代表"用户配的合法源"），
+    重定向目标仍走真实的 feed_url_allowed。
+    """
+    import http.server
+    import threading
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
+            self.end_headers()
+
+        def log_message(self, *a):
+            return
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}/start"
+    orig = update.feed_url_allowed
+    monkeypatch.setattr(update, "feed_url_allowed",
+                        lambda u: True if u == url else orig(u))
+    try:
+        with pytest.raises(ValueError, match="重定向到了不安全地址"):
+            update._http_get(url, timeout=3)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_check_translates_unsafe_redirect_to_error(monkeypatch):
+    """重定向被拦后，check() 必须翻成 status=error 且不回显任何正文。"""
+    import http.server
+    import threading
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", "http://127.0.0.1/admin")
+            self.end_headers()
+
+        def log_message(self, *a):
+            return
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}/start"
+    orig = update.feed_url_allowed
+    monkeypatch.setattr(update, "feed_url_allowed",
+                        lambda u: True if u == url else orig(u))
+    try:
+        res = update.check("2026.0101.0000", url, timeout=3)
+        assert res["status"] == "error"
+        assert res["version"] == "" and res["notes"] == ""
+        assert "PWNED" not in str(res)
+    finally:
+        srv.shutdown()
+        srv.server_close()

@@ -183,7 +183,9 @@ def _meminfo_summary_block(text):
     end = text.find("Total RAM:", start)
     if end < 0:
         return text[start:]
-    # 含 Total RAM 那一行（其后的 Free/Used/Lost RAM 也一并保留，画像更完整）
+    # 只保留到 Total RAM 那一行（含）。其后的 Free/Used/Lost RAM 行在这段
+    # dumpsys 输出里紧随其后，但这里刻意不收——调用方只需 Total RAM 这一条
+    # 全局画像；下游解析也只认 by process 段，多收行只会让诊断包变大。
     nl = text.find("\n", end)
     return text[start:(nl if nl > 0 else len(text))]
 

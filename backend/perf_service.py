@@ -646,7 +646,19 @@ class PerfMonitor:
     def _apply_focus(self, cur):
         """用本次采样探到的前台包名刷新 pkg（仅跟随前台模式、且确实探到时）。"""
         focus = cur.get("focus") or ""
-        if focus and _PKG_RE.match(focus):
+        if focus and _PKG_RE.match(focus) and focus != self.pkg:
+            # 前台切换：本帧起改用新包取数，但 _prev 里的 frames/janky/proc 基线
+            # 属于上一个包——dumpsys gfxinfo 的帧计数是「自进程启动累计」，两个包
+            # 的累计值相减会得到一帧错值（负差分被吞成 None，正的同样是假数据）。
+            # 整机 stat 与包无关，保留；这三个按包取数的基线清零，切包后第一帧
+            # 自然报「无数据」，下一帧起用同一包的新基线正常差分。
+            # 原地改字段（而非换新 dict）：_collect 里 prev 与 self._prev 指向同一
+            # 对象，本帧的差分就能立即用到清空后的基线。
+            prev = self._prev
+            if prev is not None:
+                prev["frames"] = None
+                prev["janky"] = None
+                prev["proc"] = None
             self.pkg = focus
             self.info["pkg"] = focus
 
@@ -862,7 +874,7 @@ def summarize(values):
 
 
 def metric_summary(samples):
-    """六个指标各自的统计（无数据的指标为 None）。"""
+    """七个指标各自的统计（无数据的指标为 None）。"""
     return {k: summarize(_values(samples, k)) for k, _t, _u, _m in METRICS}
 
 
@@ -1782,10 +1794,11 @@ def _alert_card_html(alerts, thresholds=None):
 
 
 def build_report_html(samples, info, thresholds=None, generated_at=None, metrics=None):
-    """生成自包含的 HTML 报告（无外链、无脚本，双击即可看）。
+    """生成自包含的 HTML 报告（无外链，图表脚本内联，双击即可看）。
 
-    图表带悬停提示：鼠标停在曲线上浮出该时刻的时间与读数（SVG 原生
-    <title>，无需脚本，离线双击可用）。
+    默认走内联 SVG 图表（悬停提示用 SVG 原生 <title>，无需脚本、离线可用）；
+    若调用方启用 ECharts（use_ec），则把 ECharts 初始化脚本一并内联进 HTML——
+    脚本是内联的，仍然无外部依赖、离线双击可用。
     thresholds 由调用方（controller）从用户配置解析后传入：None = 内置基线，
     {} = 用户关掉了全部告警。报告、界面、CSV 必须按同一份阈值判，缺一不可。
 

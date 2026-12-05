@@ -908,6 +908,40 @@ def test_auto_mode_collect_applies_focus_pkg(monkeypatch):
     assert "dumpsys gfxinfo com.spotify.music" in auto._script()
 
 
+def test_focus_switch_resets_per_pkg_diff_baseline():
+    """跟随前台切包时，必须丢弃上一个包的 frames/janky/proc 差分基线。
+
+    gfxinfo 的帧计数是「自进程启动累计」。切包后若拿新包累计值减旧包累计值，
+    会算出假的 fps / 卡顿 / 应用 CPU（负差分被吞成 None，正的同样是错数据）。
+    _apply_focus 换包时应把 _prev 里这三个按包取数的基线清零，整机 stat 保留。
+    """
+    auto = svc.PerfMonitor("adb", "S1", 1.0, "")
+    auto._prev = {"t": 1.0, "stat": {"total": 100, "idle": 60},
+                  "proc": {"utime": 50, "stime": 10},
+                  "frames": 1000, "janky": 10, "jank_cum": 1.0,
+                  "focus": "com.a.app"}
+    auto.pkg = "com.a.app"
+    auto._apply_focus({"focus": "com.b.app"})
+    assert auto.pkg == "com.b.app"
+    assert auto._prev["frames"] is None, "切包后帧基线必须清空"
+    assert auto._prev["janky"] is None, "切包后卡顿基线必须清空"
+    assert auto._prev["proc"] is None, "切包后应用 CPU 基线必须清空"
+    assert auto._prev["stat"] == {"total": 100, "idle": 60}, "整机 stat 与包无关，应保留"
+
+
+def test_focus_unchanged_keeps_diff_baseline():
+    """前台包没变时不重置基线，否则每帧都会误清、fps 永远采不到。"""
+    auto = svc.PerfMonitor("adb", "S1", 1.0, "")
+    auto._prev = {"t": 1.0, "stat": {"total": 100, "idle": 60},
+                  "proc": {"utime": 50, "stime": 10},
+                  "frames": 1000, "janky": 10, "jank_cum": 1.0,
+                  "focus": "com.a.app"}
+    auto.pkg = "com.a.app"
+    auto._apply_focus({"focus": "com.a.app"})
+    assert auto._prev["frames"] == 1000, "同包切换不该清基线"
+    assert auto._prev["proc"] == {"utime": 50, "stime": 10}
+
+
 def test_collect_reuses_gfx_parse_no_double_work(monkeypatch):
     """_collect 直接复用 _diff_state 解析出的 frames/janky/jank_cum，
     不得再调用 parse_gfxinfo_detail（用计数器确认只解析一次）。"""

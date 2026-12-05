@@ -885,6 +885,10 @@ class LogcatCapture:
 
         session = 0
         outcome_error = ""         # 重连窗口耗尽等原因导致的最终报错（区别于写盘异常）
+        # 「启动瞬间点停止」早退分支已自行清理状态并 push 了 stopped(no_file)。
+        # 它 return 后仍会走 finally；此标志让 finally 跳过打包/推送，避免再弹
+        # 一条「设备可能已断开」的假掉线 error（用户明明是自己停的）。
+        early_stopped = False
         try:
             while True:
                 session += 1
@@ -927,6 +931,7 @@ class LogcatCapture:
                     with self._lock:
                         stop_during_start = serial in self._stopreq
                     if stop_during_start:
+                        early_stopped = True
                         _terminate(proc)
                         with self._lock:
                             self._procs.pop(serial, None)
@@ -1245,7 +1250,9 @@ class LogcatCapture:
                 self._procs.pop(serial, None)
                 self._starting.discard(serial)
                 # 在 discard 之前取：区分「用户点了停止」与「adb 自己退出了」。
-                stopped_by_user = serial in self._stopreq
+                # early_stopped 是本函数早退分支（启动瞬间点停止）标记的，等价于
+                # 用户停止——它已 push 过 stopped(no_file)，不能再走「假掉线」分支。
+                stopped_by_user = early_stopped or serial in self._stopreq
                 self._stopreq.discard(serial)
                 self._reconnecting.discard(serial)
                 self._gone.discard(serial)
@@ -1339,7 +1346,10 @@ class LogcatCapture:
                     payload["text"] = (note + "缺失时段见文件内 [logcat] 标记）")
                 if zip_err:
                     payload["zip_error"] = zip_err
-                self.bus.push("logcat_capture", payload)
+                if not early_stopped:
+                    # 早退分支已 push 过 stopped(no_file)，这里不能再弹第二条
+                    # stopped（会让用户看到两次 toast，且第二次没有 no_file 标记）。
+                    self.bus.push("logcat_capture", payload)
 
     @staticmethod
     def _zip_one(path):

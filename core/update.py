@@ -309,12 +309,28 @@ def _http_get(url: str, timeout: int):
     import urllib.error
     import urllib.request
 
+    class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+        """每一跳重定向都必须重新过白名单，堵住「合法源 302 到内网/元数据」的绕过。
+
+        urlopen 默认自动跟随 301/302，只对初始 URL 校验是不够的：攻击者配置一个
+        合法域名的更新源、先回 JSON 再 302 到 169.254.169.254，就能把云元数据正文
+        经 normalize() 回显到弹窗。这里在 redirect_request 里对目标 URL 再跑一次
+        feed_url_allowed，不安全则抛 ValueError（由 check 统一翻译成人话错误）。
+        """
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if not feed_url_allowed(newurl):
+                raise ValueError(
+                    "更新源重定向到了不安全地址：{}（只允许 http/https 且非回环/元数据地址）".format(
+                        newurl))
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
     req = urllib.request.Request(url, headers={
         "User-Agent": UA,
         "Accept": "application/vnd.github+json, application/json",
     })
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with opener.open(req, timeout=timeout) as r:
             # 6MB 上限：正常 Release 正文远小于此，挡住「返回了整页 HTML」的情况
             return r.getcode(), r.read(6 * 1024 * 1024).decode("utf-8", "replace")
     except urllib.error.HTTPError as e:

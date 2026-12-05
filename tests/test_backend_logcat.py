@@ -279,6 +279,12 @@ def test_capture_stopped_at_startup_leaves_no_empty_file(tmp_path, monkeypatch):
     assert ev.get("no_file") is True
     assert "没有生成" in (ev.get("text") or ""), "得说清本次没有生成文件"
     assert not ev.get("zip_error"), "没有文件可打包时不该报「打包失败」"
+    # 用户是自己主动停的，绝不能再弹「设备可能已断开/离线」的假掉线 error，
+    # 也不能在 stopped(no_file) 之外再弹第二条普通 stopped。
+    assert not bus.has_capture_status("error"), "主动停止不该报假掉线 error"
+    stops = [e for e in bus.events
+             if e["kind"] == "logcat_capture" and e["payload"].get("status") == "stopped"]
+    assert len(stops) == 1, f"只应有一条 stopped 事件，实际 {len(stops)}"
 
 
 def _make_capture(bus, monkeypatch, lines, block_after=None, getsize=None):
