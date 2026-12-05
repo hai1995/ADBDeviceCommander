@@ -35,13 +35,16 @@ import subprocess
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote
 
 from backend.device_proc import kill_device_process
 from core import imgbytes
 from core.constants import no_window_flags
 from core.longpath import path_isdir, path_isfile
+
+# http.server（及它拖进的 http.client → ssl → email 依赖链，实测 ~25ms，占
+# 顶层 import 的 1/4）刻意不在顶层导入：帧服务只在「没装 scrcpy + 用户点低帧率
+# 预览」这条冷门路径才用得到，启动期 100% 不碰。见下方 _ensure_frame_http()。
 
 # ---- 播放器：按「延迟表现」排序，越靠前越优先 ----
 PLAYER_ORDER = ("ffplay", "mpv", "mplayer", "vlc")
@@ -617,8 +620,13 @@ class FrameServer:
         with self._start_lock:
             if self._httpd is not None:
                 return self._port
+            # 惰性加载 http.server：只有真正要起帧服务时才付这 ~25ms 导入开销。
+            _ensure_frame_http()
             try:
-                self._httpd = _ThreadingFrameServer(("127.0.0.1", 0), _make_handler(self))
+                server_cls, handler_factory = _ThreadingFrameServer, _make_handler
+                if server_cls is None or handler_factory is None:
+                    return 0   # 环境缺 http.server：降级，绝不抛异常到 UI
+                self._httpd = server_cls(("127.0.0.1", 0), handler_factory(self))
                 self._port = self._httpd.server_address[1]
             except Exception:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
                 self._httpd = None
@@ -662,52 +670,82 @@ class FrameServer:
             self._frames.clear()
 
 
-class _ThreadingFrameServer(ThreadingHTTPServer):
-    """关闭监听 socket 的等待：默认 allow_reuse_address 在 Windows 上会让端口
-    处于 TIME_WAIT，重启程序时偶发绑定失败。"""
-    allow_reuse_address = True
-    daemon_threads = True
+# ---- http.server 惰性工厂（启动提速，见文件头 import 处说明）-----------------
+# 模块级名字保留为 None，测试仍可 monkeypatch 成假 server/handler（惰性工厂会
+# 识别「已被替换」并原样使用，不覆盖）：既有并发幂等 / 端口安全测试无需改结构。
+_ThreadingFrameServer = None
+_make_handler = None
+_frame_http_lock = threading.Lock()
 
 
-def _make_handler(server):
-    class _Handler(BaseHTTPRequestHandler):
-        server_version = "ADCMirror/1.0"
+def _ensure_frame_http():
+    """首次真正要用帧服务时才 import http.server 并构造 server/handler 类。
 
-        def _deny(self):
-            with contextlib.suppress(Exception):
-                self.send_error(403, "local only")
-
-        def do_GET(self):
-            if not str(self.client_address[0]).startswith("127."):
-                return self._deny()
-            if not self.path.startswith("/frame"):
-                with contextlib.suppress(Exception):
-                    self.send_error(404, "not found")
-                return None
-            serial = ""
-            if "?" in self.path:
-                serial = (parse_qs(self.path.split("?", 1)[1]).get("serial")
-                          or [""])[0]
-            data = server.get_frame(serial)
-            if not data:
-                with contextlib.suppress(Exception):
-                    self.send_error(404, "no frame")
-                return None
-            with contextlib.suppress(Exception):
-                self.send_response(200)
-                self.send_header("Content-Type", "image/png")
-                self.send_header("Content-Length", str(len(data)))
-                # 每次都要拿最新一帧，禁止任何缓存
-                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
-                self.send_header("Pragma", "no-cache")
-                self.end_headers()
-                self.wfile.write(data)
-
-        def log_message(self, fmt, *args):
-            """静默：默认会把每次拉帧打到 stderr，.pack 后污染控制台。"""
+    双检锁：并发 start() 只加载一次。判据刻意用「两个符号都非 None」而不是
+    单独的 ready 标志——monkeypatch 恢复后符号回到 None，下次能自愈重建；
+    被 monkeypatch 替换的符号保持原样不覆盖，既有测试无需改结构。
+    import 失败（极小概率环境缺库）不抛，交给 start() 的降级路径。
+    """
+    global _ThreadingFrameServer, _make_handler
+    if _ThreadingFrameServer is not None and _make_handler is not None:
+        return
+    with _frame_http_lock:
+        if _ThreadingFrameServer is not None and _make_handler is not None:
             return
+        try:
+            from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-    return _Handler
+            if _ThreadingFrameServer is None:
+                class _ThreadingFrameServerImpl(ThreadingHTTPServer):
+                    """allow_reuse_address 避免 Windows TIME_WAIT 偶发绑定失败。"""
+                    allow_reuse_address = True
+                    daemon_threads = True
+                _ThreadingFrameServer = _ThreadingFrameServerImpl
+
+            if _make_handler is None:
+                def _make_handler_impl(server):
+                    class _Handler(BaseHTTPRequestHandler):
+                        server_version = "ADCMirror/1.0"
+
+                        def _deny(self):
+                            with contextlib.suppress(Exception):
+                                self.send_error(403, "local only")
+
+                        def do_GET(self):
+                            if not str(self.client_address[0]).startswith("127."):
+                                return self._deny()
+                            if not self.path.startswith("/frame"):
+                                with contextlib.suppress(Exception):
+                                    self.send_error(404, "not found")
+                                return None
+                            serial = ""
+                            if "?" in self.path:
+                                serial = (parse_qs(self.path.split("?", 1)[1]).get("serial")
+                                          or [""])[0]
+                            data = server.get_frame(serial)
+                            if not data:
+                                with contextlib.suppress(Exception):
+                                    self.send_error(404, "no frame")
+                                return None
+                            with contextlib.suppress(Exception):
+                                self.send_response(200)
+                                self.send_header("Content-Type", "image/png")
+                                self.send_header("Content-Length", str(len(data)))
+                                # 每次都要拿最新一帧，禁止任何缓存
+                                self.send_header("Cache-Control",
+                                                 "no-store, no-cache, must-revalidate")
+                                self.send_header("Pragma", "no-cache")
+                                self.end_headers()
+                                self.wfile.write(data)
+
+                        def log_message(self, fmt, *args):
+                            """静默：默认会把每次拉帧打到 stderr，.pack 后污染控制台。"""
+                            return
+
+                    return _Handler
+                _make_handler = _make_handler_impl
+        except Exception:  # noqa: BLE001  惰性加载失败交给 start() 的降级路径
+            return
 
 
 class SnapMirror:

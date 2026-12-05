@@ -745,7 +745,11 @@ def test_frame_server_start_idempotent_under_concurrency(monkeypatch):
     import threading
 
     fs = svc.FrameServer()
+    # http.server 已改为惰性加载：先触发一次拿到真实 server 类供继承。
+    # 正常路径只有 start() 时才加载；这里显式调用仅为构造测试替身的基类。
+    svc._ensure_frame_http()
     real_cls = svc._ThreadingFrameServer
+    assert real_cls is not None, "惰性加载应构造出真实 server 类"
     servers = []
     gate = threading.Event()
 
@@ -882,3 +886,33 @@ def test_frame_server_binds_loopback_ephemeral_port_never_kills(monkeypatch):
     # 第二次绑定成功：复用同一约定（仍是回环 + 端口 0）
     assert srv.start() == 12345
     assert calls == [("127.0.0.1", 0), ("127.0.0.1", 0)], calls
+
+
+def test_http_server_loaded_lazily_not_at_import(monkeypatch):
+    """[启动提速守卫] http.server 依赖链不在模块导入期加载，只在真正起帧服务时加载。
+
+    http.server 会连带拖进 http.client → ssl → email 一整串（实测 ~25ms，占
+    backend.controller 顶层 import 的 1/4），而帧服务只在「没装 scrcpy + 用户
+    点低帧率预览」时才用。启动期 100% 不碰它。守卫两点：
+      * 导入 backend.mirror_service 后，两个惰性符号仍是 None；
+      * 首次 _ensure_frame_http() 后才构造出真实 server/handler。
+    防止将来有人图省事把 `from http.server import ...` 挪回模块顶层。
+    """
+    # 用干净子进程测「导入期」：本测试模块自身已 import svc，进程内状态不干净。
+    import subprocess
+    import sys
+    code = (
+        "import backend.mirror_service as m, sys; "
+        "assert m._ThreadingFrameServer is None and m._make_handler is None; "
+        "assert 'http.server' not in sys.modules, 'http.server 不应在导入期加载'"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], cwd=os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__))), capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+
+    # 惰性加载后可拿到真实类，且幂等（重复调用不重建）
+    svc._ensure_frame_http()
+    cls1, handler1 = svc._ThreadingFrameServer, svc._make_handler
+    assert cls1 is not None and handler1 is not None
+    svc._ensure_frame_http()
+    assert svc._ThreadingFrameServer is cls1 and svc._make_handler is handler1
