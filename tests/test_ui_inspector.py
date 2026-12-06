@@ -179,6 +179,33 @@ def test_xpath_same_level_duplicate_adds_index():
     assert xp1 != xp2 and "@index='0'" in xp1 and "@index='1'" in xp2
 
 
+def test_wide_list_sibling_disambiguation_still_correct():
+    """宽列表消歧改为一次性 Counter 统计后，index 消歧结果须与逐兄弟比较一致。
+
+    这是 O(n²)→O(n) 优化的正确性回归：几十个同签名同级节点，每个都必须
+    追加自己的 index 才能互相区分；若计数口径出错，xpath 会塌成同一条。
+    """
+    n = 60
+    parts = ['<?xml version="1.0"?><hierarchy rotation="0">',
+             '<node index="0" class="android.widget.ListView" bounds="[0,0][1080,1920]">']
+    for i in range(n):
+        parts.append(
+            f'<node index="{i}" text="row {i}" resource-id="com.app:id/item_row" '
+            f'class="android.widget.TextView" package="com.app" content-desc="" '
+            f'clickable="true" enabled="true" bounds="[0,{i * 10}][1080,{i * 10 + 40}]"/>')
+    parts.append('</node></hierarchy>')
+    r = u.build_tree("".join(parts))
+    assert r["ok"] is True and r["count"] == n + 1
+    kids = r["flat"][1:]  # 第 0 个是 ListView，其余是同级行
+    # 全部同签名 → 每个都靠 index 消歧 → xpath 两两不同
+    xps = [d["xpath"] for d in kids]
+    assert len(set(xps)) == n, "同级同签名节点的 xpath 未正确消歧"
+    assert "@index=" in xps[0]
+    # 每条 xpath 都带各自的 index 值（i 唯一）
+    for i, d in enumerate(kids):
+        assert f"@index='{i}'" in d["xpath"]
+
+
 def test_xpath_candidates_multiple_strategies():
     node = {"class": "android.widget.Button", "resource-id": "com.x:id/btn_12345",
             "text": "提交", "index": "0"}

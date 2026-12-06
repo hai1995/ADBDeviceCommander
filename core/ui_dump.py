@@ -22,6 +22,7 @@ import hashlib
 import re
 import subprocess
 import xml.etree.ElementTree as ET
+from collections import Counter
 
 from core.constants import adb_kwargs
 
@@ -289,31 +290,55 @@ def _base_seg_preds(node):
     return (cls or "node"), preds
 
 
-def _xpath_seg(node, siblings=None):
-    """生成单个节点的 XPath 段（含同级重复消歧）。"""
-    sig = _base_seg_preds(node)
-    seg_name, preds = sig
+def _base_seg_sig(node):
+    """基础 XPath 段的**不可变签名**：``(段名, tuple(谓词))``。
+
+    与 ``_base_seg_preds`` 返回同样的定位信息，但谓词用 tuple 而非 list，
+    因而可哈希、可直接作为 ``Counter`` 的 key —— 这是消歧从 O(n²) 降为 O(n)
+    的关键：原实现对每个节点都要重新调用 ``_base_seg_preds`` 逐兄弟比较
+    （每次都重跑正则 + XPath 字面量拼接），宽列表界面（一个 parent 下几百
+    上千同级节点）会退化成平方级；改为一次分组统计签名出现次数即可。
+
+    ``build_tree`` 传给 ``xpath_for`` / ``xpath_candidates`` 的 ``dup_count``
+    就是「本节点签名在同组中出现的次数」，``>1`` 才需要追加 index 消歧。
+    """
+    seg_name, preds = _base_seg_preds(node)
+    return (seg_name, tuple(preds))
+
+
+def _xpath_seg(node, siblings=None, dup_count=None):
+    """生成单个节点的 XPath 段（含同级重复消歧）。
+
+    :param dup_count: 本节点基础签名在同级中出现的次数（由 build_tree 用
+        ``Counter`` 一次算好）。None 时回退逐兄弟比较——保留旧签名兼容外部
+        按位置/关键字直接调用的场景，且结果完全一致。
+    """
+    seg_name, preds = _base_seg_preds(node)
     idx = node.get("index") or ""
     if siblings and idx:
-        # _base_seg_preds 统一返回 (段名, 谓词列表)，直接比较即可（勿混用 tuple）
-        dup = sum(1 for s in siblings if _base_seg_preds(s) == sig)
-        ip = "@index=" + _xpath_literal(idx)
-        if dup > 1 and ip not in preds:
-            preds.append(ip)  # 同级同名：追加 index 消歧，避免命中多个
+        if dup_count is None:
+            sig = (seg_name, tuple(preds))
+            dup_count = sum(1 for s in siblings if _base_seg_sig(s) == sig)
+        if dup_count > 1:
+            ip = "@index=" + _xpath_literal(idx)
+            if ip not in preds:
+                preds.append(ip)  # 同级同名：追加 index 消歧，避免命中多个
     return seg_name + "[" + " and ".join(preds) + "]"
 
 
-def xpath_for(node, parent_xpath="", siblings=None):
+def xpath_for(node, parent_xpath="", siblings=None, dup_count=None):
     """生成 Appium 风格 XPath，稳健优先、index 兜底。
 
     :param node: 节点 dict（含 class/resource-id/text/index 等）
     :param parent_xpath: 父节点 XPath，缺省为 /hierarchy
     :param siblings: 同级节点列表，用于重复消歧（可选；不传则不加 index）
+    :param dup_count: 预计算的同级签名出现次数（可选，见 _xpath_seg）
     """
-    return (parent_xpath or "/hierarchy") + "/" + _xpath_seg(node, siblings)
+    return ((parent_xpath or "/hierarchy") + "/" +
+            _xpath_seg(node, siblings, dup_count))
 
 
-def xpath_candidates(node, parent_xpath="", siblings=None):
+def xpath_candidates(node, parent_xpath="", siblings=None, dup_count=None):
     """给一个节点生成多条候选定位策略（去重、顺序即推荐度）。
 
     每条是 ``{"label": 说明, "value": 完整 XPath}``：
@@ -321,6 +346,10 @@ def xpath_candidates(node, parent_xpath="", siblings=None):
       2. 完整 id：保留原始 resource-id 精确匹配（动态 id 时用）
       3. text：按可见文字精确定位
       4. class+index：结构稳定但依赖同级顺序的保底方案
+
+    ``dup_count`` 由 build_tree 预计算并同时传给 ``xpath_for``，避免这里
+    再走一次逐兄弟比较（原本每个节点因「主 XPath + 候选推荐」各算一次，
+    同样的 O(n) 扫描做了两遍）。
     """
     base = parent_xpath or "/hierarchy"
     out, seen = [], set()
@@ -337,7 +366,7 @@ def xpath_candidates(node, parent_xpath="", siblings=None):
     seg_name = cls or "node"
 
     # 推荐：复用主策略的段（去掉 base 前缀）
-    main = xpath_for(node, parent_xpath, siblings)
+    main = xpath_for(node, parent_xpath, siblings, dup_count)
     add("推荐", main[len(base) + 1:])
     if rid:
         add("完整 id", seg_name + "[@resource-id=" + _xpath_literal(rid) + "]")
@@ -417,12 +446,21 @@ def build_tree(xml_text):
     for d in flat:
         sibs_by_parent.setdefault(d["parent"], []).append(d)
     by_order = {d["order"]: d for d in flat}
+    # 每个 parent 分组只扫一遍：签名计数一次算好。原来是「每个节点各扫一遍
+    # 全部兄弟 × 两次(xpath_for/candidates)」，宽列表会退化成 O(n²)——400
+    # 节点实测 350ms、1600 节点约 4s；改为分组 Counter 后整体 O(n)。
+    dup_counts = {}
+    for pid, sibs in sibs_by_parent.items():
+        counts = Counter(_base_seg_sig(s) for s in sibs)
+        for sig, cnt in counts.items():
+            dup_counts[(pid, sig)] = cnt
     for d in flat:
         parent = by_order.get(d["parent"])
         px = parent["xpath"] if parent else "/hierarchy"
         sibs = sibs_by_parent.get(d["parent"], [])
-        d["xpath"] = xpath_for(d, px, sibs)
-        d["xpaths"] = xpath_candidates(d, px, sibs)
+        dup = dup_counts.get((d["parent"], _base_seg_sig(d)), 1)
+        d["xpath"] = xpath_for(d, px, sibs, dup_count=dup)
+        d["xpaths"] = xpath_candidates(d, px, sibs, dup_count=dup)
 
     try:
         rotation = int(str(root.attrib.get("rotation", "0")).strip() or 0)

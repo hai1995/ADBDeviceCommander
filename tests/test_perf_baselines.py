@@ -19,6 +19,7 @@ import time
 
 from backend.bus import BackendBus
 from core.logcat import classify_line, match_filter, split_filter_terms
+from core.ui_dump import build_tree
 
 # 下限：实测约 43 万行/s（2026-12-06，开发机），取 1/4 留足机器差异余量。
 _MIN_CLASSIFY_PER_S = 100_000
@@ -80,3 +81,38 @@ def test_bus_push_take_throughput_floor():
     elapsed = time.perf_counter() - t0
     assert taken == n
     assert elapsed < _MAX_TAKE_SECONDS, f"bus.take 清空 {n} 事件耗时 {elapsed:.2f}s，疑似退化"
+
+
+def _wide_hierarchy(n):
+    """一个 parent 下 n 个**同签名**同级节点——最坏情况的同级消歧输入。"""
+    parts = ["<?xml version=\"1.0\"?>", '<hierarchy rotation="0">',
+             '<node index="0" class="android.widget.ListView" bounds="[0,0][1080,1920]">']
+    for i in range(n):
+        parts.append(
+            f'<node index="{i % 10}" text="row {i}" resource-id="com.app:id/item_row" '
+            f'class="android.widget.TextView" package="com.app" content-desc="" '
+            f'clickable="true" enabled="true" bounds="[0,{i * 10}][1080,{i * 10 + 40}]"/>')
+    parts.append("</node></hierarchy>")
+    return "".join(parts)
+
+
+def test_build_tree_wide_list_linear_floor():
+    """宽列表界面的 XPath 同级消歧不能退回 O(n²)。
+
+    历史缺陷：``_xpath_seg`` 对每个节点都遍历全部兄弟重算签名（含正则 +
+    XPath 字面量拼接），build_tree 又对每个节点调用两次（主 XPath + 候选），
+    于是「一个 parent 下 N 个同级节点」退化成 O(N²)——400 节点实测 350ms、
+    1600 节点约 4s，列表界面直接卡死。改为按 parent 分组一次 Counter 统计
+    签名出现次数后整体 O(N)（1600 节点约 60ms）。
+
+    这里用宽松上限（约优化前的 1/10）只挡数量级退化，不因机器快慢误报；
+    正确性则由 test_ui_inspector 的宽列表 xpath 测试保证。
+    """
+    n = 1600
+    xml = _wide_hierarchy(n)
+    t0 = time.perf_counter()
+    result = build_tree(xml)
+    elapsed = time.perf_counter() - t0
+    assert result["ok"] is True and result["count"] == n + 1
+    # 优化后实测约 0.06s（开发机）；旧实现约 3.9s。取 0.8s 留足机器差异余量。
+    assert elapsed < 0.8, f"宽列表 {n} 节点 build_tree 耗时 {elapsed:.2f}s，疑似 O(n²) 退化"
