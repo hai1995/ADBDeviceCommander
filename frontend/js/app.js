@@ -50,6 +50,7 @@
     toolShot: $("tool-shot"), shotClipboard: $("shot-clipboard"),
     shotSaveFile: $("shot-save-file"),
     shotPreview: $("shot-preview"), shotPreviewFrame: $("shot-preview-frame"),
+    shotEmpty: $("shot-empty"),
     shotPreviewImg: $("shot-preview-img"), shotPreviewGrip: $("shot-preview-grip"),
     shotPreviewLoading: $("shot-preview-loading"),
     shotPreviewLoadingText: $("shot-preview-loading-text"),
@@ -5987,6 +5988,7 @@
     // 先亮出预览块与转圈，再去读盘：读盘 + base64 传输是秒级操作，
     // 若等结果回来才显示，用户会看到卡片下方空一块、没有任何「在做事」的迹象。
     els.shotPreview.hidden = false;
+    if (els.shotEmpty) els.shotEmpty.hidden = true;
     setShotPreviewLoading(true);
     if (els.shotPreviewName) {
       els.shotPreviewName.textContent = "正在生成预览…" + (nameOfPath ? "（" + nameOfPath + "）" : "");
@@ -8806,13 +8808,46 @@
      · 只在树或图里选中某元素后，才画那一个框（is-selected）。
      覆盖层 pointer-events:auto 才能接到点击；框本身 pointer-events:none，
      点击穿透给覆盖层做命中，不会被已画的框挡住内部子元素。 */
+  /* 截图数据「有值但无效」（base64 损坏、截断、非 PNG）时浏览器会露出破图 +
+     alt 文字，界面既不是占位图也不是可用截图。image error 时统一回退到空态：
+     撤掉 src、显示占位图、给出明确提示，并作废依赖图片的框选/命中闭包。
+     用 img.dataset.ok 守卫：撤 src 本身可能再触发一次 error，避免递归/误报。 */
+  function uiImageFailed() {
+    const img = els.uiScreenImg;
+    if (!img) return;
+    // 先解绑再撤 src：部分 WebView 撤掉坏图会再触发一次 error，不解绑会重入。
+    img.onerror = null;
+    img.onload = null;
+    img.dataset.ok = "";
+    img.removeAttribute("src");
+    uiState.redrawBoxes = null;
+    uiState.hitTest = null;
+    if (els.uiOverlay) els.uiOverlay.innerHTML = "";
+    els.uiScreenInner.classList.add("ui-empty-mode");
+    els.uiScreenInner.classList.remove("ui-unstable");
+    if (els.uiScreenEmpty) {
+      els.uiScreenEmpty.hidden = false;
+      const sub = els.uiScreenEmpty.querySelector(".ui-empty-sub");
+      if (sub) sub.textContent = "截图数据无效，请重新采集";
+    }
+    if (els.uiScreenMeta) els.uiScreenMeta.textContent = "截图加载失败";
+  }
+
   function renderUiImage(res) {
     if (!els.uiScreenImg || !els.uiOverlay || !els.uiScreenInner) return;
     const img = els.uiScreenImg;
     els.uiOverlay.innerHTML = "";
     uiState.hitTest = null;
+    // 复位上一轮占位文案（失败回调可能改过），无图分支下面会再按需设置。
+    if (els.uiScreenEmpty) {
+      const sub = els.uiScreenEmpty.querySelector(".ui-empty-sub");
+      if (sub) sub.textContent = "点「获取当前界面」后，设备截图会显示在这里";
+    }
     if (!res.image) {
       uiState.redrawBoxes = null;
+      img.onerror = null;
+      img.onload = null;
+      img.dataset.ok = "";
       img.removeAttribute("src");
       els.uiScreenInner.classList.add("ui-empty-mode");
       els.uiScreenInner.classList.remove("ui-unstable");
@@ -8820,6 +8855,12 @@
       if (els.uiScreenMeta) els.uiScreenMeta.textContent = res.image_error ? "截图失败" : "";
       return;
     }
+    // 先标记本轮 src 为「待验证」，只有 onload 成功才置 ok；onerror 只处理
+    // 当前这轮。onload/onerror 用属性赋值，重复采集时后写的回调覆盖前一个，
+    // 不会让旧图的迟到事件误伤新图。
+    img.dataset.ok = "";
+    // onload 在下方与「重绘框」合并绑定（原 onload=draw 不能覆盖掉 ok 标记）。
+    img.onerror = () => { if (img.dataset.ok !== "1") uiImageFailed(); };
     img.src = "data:image/png;base64," + res.image;
     els.uiScreenInner.classList.remove("ui-empty-mode");
     if (els.uiScreenEmpty) els.uiScreenEmpty.hidden = true;
@@ -8917,8 +8958,10 @@
       // 暴露重绘入口：选中后调用，重画唯一的框（闭包持有 img 与尺寸降级逻辑）。
       uiState.redrawBoxes = draw;
     };
-    if (img.complete) draw();
-    else img.onload = draw;
+    // 加载成功时既标记图片有效（供 onerror 判断是否误伤），又重绘框。
+    const onLoad = () => { img.dataset.ok = "1"; draw(); };
+    if (img.complete) { img.dataset.ok = "1"; draw(); }
+    else img.onload = onLoad;
     // 兜底：某些内核对 dataURL 不触发 load/complete（或解码失败），
     // 用微任务强制画一次，避免「树有了、框一个都不出现」。
     setTimeout(() => { if (!uiState.redrawBoxes) draw(); }, 0);

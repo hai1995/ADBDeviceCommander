@@ -394,6 +394,21 @@
               <li>「自动保存文件」默认开启；只想瞄一眼、不想让保存目录被一堆截图占满时，取消勾选即可——仍会生成下方预览、可复制到粘贴板，只是不落盘。</li>
               <li>开关与保存目录都记在 <code>config.json</code>，下次启动沿用。</li>
             </ul>
+            <!-- 未截图时的占位图：参考元素审查空态，给一张设备示意 + 引导文案，
+                 避免「截完一张图之前卡片下方一片空白」。首次截图后由 JS 隐藏。 -->
+            <div class="shot-empty ui-empty ui-empty-figure" id="shot-empty">
+              <svg class="ui-empty-art" viewBox="0 0 120 190" fill="none"
+                   stroke="currentColor" stroke-width="2.4" stroke-linecap="round"
+                   stroke-linejoin="round" aria-hidden="true">
+                <rect x="12" y="6" width="96" height="178" rx="14" opacity=".5"/>
+                <path d="M50 15h20" opacity=".5"/>
+                <rect x="20" y="27" width="80" height="136" rx="4" opacity=".28"/>
+                <path d="M20 118l22-26 16 18 14-16 28 32v17a4 4 0 0 1-4 4H24a4 4 0 0 1-4-4z" opacity=".5"/>
+                <circle cx="76" cy="60" r="9" opacity=".45"/>
+              </svg>
+              <span>尚无截图</span>
+              <span class="ui-empty-sub">点「立即截图」后，预览会显示在这里</span>
+            </div>
             <div class="shot-preview" id="shot-preview" hidden>
               <div class="shot-preview-frame" id="shot-preview-frame">
                 <img id="shot-preview-img" alt="截图预览">
@@ -1087,6 +1102,54 @@
               拷走这一个文件即可在另一台电脑同步设置；若保存目录在本机不存在，
               程序会自动改用默认目录并提示，但文件里的原值保持不变，拷回去依然有效。
             </div>
+
+            <!-- adb 与运行相关配置（原在「关于」页，归位到「配置」页）：
+                 adb 路径 / 命令超时 / 配置文件位置 / 运行日志位置。 -->
+            <div class="about-row"><span>adb</span><b id="about-adb">—</b></div>
+            <!-- adb 路径：可登记多个候选目录，下拉选中即「杀旧 server → 生效新路径 → 刷设备」。
+                 下拉里的「系统 PATH（自动查找）」value 为空串，对应 adb_dir=""。 -->
+            <div class="about-row about-adb-path">
+              <span>adb 目录</span>
+              <div class="adb-path-main">
+                <select id="about-adb-select" class="sel-inp adb-path-select" aria-label="选择当前生效的 adb 路径">
+                  <option value="">系统 PATH（自动查找）</option>
+                </select>
+                <button id="about-adb-remove" class="btn tiny" type="button" data-icon="trash"
+                        title="从列表移除当前选中路径；若它正生效则自动切到其余项或系统 PATH">移除</button>
+              </div>
+              <div class="adb-path-add-row">
+                <input id="about-adb-dir" class="inp" type="text" spellcheck="false"
+                       placeholder="添加 platform-tools 目录 / adb.exe 全路径（会存在下拉里，选中才生效）"
+                       autocomplete="off">
+                <button id="about-adb-browse" class="btn tiny" type="button" data-icon="folder"
+                        title="浏览并选择 adb 所在目录">浏览</button>
+                <button id="about-adb-add" class="btn tiny" type="button" data-icon="plus"
+                        title="把这个路径加入候选列表">添加</button>
+              </div>
+            </div>
+            <div class="about-row adb-cfg"><span>命令超时保护</span>
+              <input id="about-cmd-timeout" class="inp num" type="number" min="0" max="3600" step="1"
+                     placeholder="0 = 不限制" spellcheck="false" autocomplete="off">
+              <span class="fld-hint dim" style="margin-left:8px;">秒（默认 0；超过后自动终止当前命令）</span>
+            </div>
+            <div class="about-row adb-cfg"><span>配置文件</span>
+              <b id="about-config-path" class="cfg-path" title="config.json 的绝对路径">—</b>
+              <button id="about-config-open" class="btn tiny" type="button" data-icon="folder">打开目录</button>
+            </div>
+            <div class="about-note" id="about-config-note">
+              全部开关、过滤条件、保存路径都记在这一个 <code>config.json</code> 里（程序目录旁）。
+              把它拷到另一台电脑的同位置即可同步设置；若其中的保存目录在本机不存在，
+              程序会自动改用默认目录并提示，文件里的原值保持不变。
+            </div>
+            <div class="about-row adb-cfg"><span>运行日志</span>
+              <b id="about-log-path" class="cfg-path" title="运行日志的绝对路径（含启动 / 业务 / 前端异常）">—</b>
+              <button id="about-log-open" class="btn tiny" type="button" data-icon="folder"
+                      title="在系统文件管理器中打开运行日志所在目录">打开目录</button>
+            </div>
+            <div class="about-note">
+              运行日志记录启动各阶段、每次操作的结果与耗时、被程序主动降级 / 拒绝的动作，
+              以及界面抛出的异常。反馈问题时请把这里打开的 <code>runtime.log</code> 一并发回。
+            </div>
           </div>
         </div>
         <div class="about-pane" data-about-pane="overview">
@@ -1105,51 +1168,6 @@
             <button id="about-update-skipped" class="btn tiny" type="button" hidden
                     title="这个版本被「跳过此版本」屏蔽了自动弹窗；点此恢复提示">已跳过</button>
             <button id="about-update-check" class="btn tiny" type="button" data-icon="refresh">检查</button>
-          </div>
-          <div class="about-row"><span>adb</span><b id="about-adb">—</b></div>
-          <!-- adb 路径：可登记多个候选目录，下拉选中即「杀旧 server → 生效新路径 → 刷设备」。
-               下拉里的「系统 PATH（自动查找）」value 为空串，对应 adb_dir=""。 -->
-          <div class="about-row about-adb-path">
-            <span>adb 目录</span>
-            <div class="adb-path-main">
-              <select id="about-adb-select" class="sel-inp adb-path-select" aria-label="选择当前生效的 adb 路径">
-                <option value="">系统 PATH（自动查找）</option>
-              </select>
-              <button id="about-adb-remove" class="btn tiny" type="button" data-icon="trash"
-                      title="从列表移除当前选中路径；若它正生效则自动切到其余项或系统 PATH">移除</button>
-            </div>
-            <div class="adb-path-add-row">
-              <input id="about-adb-dir" class="inp" type="text" spellcheck="false"
-                     placeholder="添加 platform-tools 目录 / adb.exe 全路径（会存在下拉里，选中才生效）"
-                     autocomplete="off">
-              <button id="about-adb-browse" class="btn tiny" type="button" data-icon="folder"
-                      title="浏览并选择 adb 所在目录">浏览</button>
-              <button id="about-adb-add" class="btn tiny" type="button" data-icon="plus"
-                      title="把这个路径加入候选列表">添加</button>
-            </div>
-          </div>
-          <div class="about-row adb-cfg"><span>命令超时保护</span>
-            <input id="about-cmd-timeout" class="inp num" type="number" min="0" max="3600" step="1"
-                   placeholder="0 = 不限制" spellcheck="false" autocomplete="off">
-            <span class="fld-hint dim" style="margin-left:8px;">秒（默认 0；超过后自动终止当前命令）</span>
-          </div>
-          <div class="about-row adb-cfg"><span>配置文件</span>
-            <b id="about-config-path" class="cfg-path" title="config.json 的绝对路径">—</b>
-            <button id="about-config-open" class="btn tiny" type="button" data-icon="folder">打开目录</button>
-          </div>
-          <div class="about-note" id="about-config-note">
-            全部开关、过滤条件、保存路径都记在这一个 <code>config.json</code> 里（程序目录旁）。
-            把它拷到另一台电脑的同位置即可同步设置；若其中的保存目录在本机不存在，
-            程序会自动改用默认目录并提示，文件里的原值保持不变。
-          </div>
-          <div class="about-row adb-cfg"><span>运行日志</span>
-            <b id="about-log-path" class="cfg-path" title="运行日志的绝对路径（含启动 / 业务 / 前端异常）">—</b>
-            <button id="about-log-open" class="btn tiny" type="button" data-icon="folder"
-                    title="在系统文件管理器中打开运行日志所在目录">打开目录</button>
-          </div>
-          <div class="about-note">
-            运行日志记录启动各阶段、每次操作的结果与耗时、被程序主动降级 / 拒绝的动作，
-            以及界面抛出的异常。反馈问题时请把这里打开的 <code>runtime.log</code> 一并发回。
           </div>
           <div class="about-row"><span>快捷命令数</span><b id="about-cmd">—</b></div>
           <div class="about-row"><span>在线设备</span><b id="about-dev">—</b></div>

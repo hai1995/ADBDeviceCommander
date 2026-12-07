@@ -26,12 +26,12 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 9（第8/9轮：**CI 修复**——第8轮修 pyflakes 让 test job 转绿，第9轮修 Windows native 编译让打包 job 转绿） | 2026-12-07 |
-| 累计修复缺陷 | 3 项安全（AUDIT-001/002/003）+ 1 项性能（PERF-002 UI 树 O(n²)）+ 2 项 CI（CI-001 pyflakes、CI-002 native 编译）；另有 PERF-001 吞吐基准产出 | 2026-12-07 |
+| 累计审查轮次 | 10（第8/9轮：**CI 修复**——pyflakes + Windows native 编译；第10轮：**UI 改进**——按用户反馈修 3 处界面问题） | 2026-12-07 |
+| 累计修复缺陷 | 3 项安全（AUDIT-001/002/003）+ 1 项性能（PERF-002 UI 树 O(n²)）+ 2 项 CI（CI-001/002）+ 3 项 UI 改进（UI-001/002/003）；另有 PERF-001 吞吐基准产出 | 2026-12-07 |
 | 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`、`999449b`、`bc6a115`、`90778a6`、`0dfbfc9`、`00752a6`（详见 git log；其中 `e3cc5ce` 为 CI 自动发版提交） | 2026-12-07 |
 | 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已逐文件覆盖**；第6/7轮新增性能维度） | — |
 | 待审查 / 部分审查模块 | 无 | — |
-| 最近一次全量测试 | 1987 passed / 1 skipped（第7轮新增 2 个回归测试） | 2026-12-06 |
+| 最近一次全量测试 | Python 1987 passed / 1 skipped；前端 122 文件 0 失败（第10轮新增 `ui_feedback_fixes.test.cjs` 26 断言） | 2026-12-07 |
 | 最近一次静态检查 | `pyflakes backend core tools tests` 退出码 0（CI-001 修复后）；`ruff check .` 全绿；bandit 全仓无中高危（B104 为 `0.0.0.0` 字符串误报） | 2026-12-07 |
 | CI 状态 | ✅ 全绿：CI-001（pyflakes）+ CI-002（native 编译）均已修复；新 run `47731088496`（commit `00752a6`）实测 `test` job 与 `windows` job **全部 success**，native 编译/DLL 指纹/exe+zip 打包/上传全过 | 2026-12-07 |
 
@@ -141,6 +141,16 @@
 >
 > **第9轮追加**：CI-001 修复推送后新 run `47727454338` 的 `test` job 9 步全绿（含前端 121 文件），但整个 run 仍 `failure`——因为 `windows` job 因 `needs: test` 此前一直没跑过，现在首次执行即暴露 native 编译错误 `SPEAKER_MONO: undeclared identifier`。这是被 CI-001 长期掩盖的第二层门禁问题。下载该 job 日志确认全文件唯一编译错误即此一处，改用已在同文件编译通过的标准常量修复。
 
+### UI 改进（第10轮，用户反馈）
+
+| 编号 | 需求 | 实现 | 涉及文件 | 验证 |
+|------|------|------|----------|------|
+| UI-001 | 元素审查右侧「界面预览」有无效截图时露破图 | `renderUiImage` 给 img 加 onload/onerror：解码成功标记 `data-ok=1`、失败则撤 src + 回退占位图 + 提示「截图数据无效」；与原有「重绘框」onload 合并，避免相互覆盖；error 解法绑防撤 src 二次重入 | `frontend/js/app.js`、`index.html` | 新测试覆盖失败回退/成功不被迟到 error 误伤 |
+| UI-002 | 设备截图下方增加占位图 | 工具页截图卡片加 `#shot-empty`（设备示意 + 引导文案，复用 ui-empty 样式），未截图时显示、出预览后由 `showShotPreview` 隐藏 | `index.html`、`app.css`、`app.js` | 新测试覆盖初始显示/出预览后隐藏 |
+| UI-003 | 「关于」页红框中的配置项移到「配置」tab | adb / adb 目录 / 命令超时保护 / 配置文件 / 运行日志及其说明从 overview pane 迁入 config pane；ID 不变故 JS 引用与事件绑定不受影响 | `index.html` | 新测试覆盖元素归属 + tab 切换显隐 |
+
+> 三处均由用户截图反馈，属功能改进而非安全/性能缺陷。新增 `tests/frontend/ui_feedback_fixes.test.cjs`（26 断言）锁定行为，全量前端 122 文件 0 失败、Python 1987 passed、pyflakes/ruff 全绿。
+
 ---
 
 ## 四、待办清单（下一轮目标）
@@ -162,6 +172,7 @@
 - [x] **第7轮** 性能深挖 —— 定位并修复 UI 树 XPath 同级消歧 O(n²) 缺陷（PERF-002），宽列表 1600 节点 4s→62ms，输出逐字不变，新增 2 回归测试
 - [x] **第8轮** CI 修复 —— 定位并修复近 10 次 CI 全红根因：pyflakes 报 2 处 `import time` 遮蔽（CI-001），删除冗余 import 后门禁归零，实测 `test` job 全绿
 - [x] **第9轮** CI 修复 —— `test` job 转绿后暴露 windows job 首次执行的 native 编译错误（CI-002 `SPEAKER_MONO`），改用标准常量 `SPEAKER_FRONT_CENTER`，实测整个 run `47731088496` 全绿
+- [x] **第10轮** UI 改进（用户反馈）—— 元素审查无效图回退占位图（UI-001）、设备截图加占位图（UI-002）、关于页配置项迁到配置 tab（UI-003）；新增 26 断言测试，前端 122 文件全过
 - [x] **全仓库审查（安全 5 轮 + 性能 2 轮 + CI 2 轮）完成** —— CI 已恢复全绿；后续如代码更新再按需增量复审
 
 ---
@@ -179,6 +190,7 @@
 | 2026-12-06 | 7（性能深挖）| 突破第6轮「单行热路径」视角，剖析随界面复杂度放大的建树路径：cProfile 定位 `ui_dump.build_tree` 的 XPath 同级消歧为 O(n²)（96 万次 `_base_seg_preds` 调用、400 节点 350ms）。修复为按 parent 分组一次 `Counter` 统计签名 + `dup_count` 复用，降为 O(n)；1600 节点 4s→62ms（26~63x），9 组 1074 节点输出逐字不变。新增宽列表线性门禁 + 消歧正确性 2 个测试。 | `90778a6` |
 | 2026-12-07 | 8（CI 修复）| 排查 GitHub Actions 近 10 次运行全部 failure：失败步骤均为 build.yml 的「静态检查（pyflakes + ruff）」，后续单测/打包全被跳过。本地用 CI 同款工具复现，根因是 `tests/test_backend_mf_native.py` 两处循环内 `import time` 遮蔽模块级导入（pyflakes 退出码 1；ruff 因 tests 被 exclude 而全绿，故一直没被发现）。删除 2 行冗余 import，pyflakes 归零、87 相关测试通过。新 run `47727454338` 实测 `test` job 9 步全绿。 | `0dfbfc9` |
 | 2026-12-07 | 9（CI 修复）| `test` job 转绿但整个 run 仍 failure——windows job 因 `needs: test` 此前从未执行，首次跑即暴露 native 编译错误 `adc_mf_sink.cpp:468 error C2065: SPEAKER_MONO undeclared identifier`（该文件 Linux 沙箱编写、未经 MSVC 验证）。下载 job 日志确认全文件唯一编译错误即此一处；`SPEAKER_MONO` 非标准常量，改用同段已编译通过的 `mmreg.h` 标准常量 `SPEAKER_FRONT_CENTER`（单声道掩码，值同为 0x4，行为不变）。推送时遇 CI 自动发版提交 `e3cc5ce`（版本号 v2026.1207.0120）致非快进，用 rebase 化解（不 force push）。新 run `47731088496` 实测两个 job 全 success，**CI 恢复全绿**。 | `00752a6` |
+| 2026-12-07 | 10（UI 改进，用户反馈）| 按截图反馈修 3 处：①元素审查右侧无效截图露破图 → img 加 load/error 判断，失败回退占位图并提示；②设备截图下方加占位图，出预览后隐藏；③「关于」页红框中的 adb/超时/配置/日志等配置项迁到「配置」tab。新增 `ui_feedback_fixes.test.cjs`（26 断言）。前端 122 文件 0 失败、Python 1987 passed、静态检查全绿。 | 待提交 |
 
 ---
 

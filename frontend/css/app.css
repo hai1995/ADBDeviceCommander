@@ -1689,6 +1689,13 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
   font: 400 var(--fs-xs)/1.5 var(--font-mono); color: var(--faint);
   text-align: center;
 }
+/* 截图空态占位：未截图时给一张设备示意 + 引导文案，与 .shot-preview 同款外框，
+   让「截完图之前」与「已有预览」两个状态占位一致，不会突然撑开/收缩布局。 */
+.shot-empty {
+  margin: 10px 0 2px; padding: 18px 8px; border-radius: var(--r-sm);
+  border: 1px dashed var(--line); background: var(--surface-2);
+  min-height: 220px; justify-content: center;
+}
 /* 截图预览：每次截屏后在卡片下方生成，默认宽度自适应工具卡内容区的最大宽度，
    右下角手柄可拖动改变大小、双击恢复自适应（与备用投屏预览同一手感）。 */
 .shot-preview {
