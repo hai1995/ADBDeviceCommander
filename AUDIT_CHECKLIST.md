@@ -26,12 +26,12 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 13（第8/9轮：**CI 修复**——pyflakes + Windows native 编译；第10轮：**UI 改进**——按用户反馈修 3 处界面问题；第11/12轮：**运行时缺陷**——monkey 后元素审查超时、事件数/时长语义互斥；第13轮：**交互改进**——指令台 Tab 路径补全 + prompt 完整路径） | 2026-12-07 |
-| 累计修复缺陷 | 3 项安全（AUDIT-001/002/003）+ 1 项性能（PERF-002 UI 树 O(n²)）+ 2 项 CI（CI-001/002）+ 3 项 UI 改进（UI-001/002/003）+ 2 项运行时缺陷（RUNTIME-001/002）+ 1 项交互改进（UX-001 指令台 Tab 路径补全缺失 + 当前路径截断）；另有 PERF-001 吞吐基准产出 | 2026-12-07 |
+| 累计审查轮次 | 14（第8/9轮：**CI 修复**；第10轮：**UI 改进**；第11/12轮：**运行时缺陷**；第13轮：**交互改进**——指令台 Tab 路径补全；第14轮：**交互改进**——元素审查树残留 + 属性拖选复制） | 2026-12-07 |
+| 累计修复缺陷 | 3 项安全（AUDIT-001/002/003）+ 1 项性能（PERF-002）+ 2 项 CI（CI-001/002）+ 3 项 UI 改进（UI-001/002/003）+ 2 项运行时缺陷（RUNTIME-001/002）+ 3 项交互改进（UX-001 指令台 Tab 路径补全；UX-002 元素树采集失败残留旧数据；UX-003 属性面板拖选复制不可用）；另有 PERF-001 吞吐基准产出 | 2026-12-07 |
 | 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`、`999449b`、`bc6a115`、`90778a6`、`0dfbfc9`、`00752a6`、`c8d7282`（详见 git log；其中 `e3cc5ce`/`a5aed26` 为 CI 自动发版提交） | 2026-12-07 |
 | 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已逐文件覆盖**；第6/7轮新增性能维度） | — |
 | 待审查 / 部分审查模块 | 无 | — |
-| 最近一次全量测试 | Python 2003 passed / 1 skipped；前端 123 文件 0 失败（第13轮新增 `test_path_complete.py` 13 断言 + `cmd_tab_complete.test.cjs` 26 断言；前序各轮断言数见更新日志） | 2026-12-07 |
+| 最近一次全量测试 | Python 2003 passed / 1 skipped；前端 123 文件 0 失败（第14轮 `ui_inspector.test.cjs` 新增 16 断言达 116；前序各轮断言数见更新日志） | 2026-12-07 |
 | 最近一次静态检查 | `pyflakes backend core tools tests` 退出码 0（CI-001 修复后）；`python3 -m ruff check .` 全绿；bandit 全仓无中高危（B104 为 `0.0.0.0` 字符串误报） | 2026-12-07 |
 | CI 状态 | ✅ 全绿：CI-001（pyflakes）+ CI-002（native 编译）均已修复；新 run `47731088496`（commit `00752a6`）实测 `test` job 与 `windows` job **全部 success**，native 编译/DLL 指纹/exe+zip 打包/上传全过 | 2026-12-07 |
 
@@ -171,6 +171,13 @@
 
 > 边界：`cmd_complete` 是 best-effort 辅助查询，**任何异常都静默降级成「无候选」**，不返回 `ok=False`、不弹错误——Tab 补全失败只是「按了没反应」，弹错误反而打扰用户。这符合「用户动作失败才播报」门禁的语义（辅助查询 ≠ 用户动作），无需进豁免名单。
 
+| 编号 | 缺陷描述 | 等级 | 影响 | 修复方式 | 提交 | 验证 | 日期 |
+|------|----------|------|------|----------|------|------|------|
+| UX-002 | 元素采集失败时，左侧元素树 / 属性面板 / 截图仍完整保留上一次采集的内容，用户误以为那是本次最新结果 | 中（陈旧数据误导）| 用户实测「元素树会残留上次的元素信息（并不是最新的）」。`captureUi` 失败分支只 `uiSetStatus("采集失败")` 就 `return`，不清空 `uiState.flat` / 树 DOM / 属性面板；诊断脚本复现：成功采 2 节点→失败后树仍有 2 个旧节点 | 新增 `clearUiSnapshot(msg)` 统一清空 flat/byOrder/selected/collapsed/renderedSigs/树 DOM/属性面板/截图空态/元数据；采集失败分支调用它，让界面与「采集失败，无最新数据」一致。成功路径不变（全量/diff 渲染照旧），不影响搜索/折叠 diff 复用 | 本轮（见 git log 最新一条）| `ui_inspector.test.cjs` 新增 11 断言（失败后树/属性/空态清空、失败后重采刷新为最新数据、不残留旧文本）；全量 116 通过 | 2026-12-07 |
+| UX-003 | 元素属性面板下方「单击长按拖选复制」不可用：拖选选不中文本，只有单击复制整值生效 | 低（交互体验）| pywebview 默认 `text_select=False` 全局禁文本选择，devinfo 值（`.devinfo-row .v`）与日志区都局部放开了 `user-select:text`，但 `.ui-prop-val` / `.ui-xpath-row` 没有——拖选时 `getSelection()` 恒为空，永远走整值复制分支 | CSS 给 `.ui-prop-val` / `.ui-xpath-row` 加 `user-select:text; -webkit-user-select:text; cursor:text`，与 devinfo 值同款手段；单击复制整值 / 拖选复制片段的判定（`onDevInfoValueMouseUp`）与事件委托（grid mouseup）本就齐全，放开选择后即真正可用 | 本轮（见 git log 最新一条）| `ui_inspector.test.cjs` 新增 5 断言（CSS 放开 user-select、复制委托与判定函数在位）；全量 116 通过 | 2026-12-07 |
+
+> 边界：UX-002 **不动成功路径**——`clearUiSnapshot` 只在采集失败 / 结果不可用时调用；手动采集（full）与自动刷新（diff）的成功渲染逻辑、搜索/折叠的 DOM 复用均保持原样。UX-003 **只放开选择**，复制逻辑（单击整值 / 拖选片段 / `just-copied` 视觉反馈 / 剪贴板降级）沿用 devinfo 那套已验证的实现，不重复造轮子。
+
 ---
 
 ## 四、待办清单（下一轮目标）
@@ -196,7 +203,8 @@
 - [x] **第11轮** 运行时缺陷修复（用户实测）—— monkey 后元素审查超时：后端 uiautomator 忙碌自恢复 + 前端解除 15s 门禁误报（RUNTIME-001）；新增 3 后端 + 4 前端断言，全量测试与静态检查全绿
 - [x] **第12轮** 运行时缺陷修复（用户实测）—— 事件数与时长界面互斥联动（RUNTIME-002）：输入即清空对方 + 激活态高亮 + 参数兜底；更新帮助文案；新增 13 前端断言，全量测试与静态检查全绿
 - [x] **第13轮** 交互改进（用户实测）—— 指令台 Tab 路径补全（UX-001）：后端新增 `cmd_cwd`/`cmd_complete` + `core/path_complete.py`，前端双轨补全（命令名本地 / 路径后端）+ 候选条 UI + prompt 完整路径（title + hover）；新增 13 后端 + 26 前端断言，全量测试与静态检查全绿
-- [x] **全仓库审查（安全 5 轮 + 性能 2 轮 + CI 2 轮 + 运行时 2 轮 + 交互 1 轮）完成** —— CI 已恢复全绿；后续如代码更新再按需增量复审
+- [x] **第14轮** 交互改进（用户实测）—— 元素审查树残留 + 属性拖选复制（UX-002/003）：采集失败清空旧树/属性/截图，属性与 XPath 放开 user-select 使拖选复制生效；新增 16 前端断言（116 通过），全量测试与静态检查全绿
+- [x] **全仓库审查（安全 5 轮 + 性能 2 轮 + CI 2 轮 + 运行时 2 轮 + 交互 2 轮）完成** —— CI 已恢复全绿；后续如代码更新再按需增量复审
 
 ---
 
@@ -216,7 +224,8 @@
 | 2026-12-07 | 10（UI 改进，用户反馈）| 按截图反馈修 3 处：①元素审查右侧无效截图露破图 → img 加 load/error 判断，失败回退占位图并提示；②设备截图下方加占位图，出预览后隐藏；③「关于」页红框中的 adb/超时/配置/日志等配置项迁到「配置」tab。新增 `ui_feedback_fixes.test.cjs`（26 断言）。前端 122 文件 0 失败、Python 1987 passed、静态检查全绿。 | `c8d7282` |
 | 2026-12-07 | 11（运行时缺陷修复，用户实测）| 用户反馈「跑完 monkey 再点元素审查会超时」：日志显示 10:52:30 前端报「请求超时（15s）」、10:52:32 后端 `ui_dump ms=16590.8 ok=False reason=dump_failed`。根因是 monkey 停止后界面持续动画，uiautomator dump 等不到 idle，tty/file 双通道均失败耗时 16.6s，而前端 `callApi` 固定 15s 先触发超时。修复双管齐下：① `core/ui_dump.py` 新增 `is_uiautomator_busy()` 识别暂时性忙碌/占用错误，`uielements.ui_dump` 首次失败且属此类时等 1.5s 重试一次（独立 `_sleep_before_retry` 函数便于测试隔离；非暂时性错误不重试）；② `frontend/js/app.js` 的 `captureUi` 对 ui_dump 显式传 `timeout=0`，与录屏收尾等长操作一致。新增 3 后端单测（判定函数/重试成功/非忙碌不重试）+ 4 前端断言（加速 15s 门禁验证慢采集不被误杀）。Python 1990 passed / 1 skipped、前端 122 文件 0 失败、pyflakes/ruff 全绿。 | `5d19dd3` |
 | 2026-12-07 | 12（运行时缺陷修复，用户实测）| 用户反馈「事件数默认 1000，设了运行时长 10 分钟，实际只跑 29.3 秒」：命令仍带 `1000` 事件、时长是本地看门狗先到才生效，事件数跑完 monkey 自行退出，定时形同虚设。按用户要求把界面做成互斥联动：`app.js` 新增 `syncMonkeyRunMode()`，输入事件数即清空时长、输入时长即清空事件数，激活项加 `.monkey-active` 青色描边高亮，另一项不 disable（仍可点、一输入即切回）；`monkeyCollectParams` 加兜底，两者同时非空（程序化回填/测试）时按 `monkeyRunMode` 只保留一个，杜绝两者同时下发；HTML 更新两框 title 与帮助文案（去掉「先到者为准」，改「互斥」）。**后端 `core/monkey.py` 未动**（`normalize` 既有「两者共存事件数优先」语义由单测锁定，互斥只在界面层实现，保 API 兼容）。`monkey.test.cjs` 新增 [O]/[P] 共 13 断言并修正 [B]/[L] 旧断言。Python 1990 passed / 1 skipped、前端 122 文件 0 失败、pyflakes/ruff 全绿。 | `fc39b1e` |
-| 2026-12-07 | 13（交互改进，用户实测）| 用户反馈「指令台不灵活：不能 Tab 补全、看不到当前路径、执行框容易让人理解为错的」。根因：Tab 补全只补命令第一词、`cd` 都不在候选里，路径补全完全缺失；prompt 被 `max-width:300px` 截断成 `C:\Users\...` 且无悬停看全文；输入框与输出区视觉相近。修复：①新增 `core/path_complete.py`（分词/Windows 路径拆分/scandir 候选，纯逻辑 Linux CI 可测），后端 `CommandMixin` 新增 `cmd_cwd`/`cmd_complete` 两个 RPC（按工作区 cwd 解析相对/绝对路径、目录加分隔符、限量 200、异常静默降级 best-effort）；②前端 Tab 补全改双轨——光标在首词走本地命令名补全（`cd`/`chdir` 已补入候选），参数位（含 `cd <路径>`）异步调后端列目录，候选条浮层显示+高亮、连续 Tab 循环不再打后端、Esc 收起、DOM+textContent 渲染防 XSS；③prompt 加 `title` 全文 + hover 展开（`refreshPromptCwd` 首屏/新工作区拉取 + console prompt 事件实时回填）；④输入框 placeholder 改为「输入命令… Tab 补全命令 / 路径」提升辨识度。`cmd_complete` 异常时返回 `ok=True`+空候选（辅助查询静默降级，符合「用户动作失败才播报」门禁）。`test_path_complete.py` 13 断言 + `cmd_tab_complete.test.cjs` 26 断言；Python 2003 passed / 1 skipped、前端 123 文件 0 失败、pyflakes/ruff 全绿。 | 本轮提交见 git log 最新一条 |
+| 2026-12-07 | 13（交互改进，用户实测）| 用户反馈「指令台不灵活：不能 Tab 补全、看不到当前路径、执行框容易让人理解为错的」。根因：Tab 补全只补命令第一词、`cd` 都不在候选里，路径补全完全缺失；prompt 被 `max-width:300px` 截断成 `C:\Users\...` 且无悬停看全文；输入框与输出区视觉相近。修复：①新增 `core/path_complete.py`（分词/Windows 路径拆分/scandir 候选，纯逻辑 Linux CI 可测），后端 `CommandMixin` 新增 `cmd_cwd`/`cmd_complete` 两个 RPC（按工作区 cwd 解析相对/绝对路径、目录加分隔符、限量 200、异常静默降级 best-effort）；②前端 Tab 补全改双轨——光标在首词走本地命令名补全（`cd`/`chdir` 已补入候选），参数位（含 `cd <路径>`）异步调后端列目录，候选条浮层显示+高亮、连续 Tab 循环不再打后端、Esc 收起、DOM+textContent 渲染防 XSS；③prompt 加 `title` 全文 + hover 展开（`refreshPromptCwd` 首屏/新工作区拉取 + console prompt 事件实时回填）；④输入框 placeholder 改为「输入命令… Tab 补全命令 / 路径」提升辨识度。`cmd_complete` 异常时返回 `ok=True`+空候选（辅助查询静默降级，符合「用户动作失败才播报」门禁）。`test_path_complete.py` 13 断言 + `cmd_tab_complete.test.cjs` 26 断言；Python 2003 passed / 1 skipped、前端 123 文件 0 失败、pyflakes/ruff 全绿。 | `0138d36` |
+| 2026-12-07 | 14（交互改进，用户实测）| 用户反馈两点：①「元素采集时左侧元素树残留上次元素信息（不是最新的）」；②「下方属性处单击长按拖选复制没实现出来」。诊断复现：成功采 2 节点→再采集失败后树仍有 2 个旧节点——根因是 `captureUi` 失败分支只报状态就 `return`，不清空 `uiState.flat`/树 DOM/属性面板/截图。修复 UX-002：新增 `clearUiSnapshot(msg)` 统一清空快照（flat/byOrder/selected/collapsed/renderedSigs/树 DOM/属性/XPath/截图空态/元数据），失败分支调用，界面与「失败无数据」一致；成功路径（full 全量 / auto diff 复用）不动。UX-003：属性复制的事件委托（grid mouseup）与单击整值/拖选片段判定（`onDevInfoValueMouseUp`）本就齐全，但 pywebview 默认 `text_select=False` 全局禁选、`.ui-prop-val`/`.ui-xpath-row` 未像 devinfo 值那样局部放开 `user-select:text`，导致 `getSelection()` 恒空、拖选复制从未生效——CSS 补上 `user-select:text; -webkit-user-select:text; cursor:text` 后即真正可用。`ui_inspector.test.cjs` 新增 16 断言（失败清空树/属性/空态、失败后重采刷新为最新、不残留旧文本；CSS 放开选择 + 复制委托在位），达 116 通过；Python 2003 passed / 1 skipped、前端 123 文件 0 失败、pyflakes/ruff 全绿。 | 本轮提交见 git log 最新一条 |
 
 ---
 

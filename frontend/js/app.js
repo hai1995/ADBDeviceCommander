@@ -8797,6 +8797,57 @@
   const UI_MAX_BOUND = 100000;  // bounds 坐标合理上限（与后端 core.ui_dump.MAX_BOUND_COORD 对齐）；
                                 // 超过它的畸形坐标不参与画布比例计算与绘制，防撑破预览
 
+  /* 清空当前快照（树 / 属性 / 截图 / 元数据），让界面回到「尚未采集」。
+     采集失败、结果不可用时必须调用：否则上一次的元素信息会残留在界面上，
+     用户误以为那是本次采到的最新数据。与「换设备」的内联清理不同，这里不
+     动设备下拉与 shotSeq（采集竞态由 captureUi 自己管理）。 */
+  function clearUiSnapshot(emptyMsg) {
+    uiState.flat = [];
+    uiState.byOrder = new Map();
+    uiState.selected = -1;
+    uiState.collapsed = new Set();
+    uiState.renderedSigs = new Map();
+    uiState.searchHits = [];
+    uiState.searchHitIdx = -1;
+    uiState.capturedAt = 0;
+    uiState.captureSeq = 0;
+    uiState.metaBase = "";
+    uiState.overlayCap = "";
+    uiState.stable = null;
+    uiState.captureMs = 0;
+    uiState.redrawBoxes = null;
+    uiState.hitTest = null;
+    if (els.uiTree) {
+      const e = document.createElement("div");
+      e.className = "ui-empty";
+      e.textContent = emptyMsg || "点「获取当前界面」开始审查";
+      els.uiTree.replaceChildren(e);
+    }
+    if (els.uiProps) els.uiProps.hidden = true;
+    if (els.uiPropGrid) els.uiPropGrid.replaceChildren();
+    if (els.uiXpath) els.uiXpath.textContent = "";
+    if (els.uiTreeCount) els.uiTreeCount.hidden = true;
+    // 截图回到空态：撤 src（同时解绑 load/error，避免撤 src 触发的 error 重入），
+    // 显示占位图。空态消息由调用方给（采集失败 vs 尚未采集）。
+    if (els.uiScreenImg) {
+      els.uiScreenImg.onerror = null;
+      els.uiScreenImg.onload = null;
+      els.uiScreenImg.dataset.ok = "";
+      els.uiScreenImg.removeAttribute("src");
+    }
+    if (els.uiOverlay) els.uiOverlay.replaceChildren();
+    if (els.uiScreenInner) {
+      els.uiScreenInner.classList.add("ui-empty-mode");
+      els.uiScreenInner.classList.remove("ui-unstable", "ui-stale");
+    }
+    if (els.uiScreenEmpty) {
+      els.uiScreenEmpty.hidden = false;
+      const sub = els.uiScreenEmpty.querySelector(".ui-empty-sub");
+      if (sub) sub.textContent = emptyMsg || "点「获取当前界面」后，设备截图会显示在这里";
+    }
+    if (els.uiScreenMeta) els.uiScreenMeta.textContent = "";
+  }
+
   function syncUiSerial() {
     if (!els.uiSerial) return;
     const usable = devices.filter((d) => d.ok);
@@ -8854,6 +8905,10 @@
     if (els.uiCapture) els.uiCapture.disabled = false;
     if (!res || !res.ok) {
       const why = res && res.error ? res.error : "采集失败";
+      // 采集失败必须清空上一次的快照：否则左侧树 / 属性面板 / 截图还是上次的，
+      // 用户会把它当成「这次采到的最新界面」（用户实测报「残留上次元素信息」）。
+      // 让界面与「采集失败」状态一致——没有新的可用数据，就不要展示旧数据。
+      clearUiSnapshot("采集失败，请重新获取当前界面");
       uiSetStatus("采集失败：" + why, "err");
       pushStatus("err", "⚠ 元素审查失败：" + why);
       return;

@@ -1926,8 +1926,12 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
 }
 .ui-prop-key { flex: none; width: 96px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; }
 .ui-prop-val {
-  color: var(--text-2); overflow-wrap: anywhere; cursor: copy;
+  color: var(--text-2); overflow-wrap: anywhere; cursor: text;
   border-radius: 2px; transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
+  /* pywebview 默认全局禁文本选择（text_select=False），必须局部放开才能拖选片段。
+     与 devinfo 值（.devinfo-row .v）、日志区（.lc-view）同款手段。单击复制整值、
+     拖选复制片段的判定在 onDevInfoValueMouseUp 里按选区是否落在本节点实现。 */
+  user-select: text; -webkit-user-select: text;
 }
 .ui-prop-val:hover { background: rgba(52, 224, 234, .10); color: var(--accent); }
 /* 属性项单击/拖选复制的短暂反馈（与 devinfo 值一致） */
@@ -1936,6 +1940,7 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
   padding: 6px 9px; border-top: 1px solid var(--line);
   font: 400 11px/1.6 var(--font-mono); color: var(--accent); overflow-wrap: anywhere;
   display: flex; flex-direction: column; gap: 5px; align-items: stretch;
+  cursor: text; user-select: text; -webkit-user-select: text;  /* XPath 可拖选片段复制 */
 }
 .ui-xpath-sel {
   align-self: flex-start; max-width: 100%; padding: 2px 6px;

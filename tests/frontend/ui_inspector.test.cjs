@@ -738,6 +738,70 @@ async function openUi(d) {
     ok(state.dumpCalls.length >= 1, "ui_dump 被正常调用");
   }
 
+  // 21. 采集失败必须清空上一次快照，不能残留旧树/属性（用户实测反馈）
+  {
+    const { d, state } = boot();
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length >= 2, 3000, "首次采集");
+    ok(d.querySelectorAll("#ui-tree .ui-node").length === 3, "首次采集渲染 3 个节点");
+    // 选中一个节点让属性面板显示，确保失败时属性也一起清掉
+    d.querySelectorAll("#ui-tree .ui-node")[1].click();
+    ok(d.getElementById("ui-props").hidden === false, "选中后属性面板显示");
+    const oldRow = d.querySelector('#ui-tree .ui-node[data-order="1"]');
+    ok(!!oldRow, "失败前旧节点存在");
+
+    // 下一次采集失败
+    state.dumpResult = { ok: false, error: "设备忙", flat: [], count: 0 };
+    d.getElementById("ui-capture").click();
+    await waitFor(() => /采集失败/.test(d.getElementById("ui-status").textContent), 2000, "失败状态");
+    ok(d.querySelectorAll("#ui-tree .ui-node").length === 0, "失败后旧树被清空（不再残留上次元素）");
+    const empty = d.querySelector("#ui-tree .ui-empty");
+    ok(empty && /重新获取/.test(empty.textContent), "失败后树显示空态提示");
+    ok(d.getElementById("ui-props").hidden === true, "失败后属性面板隐藏");
+    ok(d.getElementById("ui-prop-grid").children.length === 0, "失败后属性内容清空");
+    ok(!d.querySelector('#ui-tree .ui-node[data-order="1"]'), "失败后旧节点 DOM 已移除");
+  }
+
+  // 22. 失败后再成功：树刷新为新数据，不残留旧节点
+  {
+    const { d, state } = boot();
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length >= 2, 3000, "首次采集");
+    state.dumpResult = { ok: false, error: "临时失败", flat: [], count: 0 };
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length === 0, 2000, "失败清空");
+    // 恢复成功，换成不同数据
+    const NEW = [NODE({ order: 0, parent: -1, depth: 0, text: "", class: "android.widget.LinearLayout" }),
+                 NODE({ order: 1, parent: 0, depth: 1, text: "全新界面", class: "android.widget.TextView" })];
+    state.dumpResult = { ok: true, serial: "S1", flat: NEW, count: 2, image: "", partial: true };
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length === 2, 3000, "重新采集");
+    const texts = [...d.querySelectorAll("#ui-tree .ui-node")].map((r) => r.textContent).join("|");
+    ok(d.querySelectorAll("#ui-tree .ui-node").length === 2, "失败后重采渲染 2 个新节点");
+    ok(/全新界面/.test(texts), "树显示的是最新采集的元素");
+    ok(!/按钮/.test(texts), "不再残留上一次的元素文本");
+  }
+
+  // 23. 属性可拖选复制：CSS 局部放开 user-select（pywebview 默认全局禁选）
+  {
+    const css = fs.readFileSync(path.join(ROOT, "frontend/css/app.css"), "utf8");
+    const propBlock = css.match(/\.ui-prop-val\s*\{[^}]*\}/);
+    ok(!!propBlock, "存在 .ui-prop-val 样式块");
+    ok(propBlock && /user-select:\s*text/.test(propBlock[0]),
+      ".ui-prop-val 放开 user-select:text（拖选复制片段的前提）");
+    const xpathBlock = css.match(/\.ui-xpath-row\s*\{[^}]*\}/);
+    ok(xpathBlock && /user-select:\s*text/.test(xpathBlock[0]),
+      ".ui-xpath-row 放开 user-select:text（XPath 可拖选）");
+    // 复制事件仍绑定在 grid 上（单击复制整值 / 拖选复制片段）
+    const app = fs.readFileSync(path.join(ROOT, "frontend/js/app.js"), "utf8");
+    ok(/uiPropGrid\.addEventListener\("mouseup"/.test(app), "属性网格绑定 mouseup 复制委托");
+    ok(/onDevInfoValueMouseUp\(/.test(app), "复用单击/拖选复制判定函数");
+  }
+
   console.log("\n结果： " + pass + " 通过 / " + fail + " 失败");
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.log("ERR", e); process.exit(1); });
