@@ -95,6 +95,11 @@ function boot(opts) {
             if (state.dumpGate) {
               return new Promise((resolve) => { state.dumpGate.push(resolve); });
             }
+            // slowDumpMs：模拟 monkey 后设备繁忙、采集耗时远超前端默认 15s。
+            if (state.slowDumpMs) {
+              return new Promise((resolve) => setTimeout(
+                () => resolve(state.dumpResult), state.slowDumpMs));
+            }
             return Promise.resolve(state.dumpResult);
           }
           if (k === "ui_notes") return Promise.resolve({ ok: true, notes: state.notes });
@@ -105,6 +110,12 @@ function boot(opts) {
     }),
   };
   Object.defineProperty(w.document, "readyState", { value: "complete", configurable: true });
+  // scaleApiTimeout：只把 callApi 的 15s 门禁加速到 20ms（其余 timer 不动），
+  // 用几十毫秒的慢采集就能验证「元素审查是否被全局 15s 误杀」，不必真等 15 秒。
+  if (opts.scaleApiTimeout) {
+    const realSet = w.setTimeout.bind(w);
+    w.setTimeout = (fn, ms, ...rest) => realSet(fn, ms === 15000 ? 20 : ms, ...rest);
+  }
   w.eval(js);
   return { w, d: w.document, calls, state };
 }
@@ -705,6 +716,26 @@ async function openUi(d) {
     ok(rowBefore === rowAfter, "内容未变的行 DOM 被复用（diff 未清空重建）");
     ok(rowAfter && rowAfter.classList.contains("is-selected"), "diff 后选中态保留");
     ok(tree.scrollTop === 25, "diff 后滚动位置保留");
+  }
+
+  // 20. monkey 后采集变慢，不被前端全局 15s 超时误杀（本轮回归）
+  {
+    const slowDump = { ok: true, serial: "S1", flat: FLAT, count: 3,
+      image: "iVBORw0KGgo=", image_name: "shot.png", error: "", partial: false };
+    // 15s 门禁被加速到 20ms，而 dump 真实耗时 80ms：若 captureUi 仍用默认
+    // 15s 超时，必然先报「请求超时（15s）」并把结果置 null，树渲染不出来。
+    const { d, state } = boot({ dumpResult: slowDump, slowDumpMs: 80,
+      scaleApiTimeout: true });
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await sleep(260);
+    const status = d.getElementById("ui-status").textContent || "";
+    ok(!/请求超时/.test(status), "慢采集不再报「请求超时（15s）」");
+    ok(!/采集失败/.test(status), "慢采集不再被误判为失败（实际：" + status + "）");
+    ok(d.querySelectorAll("#ui-tree .ui-node").length === 3,
+      "超过 15s 门禁的采集仍能渲染出元素树");
+    ok(state.dumpCalls.length >= 1, "ui_dump 被正常调用");
   }
 
   console.log("\n结果： " + pass + " 通过 / " + fail + " 失败");

@@ -568,3 +568,51 @@ def test_ui_dump_targets_first_when_serial_empty(api):
          patch.object(api, "_ui_capture_image", return_value=("", "", "no image")):
         r = api.ui_dump("")
     assert r["ok"] is True and r["serial"] == "S9"
+
+
+def test_is_uiautomator_busy_only_matches_transient_errors():
+    """只有暂时性忙碌/占用错误才值得重试，其余错误必须快速失败。"""
+    assert u.is_uiautomator_busy("could not get idle state") is True
+    assert u.is_uiautomator_busy("already connected") is True
+    assert u.is_uiautomator_busy("uiautomator is already running") is True
+    # 经过 _dump_error_text 翻译后的中文提示同样要认得
+    assert u.is_uiautomator_busy(
+        "设备端 uiautomator 忙碌（可能被自动化脚本占用）：xxx") is True
+    assert u.is_uiautomator_busy("permission denied") is False
+    assert u.is_uiautomator_busy("设备拒绝访问（权限不足）") is False
+    assert u.is_uiautomator_busy("") is False
+    assert u.is_uiautomator_busy(None) is False
+
+
+def test_ui_dump_retries_once_when_uiautomator_busy(api):
+    """monkey 刚结束使 uiautomator 暂时忙碌：等一下重试应恢复，不白失败。"""
+    with patch("backend.controllers.uielements.dump_hierarchy_ex",
+               side_effect=[(None, "could not get idle state", ""),
+                            (_xml(), "", "tty")]) as dump, \
+         patch("backend.controllers.uielements._sleep_before_retry") as sleep_mock, \
+         patch("backend.controllers.uielements._remembered_channel", return_value=""), \
+         patch("backend.controllers.uielements._remember_channel"), \
+         patch.object(api, "_target_serials", return_value=["S1"]), \
+         patch.object(api, "_adb_argv", return_value="adb"), \
+         patch.object(api, "_ui_capture_image", return_value=("IMG", "s.png", "")):
+        r = api.ui_dump("S1", check_stability=False)
+    assert r["ok"] is True
+    assert r["channel"] == "tty"
+    assert dump.call_count == 2
+    sleep_mock.assert_called_once_with()
+
+
+def test_ui_dump_no_retry_for_hard_error(api):
+    """权限不足等非暂时性错误不重试，避免把明确失败拖成两次无谓等待。"""
+    with patch("backend.controllers.uielements.dump_hierarchy_ex",
+               side_effect=[(None, "permission denied", "")]) as dump, \
+         patch("backend.controllers.uielements._sleep_before_retry") as sleep_mock, \
+         patch("backend.controllers.uielements._remembered_channel", return_value=""), \
+         patch("backend.controllers.uielements._remember_channel"), \
+         patch.object(api, "_target_serials", return_value=["S1"]), \
+         patch.object(api, "_adb_argv", return_value="adb"):
+        r = api.ui_dump("S1", check_stability=False)
+    assert r["ok"] is False
+    assert r["reason"] == "dump_failed"
+    assert dump.call_count == 1
+    sleep_mock.assert_not_called()

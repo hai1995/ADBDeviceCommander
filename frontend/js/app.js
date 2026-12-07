@@ -1007,7 +1007,11 @@
      · take_events —— 只是从 deque 取事件，正常情况下微秒级返回；
      · screen_record_stop / screen_record_cancel —— 收尾链路（停 native 会话 /
        等成片落盘 / 打包）远超 15 秒，超时只会制造「假失败 + 真成功」并存的
-       报错，还会提前解锁按钮；后端各步有界、promise 必然落定，不怕等。 */
+       报错，还会提前解锁按钮；后端各步有界、promise 必然落定，不怕等。
+     · ui_dump —— 元素审查单次采集含「dump + 截图 + 稳定性二次 dump」，
+       monkey 压测刚结束时设备端 uiautomator 忙碌，单通道就可能十几秒；
+       固定 15s 会先报「请求超时」、随后后端又返回真实失败，两个错误叠加。
+       后端每个 adb 步骤都有超时、promise 必然落定，故同样不限时。 */
   const API_TIMEOUT_S = 15;
 
   /* 前端异常上报：WebView2 的控制台用户看不到，「点了没反应」在后端日志里
@@ -8707,7 +8711,7 @@
     uiState.busy = true;
     if (els.uiCapture) els.uiCapture.disabled = true;
     uiSetStatus("正在采集…", "warn");
-    const res = await callApi(api.ui_dump(serial, true));
+    const res = await callApi(api.ui_dump(serial, true), 0);
     if (seq !== uiState.shotSeq) return;   // 已有更新的采集，丢弃旧结果
     uiState.busy = false;
     if (els.uiCapture) els.uiCapture.disabled = false;

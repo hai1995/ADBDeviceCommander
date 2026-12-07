@@ -26,13 +26,13 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 10（第8/9轮：**CI 修复**——pyflakes + Windows native 编译；第10轮：**UI 改进**——按用户反馈修 3 处界面问题） | 2026-12-07 |
-| 累计修复缺陷 | 3 项安全（AUDIT-001/002/003）+ 1 项性能（PERF-002 UI 树 O(n²)）+ 2 项 CI（CI-001/002）+ 3 项 UI 改进（UI-001/002/003）；另有 PERF-001 吞吐基准产出 | 2026-12-07 |
-| 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`、`999449b`、`bc6a115`、`90778a6`、`0dfbfc9`、`00752a6`（详见 git log；其中 `e3cc5ce` 为 CI 自动发版提交） | 2026-12-07 |
+| 累计审查轮次 | 11（第8/9轮：**CI 修复**——pyflakes + Windows native 编译；第10轮：**UI 改进**——按用户反馈修 3 处界面问题；第11轮：**运行时缺陷**——monkey 后元素审查超时） | 2026-12-07 |
+| 累计修复缺陷 | 3 项安全（AUDIT-001/002/003）+ 1 项性能（PERF-002 UI 树 O(n²)）+ 2 项 CI（CI-001/002）+ 3 项 UI 改进（UI-001/002/003）+ 1 项运行时缺陷（RUNTIME-001 monkey 后 uiautomator 忙碌无自恢复 + 前端 15s 门禁误报）；另有 PERF-001 吞吐基准产出 | 2026-12-07 |
+| 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`、`999449b`、`bc6a115`、`90778a6`、`0dfbfc9`、`00752a6`、`c8d7282`（详见 git log；其中 `e3cc5ce`/`a5aed26` 为 CI 自动发版提交） | 2026-12-07 |
 | 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已逐文件覆盖**；第6/7轮新增性能维度） | — |
 | 待审查 / 部分审查模块 | 无 | — |
-| 最近一次全量测试 | Python 1987 passed / 1 skipped；前端 122 文件 0 失败（第10轮新增 `ui_feedback_fixes.test.cjs` 26 断言） | 2026-12-07 |
-| 最近一次静态检查 | `pyflakes backend core tools tests` 退出码 0（CI-001 修复后）；`ruff check .` 全绿；bandit 全仓无中高危（B104 为 `0.0.0.0` 字符串误报） | 2026-12-07 |
+| 最近一次全量测试 | Python 1990 passed / 1 skipped；前端 122 文件 0 失败（第10轮新增 `ui_feedback_fixes.test.cjs` 26 断言，第11轮新增 3 后端 + 4 前端断言） | 2026-12-07 |
+| 最近一次静态检查 | `pyflakes backend core tools tests` 退出码 0（CI-001 修复后）；`python3 -m ruff check .` 全绿；bandit 全仓无中高危（B104 为 `0.0.0.0` 字符串误报） | 2026-12-07 |
 | CI 状态 | ✅ 全绿：CI-001（pyflakes）+ CI-002（native 编译）均已修复；新 run `47731088496`（commit `00752a6`）实测 `test` job 与 `windows` job **全部 success**，native 编译/DLL 指纹/exe+zip 打包/上传全过 | 2026-12-07 |
 
 ---
@@ -151,6 +151,14 @@
 
 > 三处均由用户截图反馈，属功能改进而非安全/性能缺陷。新增 `tests/frontend/ui_feedback_fixes.test.cjs`（26 断言）锁定行为，全量前端 122 文件 0 失败、Python 1987 passed、pyflakes/ruff 全绿。
 
+### 运行时缺陷（第11轮，用户实测反馈）
+
+| 编号 | 缺陷描述 | 等级 | 影响 | 修复方式 | 提交 | 验证 | 日期 |
+|------|----------|------|------|----------|------|------|------|
+| RUNTIME-001 | 跑完 monkey 再点「元素审查」必超时：后端 dump 因 uiautomator 忙碌失败（16.6s、`reason=dump_failed`），前端 15s 门禁先报「请求超时（15s）」 | 中（功能不可用）| 用户实测日志：10:52:30 报「请求超时（15s）」、10:52:32 后端返回 `ui_dump ms=16590.8 ok=False reason=dump_failed`。monkey 停止后界面动画/切换仍持续一小段时间，uiautomator 等不到 idle，tty/file 双通道均失败；前端固定 15s < 后端单通道 20s，必然先超时，两个错误叠加让用户误以为元素审查坏了 | ① 后端 `core/ui_dump.py` 新增 `is_uiautomator_busy()` 只挑「暂时性忙碌/占用」错误，`uielements.ui_dump` 首次失败且属此类时等 1.5s 重试一次（非暂时性错误仍快速失败）；② 前端 `captureUi` 对 ui_dump 显式传 `timeout=0`，与录屏收尾等长操作一致 | 本轮（见 git log 最新一条）| 新增 3 后端 + 4 前端断言；Python 1990 passed / 1 skipped、前端 122 文件 0 失败、pyflakes/ruff 全绿 | 2026-12-07 |
+
+> 根因链：monkey 停止脚本只 kill monkey 进程，设备界面动画/切换还会持续一小段时间 → `uiautomator dump` 等不到 idle（`could not get idle state`）→ tty/file 双通道均失败、耗时 16.6s → 前端 `callApi` 固定 15s 先触发超时，后端随后又返回真实失败。修复采用「后端自恢复 + 前端解除误门禁」双管齐下：**没有**放宽后端 dump 的 20s 单通道上限（避免慢设备误判），**也没有**吞掉错误——非忙碌类错误仍快速失败并给出原文提示。
+
 ---
 
 ## 四、待办清单（下一轮目标）
@@ -173,7 +181,8 @@
 - [x] **第8轮** CI 修复 —— 定位并修复近 10 次 CI 全红根因：pyflakes 报 2 处 `import time` 遮蔽（CI-001），删除冗余 import 后门禁归零，实测 `test` job 全绿
 - [x] **第9轮** CI 修复 —— `test` job 转绿后暴露 windows job 首次执行的 native 编译错误（CI-002 `SPEAKER_MONO`），改用标准常量 `SPEAKER_FRONT_CENTER`，实测整个 run `47731088496` 全绿
 - [x] **第10轮** UI 改进（用户反馈）—— 元素审查无效图回退占位图（UI-001）、设备截图加占位图（UI-002）、关于页配置项迁到配置 tab（UI-003）；新增 26 断言测试，前端 122 文件全过
-- [x] **全仓库审查（安全 5 轮 + 性能 2 轮 + CI 2 轮）完成** —— CI 已恢复全绿；后续如代码更新再按需增量复审
+- [x] **第11轮** 运行时缺陷修复（用户实测）—— monkey 后元素审查超时：后端 uiautomator 忙碌自恢复 + 前端解除 15s 门禁误报（RUNTIME-001）；新增 3 后端 + 4 前端断言，全量测试与静态检查全绿
+- [x] **全仓库审查（安全 5 轮 + 性能 2 轮 + CI 2 轮 + 运行时 1 轮）完成** —— CI 已恢复全绿；后续如代码更新再按需增量复审
 
 ---
 
@@ -190,7 +199,8 @@
 | 2026-12-06 | 7（性能深挖）| 突破第6轮「单行热路径」视角，剖析随界面复杂度放大的建树路径：cProfile 定位 `ui_dump.build_tree` 的 XPath 同级消歧为 O(n²)（96 万次 `_base_seg_preds` 调用、400 节点 350ms）。修复为按 parent 分组一次 `Counter` 统计签名 + `dup_count` 复用，降为 O(n)；1600 节点 4s→62ms（26~63x），9 组 1074 节点输出逐字不变。新增宽列表线性门禁 + 消歧正确性 2 个测试。 | `90778a6` |
 | 2026-12-07 | 8（CI 修复）| 排查 GitHub Actions 近 10 次运行全部 failure：失败步骤均为 build.yml 的「静态检查（pyflakes + ruff）」，后续单测/打包全被跳过。本地用 CI 同款工具复现，根因是 `tests/test_backend_mf_native.py` 两处循环内 `import time` 遮蔽模块级导入（pyflakes 退出码 1；ruff 因 tests 被 exclude 而全绿，故一直没被发现）。删除 2 行冗余 import，pyflakes 归零、87 相关测试通过。新 run `47727454338` 实测 `test` job 9 步全绿。 | `0dfbfc9` |
 | 2026-12-07 | 9（CI 修复）| `test` job 转绿但整个 run 仍 failure——windows job 因 `needs: test` 此前从未执行，首次跑即暴露 native 编译错误 `adc_mf_sink.cpp:468 error C2065: SPEAKER_MONO undeclared identifier`（该文件 Linux 沙箱编写、未经 MSVC 验证）。下载 job 日志确认全文件唯一编译错误即此一处；`SPEAKER_MONO` 非标准常量，改用同段已编译通过的 `mmreg.h` 标准常量 `SPEAKER_FRONT_CENTER`（单声道掩码，值同为 0x4，行为不变）。推送时遇 CI 自动发版提交 `e3cc5ce`（版本号 v2026.1207.0120）致非快进，用 rebase 化解（不 force push）。新 run `47731088496` 实测两个 job 全 success，**CI 恢复全绿**。 | `00752a6` |
-| 2026-12-07 | 10（UI 改进，用户反馈）| 按截图反馈修 3 处：①元素审查右侧无效截图露破图 → img 加 load/error 判断，失败回退占位图并提示；②设备截图下方加占位图，出预览后隐藏；③「关于」页红框中的 adb/超时/配置/日志等配置项迁到「配置」tab。新增 `ui_feedback_fixes.test.cjs`（26 断言）。前端 122 文件 0 失败、Python 1987 passed、静态检查全绿。 | 待提交 |
+| 2026-12-07 | 10（UI 改进，用户反馈）| 按截图反馈修 3 处：①元素审查右侧无效截图露破图 → img 加 load/error 判断，失败回退占位图并提示；②设备截图下方加占位图，出预览后隐藏；③「关于」页红框中的 adb/超时/配置/日志等配置项迁到「配置」tab。新增 `ui_feedback_fixes.test.cjs`（26 断言）。前端 122 文件 0 失败、Python 1987 passed、静态检查全绿。 | `c8d7282` |
+| 2026-12-07 | 11（运行时缺陷修复，用户实测）| 用户反馈「跑完 monkey 再点元素审查会超时」：日志显示 10:52:30 前端报「请求超时（15s）」、10:52:32 后端 `ui_dump ms=16590.8 ok=False reason=dump_failed`。根因是 monkey 停止后界面持续动画，uiautomator dump 等不到 idle，tty/file 双通道均失败耗时 16.6s，而前端 `callApi` 固定 15s 先触发超时。修复双管齐下：① `core/ui_dump.py` 新增 `is_uiautomator_busy()` 识别暂时性忙碌/占用错误，`uielements.ui_dump` 首次失败且属此类时等 1.5s 重试一次（独立 `_sleep_before_retry` 函数便于测试隔离；非暂时性错误不重试）；② `frontend/js/app.js` 的 `captureUi` 对 ui_dump 显式传 `timeout=0`，与录屏收尾等长操作一致。新增 3 后端单测（判定函数/重试成功/非忙碌不重试）+ 4 前端断言（加速 15s 门禁验证慢采集不被误杀）。Python 1990 passed / 1 skipped、前端 122 文件 0 失败、pyflakes/ruff 全绿。 | 本轮提交见 git log 最新一条 |
 
 ---
 

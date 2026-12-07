@@ -523,6 +523,34 @@ def _dump_error_text(stdout, stderr):
     return ""
 
 
+# 「设备端 uiautomator 暂时忙碌/被占用」的错误特征。与 _DUMP_ERROR_HINTS 的
+# 区别：那张表用于把错误翻译成人话，这里只挑出**等待后重试有机会成功**的
+# 暂时性失败——monkey 刚跑完时界面持续动画/切换，uiautomator dump 等不到
+# idle 而失败，等界面松弛再采一次通常就好；而权限不足/命令不存在之类的
+# 失败重试没有意义，应快速报错。既匹配原始英文输出，也匹配翻译后的中文提示。
+_BUSY_ERROR_HINTS = (
+    "could not get idle state",
+    "already connected",
+    "uiautomator is already running",
+    "忙碌",
+    "已被其他进程占用",
+    "已在运行",
+)
+
+
+def is_uiautomator_busy(error):
+    """判断 dump 错误是否属于「设备端 uiautomator 暂时忙碌/被占用」。
+
+    这类失败是暂时性的（monkey 压测刚结束、界面正在动画、另一自动化脚本
+    短暂占用），等一小段时间后重试通常恢复；其余错误（权限、ROM 裁剪、
+    XML 损坏）重试无益，调用方应直接失败。
+    """
+    if not error:
+        return False
+    low = str(error).lower()
+    return any(h in low for h in _BUSY_ERROR_HINTS)
+
+
 def _run(argv, timeout=15):
     """执行 adb 命令，返回 (stdout, stderr, rc)；超时 / 异常转成可读文本。"""
     try:

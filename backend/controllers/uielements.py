@@ -25,6 +25,7 @@ from core.ui_dump import (
     build_tree,
     dump_hierarchy_ex,
     hierarchy_fingerprint,
+    is_uiautomator_busy,
     notes_payload,
 )
 
@@ -49,6 +50,16 @@ def _remember_channel(serial, channel):
 # 同一进程内并发 dump 会争抢设备端 uiautomator 进程；用模块级锁串行化。
 # 单实例 WebApi 下等价于实例锁；多实例（测试）下也安全。
 _UI_DUMP_LOCK = threading.Lock()
+
+# monkey 压测刚结束时设备界面常仍在动画/切换，uiautomator dump 等不到 idle
+# 会暂时失败。等这么久再重试一次（只重试一次，不无限等），能让绝大多数
+# 「刚跑完 monkey 就点元素审查」的场景自愈；非暂时性错误不重试。
+_BUSY_RETRY_DELAY_S = 1.5
+
+
+def _sleep_before_retry():
+    """等待设备界面松弛后重试（独立成函数，便于单测精确 patch 而不污染全局 time）。"""
+    time.sleep(_BUSY_RETRY_DELAY_S)
 
 # 采集版本序号：每次成功采集自增，供前端判断「这份快照是否已被新采集取代」。
 _CAPTURE_SEQ = itertools.count(1)
@@ -102,6 +113,15 @@ class UiElementsMixin:
             # 用上次成功的通道优先，避免车机上 /dev/tty 不通时每次都先失败再降级。
             prefer = _remembered_channel(s)
             xml, dump_err, used_ch = dump_hierarchy_ex(adb, s, prefer)
+            # monkey 压测刚结束时界面持续动画/切换，uiautomator 等不到 idle
+            # 而失败是暂时性的：等界面松弛后重试一次通常就好。若不加这一步，
+            # 用户「跑完 monkey 再点元素审查」必然看到 dump_failed，而其实
+            # 设备并没有坏、只是慢了一拍。非暂时性错误（权限/ROM 裁剪等）
+            # 不重试，保持快速失败，避免把明确错误拖成两次无谓等待。
+            if not xml and is_uiautomator_busy(dump_err):
+                _sleep_before_retry()
+                xml, dump_err, used_ch = dump_hierarchy_ex(
+                    adb, s, used_ch or prefer)
             if not xml:
                 return {"ok": False, "serial": s, "reason": "dump_failed",
                         "error": dump_err, "partial": False,
