@@ -2500,6 +2500,19 @@
       // 程序内置默认命令：加角标样式 + 提示，便于与用户自定义区分
       chip.classList.add("cmd-chip--builtin");
       chip.title = c.name + "（程序内置默认，可在 quick_commands.json 用相同 id 覆盖）";
+      // 内置命令名往往很概括（如「重启ADB」「更新设备时间」），hover 时把实际
+      // 下发的命令原文一并展示，用户不用翻 quick_commands.json 就知道这条按钮
+      // 做什么。多条命令按执行顺序编号；note 仍拼在最后，不与命令内容混淆。
+      const _builtinCmds = Array.isArray(c.commands)
+        ? c.commands.map((x) => (x && typeof x.command === "string" ? x.command.trim() : ""))
+                    .filter(Boolean)
+        : [];
+      if (_builtinCmds.length) {
+        chip.title += "\n\n命令：\n"
+          + (_builtinCmds.length === 1
+             ? _builtinCmds[0]
+             : _builtinCmds.map((t, i) => (i + 1) + ". " + t).join("\n"));
+      }
     }
     if (c.inputOnly) {
       // electerm「仅输入」模式：点击只填入输入框，不直接执行
