@@ -319,6 +319,79 @@ def test_prewarm_pushes_real_adb_version_and_caches(monkeypatch):
     api.shutdown()
 
 
+def test_prewarm_skips_start_server_when_server_alive(monkeypatch):
+    """server 已在监听时预热绝不能跑 `adb start-server`（设备掉线回归）。
+
+    真机病根：用户机器上 adb server 已由 Android Studio / 手动 adb connect
+    启动、设备正连着。`adb start-server` 不是幂等的——server 忙得 ACK 超时或
+    客户端版本不一致时，adb 会先 host:kill 杀掉它再拉起，所有已连接设备掉线。
+    表现为「一打开本程序，之前连着的设备就断了」。这里锁定：探测到 server
+    在监听就跳过，版本探测 / adb_info 事件照常进行。
+    """
+    import backend.controllers.settings as settings_mod
+
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        return type("R", (), {"stdout": "", "stderr": "", "returncode": 0})()
+
+    monkeypatch.setattr(settings_mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(settings_mod, "_adb_server_listening", lambda port=None: True)
+    monkeypatch.setattr(
+        SettingsMixin, "_probe_adb",
+        lambda self: {"ok": True, "path": "adb",
+                      "version": "Android Debug Bridge version 1.0.41"})
+
+    api = WebApi(session_factory=FakeSession, auto_update=False)
+    api._prewarm_adb_server()
+    assert not [c for c in calls if len(c) > 1 and c[1] == "start-server"], (
+        "server 已活着再 start-server 会把用户连着的设备踢下线：%r" % (calls,))
+    assert "adb_info" in _events_by_kind(api), "跳过拉起不影响版本探测 / 事件下发"
+    api.shutdown()
+
+
+def test_prewarm_starts_server_when_absent(monkeypatch):
+    """server 确实不在时仍要拉起（保留预热原本的冷启提速）。"""
+    import backend.controllers.settings as settings_mod
+
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        return type("R", (), {"stdout": "", "stderr": "", "returncode": 0})()
+
+    monkeypatch.setattr(settings_mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(settings_mod, "_adb_server_listening", lambda port=None: False)
+    monkeypatch.setattr(
+        SettingsMixin, "_probe_adb",
+        lambda self: {"ok": False, "path": "adb", "version": ""})
+
+    api = WebApi(session_factory=FakeSession, auto_update=False)
+    api._prewarm_adb_server()
+    assert [c for c in calls if len(c) > 1 and c[1] == "start-server"], (
+        "server 不在时必须拉起，否则首次截图要等冷启：%r" % (calls,))
+    api.shutdown()
+
+
+def test_adb_server_listening_probe():
+    """TCP 探测：端口有人在听返回 True，关掉后返回 False，非法端口回落不抛。"""
+    import socket
+
+    import backend.controllers.settings as settings_mod
+
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    port = srv.getsockname()[1]
+    try:
+        assert settings_mod._adb_server_listening(port) is True
+    finally:
+        srv.close()
+    assert settings_mod._adb_server_listening(port) is False
+    assert settings_mod._adb_server_listening(-1) is False   # 非法端口回落 5037
+
+
 def test_boot_adb_missing_still_guides(monkeypatch):
     """adb 找不到：adb_ok=False + 引导文案（异步化不改变这条行为）。"""
     patch_ctrl(monkeypatch, "load_commands", lambda: (list(CMDS), []))

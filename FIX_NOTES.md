@@ -9970,3 +9970,45 @@ fallback）、perf/devinfo 解析（正则 + try/except）等兼容性关键区�
 - 前端 121 个测试文件经 `npm test` 统一跑过；`node --check` 通过。
 - 深浅主题无头浏览器截图复核：SVG 示意清晰、文字无溢出、无破版。
 - 版本按工具递增。
+
+---
+
+# 第 15 轮（运行时缺陷：打开程序导致已连接 adb 设备掉线）
+
+## 触发
+
+用户反馈：在部分电脑上，每次打开程序运行起来后，之前已经连着的 adb 设备就掉线。
+
+## 根因定位
+
+全局排查启动链路里所有碰 adb 的地方：`boot()` 后台起了两件与 adb 有关的事——
+`devices.refresh`（`adb devices -l` 首刷）与 `_prewarm_adb_server`（adb server 预热）。
+后者**无条件**执行 `adb start-server`，问题就在这里：
+
+1. 仓库自己在 `device_service.py::_poll_devices` 与 `base.py::__init__` 的注释里
+   早已写明：`adb start-server` **不是幂等的**——server 活着但忙得不应答（ACK
+   超时）或客户端版本与 server 不一致时，adb 客户端会先 `host:kill` 杀掉在跑的
+   server 再拉起，在途 `adb shell` / `adb connect` 长连接全部断开。
+2. 录屏 / 落盘抓取的自愈路径为此专门设了 `inflight_guard`（第 11 轮等），但
+   **启动预热这一步一直没设防**：用户机器上 adb server 往往已由 Android Studio
+   或手动 `adb connect` 启动、设备正连着，程序一打开就撞上它。
+3. 「部分电脑」与此吻合：只有 server 正忙 / 版本有差异 / 无线连接的机器才复现；
+   USB 直连、server 空闲的机器毫无感知。
+
+## 修复
+
+- `backend/controllers/settings.py` 新增 `_adb_server_listening()`：纯 TCP 连接
+  127.0.0.1（端口取 `ANDROID_ADB_SERVER_PORT`，缺省 5037，0.3s 超时），不执行任何
+  adb 子命令；连得上即判定 server 已在跑。异常 / 非法端口一律回落 False。
+- `_prewarm_adb_server()` 改为：**server 确实不在才 `adb start-server`**，在则跳过。
+  保留 `adb version` 探测、版本缓存与 `adb_info` 事件下发（这些都是纯客户端行为，
+  不碰 server），因此关于页展示与启动速度均不受影响。首刷 `adb devices -l` 自身
+  在 server 不在时也会拉起它，所以跳过预热不会牺牲可用性。
+- 同步改写 `base.py::boot()` 中的预热注释，说明为何不再无条件 start-server。
+
+## 验证
+
+- 新增 3 个后端回归断言（`tests/test_backend_controller.py`）：server 在监听时不发
+  `start-server` 且仍推 `adb_info`；server 不在时照常拉起；TCP 探测对真实监听端口
+  返回 True、关闭后 False、非法端口回落不抛。
+- 全量 Python **2006 passed / 1 skipped**；pyflakes 干净；ruff 全绿。

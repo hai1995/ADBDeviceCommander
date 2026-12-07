@@ -357,9 +357,11 @@ class WebApiBase:
         # （注意：以下副作用只在首次 boot 执行，重发路径不重复）
         self.workers.spawn("refresh", self.devices.refresh,
                            self.state.adb_path, True)
-        # adb server 预热：server 不在时要拉起来（冷启一次数百 ms），
-        # 不该由「启动后第一次截图」替它付这笔钱。幂等——server 已在时
-        # 立即返回；失败静默（首刷设备的 adb devices 同样会拉 server）。
+        # adb server 预热：server 确实不在时要拉起来（冷启一次数百 ms），
+        # 不该由「启动后第一次截图」替它付这笔钱。注意 `adb start-server`
+        # 不是幂等的——server 活着但忙 / 版本不一致时会先 kill 再拉起，
+        # 把用户之前连着的设备踢下线；预热内部先做 TCP 探测，在则跳过。
+        # 失败静默（首刷设备的 adb devices 同样会拉 server）。
         self.workers.spawn(None, self._prewarm_adb_server)
         # 清理上一轮「查看大文件」遗留在系统临时目录里的副本（见 core.tmpfiles）。
         # 放在后台线程：列目录本身可能很慢（TEMP 里堆了几万个文件），

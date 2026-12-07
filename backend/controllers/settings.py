@@ -1,6 +1,7 @@
 """backend.controllers.settings —— 设置 / adb 状态 / Wi-Fi 无线调试"""
 
 import contextlib
+import socket
 import sys
 import threading
 import time
@@ -39,6 +40,34 @@ def _adb_path_key(path):
     if not d:
         return ""
     return os.path.normcase(os.path.normpath(d))
+
+
+def _adb_server_listening(port=None):
+    """本机 adb server 是否已在监听（纯 TCP 探测，不执行任何 adb 子命令）。
+
+    为什么必须先探再决定要不要 `adb start-server`：那条命令**不是幂等的**。
+    server 已经活着、只是正忙（ACK 超时）或客户端版本与 server 不一致时，
+    adb 客户端会先 `host:kill` 杀掉在跑的 server 再拉起新的 —— 在途的
+    `adb shell` / `adb connect` 长连接全部断开。用户侧的直观现象就是
+    「一打开本程序，之前连着的设备就掉线了」。启动阶段只需知道 server 在不在：
+    在就不再多此一举；不在才拉起（冷启数百 ms）。
+
+    端口取 ANDROID_ADB_SERVER_PORT（用户自定义过就跟着走），否则 5037。
+    探测本身失败（端口被占用 / 权限受限 / IPv6 only 等）一律返回 False，
+    回落到原有启动逻辑，不因探测异常而改变既有行为。
+    """
+    if port is None:
+        try:
+            port = int(os.environ.get("ANDROID_ADB_SERVER_PORT", "5037"))
+        except (TypeError, ValueError):
+            port = 5037
+    if not isinstance(port, int) or not 1 <= port <= 65535:
+        port = 5037
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+            return True
+    except (OSError, ValueError):  # 连不上 / 超时 / 端口非法：当作不在
+        return False
 
 
 class SettingsMixin:
@@ -379,20 +408,29 @@ class SettingsMixin:
             return False
 
     def _prewarm_adb_server(self):
-        """后台拉起 adb server（幂等）+ 探测真实 adb 版本。失败静默。
+        """后台探测真实 adb 版本；server 确实不在时才拉起它。失败静默。
 
         server 冷启一次要数百 ms，由「启动后第一次截图」承担这笔钱会很莫名；
         在 boot 的后台线程里提前拉起来，用户点截图时它一定已在。
+
+        **不再无条件跑 `adb start-server`**（修复「一打开程序设备就掉线」）：
+        用户机器上 adb server 往往已由 Android Studio / 手动 adb connect 启动、
+        设备正连着。`start-server` 并非幂等 —— server 忙得 ACK 超时或客户端
+        版本不一致时，adb 会先 kill 掉它再拉起，所有已连接的设备随之掉线。
+        这里先用纯 TCP 探测判断 server 在不在（见 _adb_server_listening）：
+        在则跳过，不在才拉起。首刷设备的 `adb devices -l` 本身也会拉起 server，
+        所以跳过不会影响可用性，只是把冷启成本留在后台线程。
 
         boot 阶段的 adb 状态只是文件级查找（_adb_found），真实版本号在这里
         用 `adb version` 探测（后台线程，即使卡满超时也不挡界面）：探测到就
         写进 prefs 缓存（下次启动的 boot 直接展示），并推 adb_info 事件让
         前端关于页把缓存版本 / 路径替换成真实版本。
         """
-        with contextlib.suppress(Exception):
-            subprocess.run(
-                [getattr(self.state, "adb_path", "") or "adb", "start-server"],
-                **adb_kwargs(10))
+        if not _adb_server_listening():
+            with contextlib.suppress(Exception):
+                subprocess.run(
+                    [getattr(self.state, "adb_path", "") or "adb", "start-server"],
+                    **adb_kwargs(10))
         try:
             info = self._probe_adb()
         except Exception:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
