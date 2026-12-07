@@ -1997,13 +1997,17 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
   transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease;
 }
 .rec-opts .chk:hover { background: var(--surface-2); border-color: var(--line); }
-/* 工具页整体滚动：目录行 + 两张工具卡是纯堆叠，没有 Logcat 视图 / 文件表格
-   那样的 flex 生长区——窗口高度不够时超出部分被 .content 的 overflow:hidden
-   直接裁掉，用户报「工具页右侧高度超了，没有地方往下滚」（实锤：1280×800
-   下内容 586px 超出可视区 518px）。给 tab 本身加滚动容器即可完整滚出；
-   子项 flex:none 防止列向 flex 先压缩再回弹，保证超出即滚而非被压瘪。 */
-.tab[data-tab="tools"] { overflow: auto; }
+/* 工具页滚动区下沉：顶部「保存目录行 + 子 tab 栏」固定，只有子面板内容区滚动。
+   用户实测：整页滚动时顶部的子 tab 栏跟着一起滚走，想切到别的工具得先滚回顶部。
+   改为 tab 自身不滚（overflow:hidden），#tool-panes 吃满剩余高度并在内部滚动；
+   顶部两行是 flex:none 的固有高度，始终可见。
+   顶部子项 flex:none 防止列向 flex 先压缩再回弹，保证超出即滚而非被压瘪。 */
+.tab[data-tab="tools"] { overflow: hidden; }
 .tab[data-tab="tools"] > * { flex: none; }
+/* 子面板区覆盖上面的 flex:none：吃满 tab 剩余高度，竖向滚动发生在这里。
+   ID 选择器优先级高于 .tab[...] > *，故 flex:1 生效；min-height:0 让它能真正
+   收缩到小于内容高度，否则 flex 子项默认 min-height:auto 会撑破容器不滚。 */
+#tool-panes { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 
 /* ---------------- 性能监控（实时仪表盘） ----------------
    布局定调：整页**不滚动**，纵向三段式——顶部控制条（固定）、指标卡（固定）、
@@ -2415,6 +2419,9 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
 }
 .about-row { display: flex; gap: 14px; padding: 7px 0; border-bottom: 1px solid var(--line); }
 .about-row span { color: var(--muted); width: 110px; font-family: var(--font-display); letter-spacing: .12em; flex: none; }
+/* 保存目录标签更长（「全局文件统一保存目录」），单独放宽 label 列以免折行；
+   只作用于配置页这一行，其它 about-row 仍是 110px 对齐。 */
+.about-row-savedir > span { width: 180px; }
 .about-row.adb-cfg { align-items: center; }
 .about-row .inp { flex: 1; min-width: 0; }
 .about-row .inp.err { border-color: var(--err); box-shadow: 0 0 0 3px var(--err-soft); }
