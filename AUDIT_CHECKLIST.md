@@ -26,12 +26,12 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 12（第8/9轮：**CI 修复**——pyflakes + Windows native 编译；第10轮：**UI 改进**——按用户反馈修 3 处界面问题；第11/12轮：**运行时缺陷**——monkey 后元素审查超时、事件数/时长语义互斥） | 2026-12-07 |
-| 累计修复缺陷 | 3 项安全（AUDIT-001/002/003）+ 1 项性能（PERF-002 UI 树 O(n²)）+ 2 项 CI（CI-001/002）+ 3 项 UI 改进（UI-001/002/003）+ 2 项运行时缺陷（RUNTIME-001 monkey 后 uiautomator 忙碌无自恢复 + 前端 15s 门禁误报；RUNTIME-002 事件数与时长同时填导致按时长设置失效）；另有 PERF-001 吞吐基准产出 | 2026-12-07 |
+| 累计审查轮次 | 13（第8/9轮：**CI 修复**——pyflakes + Windows native 编译；第10轮：**UI 改进**——按用户反馈修 3 处界面问题；第11/12轮：**运行时缺陷**——monkey 后元素审查超时、事件数/时长语义互斥；第13轮：**交互改进**——指令台 Tab 路径补全 + prompt 完整路径） | 2026-12-07 |
+| 累计修复缺陷 | 3 项安全（AUDIT-001/002/003）+ 1 项性能（PERF-002 UI 树 O(n²)）+ 2 项 CI（CI-001/002）+ 3 项 UI 改进（UI-001/002/003）+ 2 项运行时缺陷（RUNTIME-001/002）+ 1 项交互改进（UX-001 指令台 Tab 路径补全缺失 + 当前路径截断）；另有 PERF-001 吞吐基准产出 | 2026-12-07 |
 | 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`、`999449b`、`bc6a115`、`90778a6`、`0dfbfc9`、`00752a6`、`c8d7282`（详见 git log；其中 `e3cc5ce`/`a5aed26` 为 CI 自动发版提交） | 2026-12-07 |
 | 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已逐文件覆盖**；第6/7轮新增性能维度） | — |
 | 待审查 / 部分审查模块 | 无 | — |
-| 最近一次全量测试 | Python 1990 passed / 1 skipped；前端 122 文件 0 失败（第10轮新增 `ui_feedback_fixes.test.cjs` 26 断言，第11轮新增 3 后端 + 4 前端断言，第12轮 monkey 互斥联动新增 13 前端断言） | 2026-12-07 |
+| 最近一次全量测试 | Python 2003 passed / 1 skipped；前端 123 文件 0 失败（第13轮新增 `test_path_complete.py` 13 断言 + `cmd_tab_complete.test.cjs` 26 断言；前序各轮断言数见更新日志） | 2026-12-07 |
 | 最近一次静态检查 | `pyflakes backend core tools tests` 退出码 0（CI-001 修复后）；`python3 -m ruff check .` 全绿；bandit 全仓无中高危（B104 为 `0.0.0.0` 字符串误报） | 2026-12-07 |
 | CI 状态 | ✅ 全绿：CI-001（pyflakes）+ CI-002（native 编译）均已修复；新 run `47731088496`（commit `00752a6`）实测 `test` job 与 `windows` job **全部 success**，native 编译/DLL 指纹/exe+zip 打包/上传全过 | 2026-12-07 |
 
@@ -165,6 +165,12 @@
 
 > 边界：**后端 `core/monkey.py` 未改**——`normalize` 保留「两者共存时事件数优先」的既有语义（`test_core_monkey.py` 有断言锁定），互斥完全在前端界面层 + 参数收集层实现；这样既满足用户「界面上互斥」的诉求，又不破坏 API 兼容性与既有测试。
 
+| 编号 | 缺陷描述 | 等级 | 影响 | 修复方式 | 提交 | 验证 | 日期 |
+|------|----------|------|------|----------|------|------|------|
+| UX-001 | 指令台交互不灵活：①Tab 补全只补「命令第一个词」，输入 `cd D:\Data\E_Tool\des` 按 Tab 毫无反应；②候选列表连 `cd` 都没有；③当前路径 prompt 被 `max-width:300px` 截断成 `C:\Users\...`，无悬停看全文方式；④底部输入框与输出区视觉相近，辨识度低 | 低（交互体验）| 用户实测：输 `cd <路径>` 按 Tab 无补全、路径看不全，误以为「指令台不灵活 / 执行框是错的」 | 路径补全：新增 `core/path_complete.py`（纯逻辑、Linux CI 可测 Windows 路径），新增后端 `cmd_cwd`/`cmd_complete` RPC（按工作区 cwd 解析相对/绝对路径、scandir 列候选、目录加分隔符、限量 200、异常静默降级 best-effort）；前端 Tab 补全分双轨——第一词走本地命令名（`cd` 等已补入候选），参数位调后端列目录，候选条浮层显示并高亮、连续 Tab 循环、Esc 收起；prompt 加 `title` 全文 + hover 展开显示完整路径；输入框 placeholder 明确「Tab 补全命令/路径」；候选条 DOM 渲染防 XSS | 本轮（见 git log 最新一条）| `test_path_complete.py` 13 断言（分词/Windows 路径拆分/目录优先/有界/异常/API 集成）+ `cmd_tab_complete.test.cjs` 26 断言（命令名/路径补全/循环/无候选/prompt 回填/事件回填/XSS/Esc）；Python 2003 passed / 1 skipped、前端 123 文件 0 失败、pyflakes/ruff 全绿 | 2026-12-07 |
+
+> 边界：`cmd_complete` 是 best-effort 辅助查询，**任何异常都静默降级成「无候选」**，不返回 `ok=False`、不弹错误——Tab 补全失败只是「按了没反应」，弹错误反而打扰用户。这符合「用户动作失败才播报」门禁的语义（辅助查询 ≠ 用户动作），无需进豁免名单。
+
 ---
 
 ## 四、待办清单（下一轮目标）
@@ -189,7 +195,8 @@
 - [x] **第10轮** UI 改进（用户反馈）—— 元素审查无效图回退占位图（UI-001）、设备截图加占位图（UI-002）、关于页配置项迁到配置 tab（UI-003）；新增 26 断言测试，前端 122 文件全过
 - [x] **第11轮** 运行时缺陷修复（用户实测）—— monkey 后元素审查超时：后端 uiautomator 忙碌自恢复 + 前端解除 15s 门禁误报（RUNTIME-001）；新增 3 后端 + 4 前端断言，全量测试与静态检查全绿
 - [x] **第12轮** 运行时缺陷修复（用户实测）—— 事件数与时长界面互斥联动（RUNTIME-002）：输入即清空对方 + 激活态高亮 + 参数兜底；更新帮助文案；新增 13 前端断言，全量测试与静态检查全绿
-- [x] **全仓库审查（安全 5 轮 + 性能 2 轮 + CI 2 轮 + 运行时 2 轮）完成** —— CI 已恢复全绿；后续如代码更新再按需增量复审
+- [x] **第13轮** 交互改进（用户实测）—— 指令台 Tab 路径补全（UX-001）：后端新增 `cmd_cwd`/`cmd_complete` + `core/path_complete.py`，前端双轨补全（命令名本地 / 路径后端）+ 候选条 UI + prompt 完整路径（title + hover）；新增 13 后端 + 26 前端断言，全量测试与静态检查全绿
+- [x] **全仓库审查（安全 5 轮 + 性能 2 轮 + CI 2 轮 + 运行时 2 轮 + 交互 1 轮）完成** —— CI 已恢复全绿；后续如代码更新再按需增量复审
 
 ---
 
@@ -208,7 +215,8 @@
 | 2026-12-07 | 9（CI 修复）| `test` job 转绿但整个 run 仍 failure——windows job 因 `needs: test` 此前从未执行，首次跑即暴露 native 编译错误 `adc_mf_sink.cpp:468 error C2065: SPEAKER_MONO undeclared identifier`（该文件 Linux 沙箱编写、未经 MSVC 验证）。下载 job 日志确认全文件唯一编译错误即此一处；`SPEAKER_MONO` 非标准常量，改用同段已编译通过的 `mmreg.h` 标准常量 `SPEAKER_FRONT_CENTER`（单声道掩码，值同为 0x4，行为不变）。推送时遇 CI 自动发版提交 `e3cc5ce`（版本号 v2026.1207.0120）致非快进，用 rebase 化解（不 force push）。新 run `47731088496` 实测两个 job 全 success，**CI 恢复全绿**。 | `00752a6` |
 | 2026-12-07 | 10（UI 改进，用户反馈）| 按截图反馈修 3 处：①元素审查右侧无效截图露破图 → img 加 load/error 判断，失败回退占位图并提示；②设备截图下方加占位图，出预览后隐藏；③「关于」页红框中的 adb/超时/配置/日志等配置项迁到「配置」tab。新增 `ui_feedback_fixes.test.cjs`（26 断言）。前端 122 文件 0 失败、Python 1987 passed、静态检查全绿。 | `c8d7282` |
 | 2026-12-07 | 11（运行时缺陷修复，用户实测）| 用户反馈「跑完 monkey 再点元素审查会超时」：日志显示 10:52:30 前端报「请求超时（15s）」、10:52:32 后端 `ui_dump ms=16590.8 ok=False reason=dump_failed`。根因是 monkey 停止后界面持续动画，uiautomator dump 等不到 idle，tty/file 双通道均失败耗时 16.6s，而前端 `callApi` 固定 15s 先触发超时。修复双管齐下：① `core/ui_dump.py` 新增 `is_uiautomator_busy()` 识别暂时性忙碌/占用错误，`uielements.ui_dump` 首次失败且属此类时等 1.5s 重试一次（独立 `_sleep_before_retry` 函数便于测试隔离；非暂时性错误不重试）；② `frontend/js/app.js` 的 `captureUi` 对 ui_dump 显式传 `timeout=0`，与录屏收尾等长操作一致。新增 3 后端单测（判定函数/重试成功/非忙碌不重试）+ 4 前端断言（加速 15s 门禁验证慢采集不被误杀）。Python 1990 passed / 1 skipped、前端 122 文件 0 失败、pyflakes/ruff 全绿。 | `5d19dd3` |
-| 2026-12-07 | 12（运行时缺陷修复，用户实测）| 用户反馈「事件数默认 1000，设了运行时长 10 分钟，实际只跑 29.3 秒」：命令仍带 `1000` 事件、时长是本地看门狗先到才生效，事件数跑完 monkey 自行退出，定时形同虚设。按用户要求把界面做成互斥联动：`app.js` 新增 `syncMonkeyRunMode()`，输入事件数即清空时长、输入时长即清空事件数，激活项加 `.monkey-active` 青色描边高亮，另一项不 disable（仍可点、一输入即切回）；`monkeyCollectParams` 加兜底，两者同时非空（程序化回填/测试）时按 `monkeyRunMode` 只保留一个，杜绝两者同时下发；HTML 更新两框 title 与帮助文案（去掉「先到者为准」，改「互斥」）。**后端 `core/monkey.py` 未动**（`normalize` 既有「两者共存事件数优先」语义由单测锁定，互斥只在界面层实现，保 API 兼容）。`monkey.test.cjs` 新增 [O]/[P] 共 13 断言并修正 [B]/[L] 旧断言。Python 1990 passed / 1 skipped、前端 122 文件 0 失败、pyflakes/ruff 全绿。 | 本轮提交见 git log 最新一条 |
+| 2026-12-07 | 12（运行时缺陷修复，用户实测）| 用户反馈「事件数默认 1000，设了运行时长 10 分钟，实际只跑 29.3 秒」：命令仍带 `1000` 事件、时长是本地看门狗先到才生效，事件数跑完 monkey 自行退出，定时形同虚设。按用户要求把界面做成互斥联动：`app.js` 新增 `syncMonkeyRunMode()`，输入事件数即清空时长、输入时长即清空事件数，激活项加 `.monkey-active` 青色描边高亮，另一项不 disable（仍可点、一输入即切回）；`monkeyCollectParams` 加兜底，两者同时非空（程序化回填/测试）时按 `monkeyRunMode` 只保留一个，杜绝两者同时下发；HTML 更新两框 title 与帮助文案（去掉「先到者为准」，改「互斥」）。**后端 `core/monkey.py` 未动**（`normalize` 既有「两者共存事件数优先」语义由单测锁定，互斥只在界面层实现，保 API 兼容）。`monkey.test.cjs` 新增 [O]/[P] 共 13 断言并修正 [B]/[L] 旧断言。Python 1990 passed / 1 skipped、前端 122 文件 0 失败、pyflakes/ruff 全绿。 | `fc39b1e` |
+| 2026-12-07 | 13（交互改进，用户实测）| 用户反馈「指令台不灵活：不能 Tab 补全、看不到当前路径、执行框容易让人理解为错的」。根因：Tab 补全只补命令第一词、`cd` 都不在候选里，路径补全完全缺失；prompt 被 `max-width:300px` 截断成 `C:\Users\...` 且无悬停看全文；输入框与输出区视觉相近。修复：①新增 `core/path_complete.py`（分词/Windows 路径拆分/scandir 候选，纯逻辑 Linux CI 可测），后端 `CommandMixin` 新增 `cmd_cwd`/`cmd_complete` 两个 RPC（按工作区 cwd 解析相对/绝对路径、目录加分隔符、限量 200、异常静默降级 best-effort）；②前端 Tab 补全改双轨——光标在首词走本地命令名补全（`cd`/`chdir` 已补入候选），参数位（含 `cd <路径>`）异步调后端列目录，候选条浮层显示+高亮、连续 Tab 循环不再打后端、Esc 收起、DOM+textContent 渲染防 XSS；③prompt 加 `title` 全文 + hover 展开（`refreshPromptCwd` 首屏/新工作区拉取 + console prompt 事件实时回填）；④输入框 placeholder 改为「输入命令… Tab 补全命令 / 路径」提升辨识度。`cmd_complete` 异常时返回 `ok=True`+空候选（辅助查询静默降级，符合「用户动作失败才播报」门禁）。`test_path_complete.py` 13 断言 + `cmd_tab_complete.test.cjs` 26 断言；Python 2003 passed / 1 skipped、前端 123 文件 0 失败、pyflakes/ruff 全绿。 | 本轮提交见 git log 最新一条 |
 
 ---
 

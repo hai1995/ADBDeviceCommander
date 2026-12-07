@@ -567,7 +567,7 @@
   // allCommands 里是用户的卡片命令，而 adb / powershell 原生命令不属于
   // 那一类——Tab 补全第一词时应该都列出来。
   const BUILTIN_CMD_FIRST_WORDS = [
-    "adb","Get-Location","Set-Location","Get-ChildItem","Get-Process","Get-Service",
+    "adb","cd","chdir","Get-Location","Set-Location","Get-ChildItem","Get-Process","Get-Service",
     "Stop-Process","Stop-Service","Start-Service","Get-NetAdapter","Get-NetIPAddress",
     "Select-String","Get-Content","Get-ItemProperty","Set-ItemProperty",
     "Get-WmiObject","Get-CimInstance","Invoke-WebRequest","curl","dir","ls","pwd",
@@ -766,6 +766,21 @@
     if (/^[A-Za-z]:[\\/]/.test(cwd)) return "PS " + cwd + ">";   // Windows 盘符
     if (cwd.startsWith("/")) return "$ " + cwd + ">";            // Unix
     return cwd + ">";
+  }
+
+  /* 拉取某工作区会话的当前路径回填 prompt。
+     首屏 boot / 新建工作区时调一次：平时靠 sentinel|path 事件实时更新，但事件
+     丢失或会话刚建时前端拿不到路径，这里补一条同步拉取通道，保证「当前路径」
+     始终可见而不是停在占位的 C:\Users\>。title 回填完整路径（CSS 会截断显示）。 */
+  function refreshPromptCwd(ws) {
+    if (!ws || !api || typeof api.cmd_cwd !== "function") return;
+    const target = ws;
+    callApi(api.cmd_cwd(target.id), 5).then((r) => {
+      if (r && r.ok && r.cwd && target.promptEl) {
+        target.promptEl.textContent = formatPrompt(r.cwd);
+        target.promptEl.title = r.cwd;
+      }
+    });
   }
 
   /* 一次性裁剪容器头部超出的行。
@@ -1435,7 +1450,10 @@
         else if (p.kind === "prompt") {
           // cmd 风格 prompt：ShellSession 非交互 run 结束后通过 sentinel|path
           // 上报当前 cwd → 后端 bus.push console({kind:"prompt", cwd})
-          if (ws.promptEl) ws.promptEl.textContent = formatPrompt(p.cwd);
+          if (ws.promptEl) {
+            ws.promptEl.textContent = formatPrompt(p.cwd);
+            ws.promptEl.title = p.cwd || "当前工作目录";   // 悬停看完整路径
+          }
         }
         else pushConsole(p.kind, p.text || "", ws.id);
         break;
@@ -1704,6 +1722,8 @@
     }
     renderCommands(p.commands || []);
     onAbout(p);
+    // 首屏回填默认工作区的当前路径（事件未到时也能看见，不再停在占位符）
+    refreshPromptCwd(wsOf("w1") || curWs());
     // 指令台历史（跨工作区共享、持久化）：从 config.json 恢复。
     _loadCmdHistory(p.settings && p.settings.cmd_history);
     // 文件区常用路径（同 cmd_history 约定）：从 config.json 恢复，恢复不了落默认 /sdcard。
@@ -3207,15 +3227,58 @@
     return out;
   }
 
+  /* 候选条：浮在输入框下方，显示当前补全的候选集并高亮选中项。
+     用 DOM API + textContent 渲染（候选来自命令名 / 本地文件名，可能含特殊字符，
+     绝不 innerHTML 拼接）。items 为空 / hidden=true 时收起。 */
+  function _cmdRenderSuggest(ws, items, sel, start) {
+    const box = ws && ws.suggestEl;
+    if (!box) return;
+    if (!items || !items.length) {
+      box.hidden = true;
+      box.replaceChildren();
+      return;
+    }
+    box.replaceChildren();
+    const cap = 12;
+    items.slice(0, cap).forEach((it, i) => {
+      const row = document.createElement("div");
+      row.className = "cmd-suggest-item" + (i === sel ? " active" : "");
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", i === sel ? "true" : "false");
+      row.textContent = it;
+      if (i === sel) {
+        try { row.scrollIntoView({ block: "nearest" }); } catch (_) { /* jsdom 无此方法 */ }
+      }
+      box.appendChild(row);
+    });
+    if (items.length > cap) {
+      const more = document.createElement("div");
+      more.className = "cmd-suggest-more";
+      more.textContent = "… 还有 " + (items.length - cap) + " 项，继续按 Tab";
+      box.appendChild(more);
+    }
+    box.hidden = false;
+    ws._suggestStart = start;
+    ws._suggestItems = items;
+  }
+
+  function _cmdHideSuggest(ws) {
+    if (ws && ws.suggestEl) {
+      ws.suggestEl.hidden = true;
+      ws.suggestEl.replaceChildren();
+    }
+    if (ws) { ws._suggestItems = null; ws._suggestStart = 0; }
+  }
+
   function _cmdTabComplete(ws, shiftBackward) {
     if (!ws || !ws.inputEl) return false;
     const val = ws.inputEl.value;
-    // 光标必须在第一词范围（或刚好在第一词末尾）——否则是在补参数/路径，这版不做
+    // 第一词才走本地命令名补全；参数位交给后端的路径补全（_cmdPathTab）
     const firstSpace = val.search(/\s/);
     const firstWord = (firstSpace < 0 ? val : val.slice(0, firstSpace));
     if (/\s/.test(firstWord)) return false;          // 第一词含空格，说明已经在补参数
     const candidates = _collectCmdCompletions(firstWord);
-    if (!candidates.length) return false;
+    if (!candidates.length) { _cmdHideSuggest(ws); return false; }
     // 连续 Tab 循环：按原始前缀重置；Shift+Tab 反向
     if (ws._tabCyclePrefix !== firstWord.toLowerCase()) {
       ws._tabCycleIdx = -1;
@@ -3228,8 +3291,50 @@
     const picked = candidates[ws._tabCycleIdx];
     ws.inputEl.value = picked + val.slice(firstWord.length);
     if (ws.inputClearEl) ws.inputClearEl.hidden = !ws.inputEl.value;
+    _cmdRenderSuggest(ws, candidates, ws._tabCycleIdx, 0);
     // 补全完还在第一词范围：再按一次 Tab 继续循环
     return true;
+  }
+
+  /* 参数位（含 cd 的路径）补全：调后端 cmd_complete 列本地文件/目录。
+     异步：keydown 里必须先 preventDefault 拦住焦点移动，等结果回来再回写。
+     连续 Tab 在同一 token 前缀下循环已取回的候选，不重复打后端。 */
+  async function _cmdPathTab(ws, shiftBackward) {
+    if (!ws || !ws.inputEl || !api || typeof api.cmd_complete !== "function") return false;
+    const val = ws.inputEl.value;
+    const cursor = ws.inputEl.selectionStart == null ? val.length : ws.inputEl.selectionStart;
+    // 同一 token 前缀 + 已有候选：直接循环，不再请求后端
+    if (ws._pathToken === val.slice(0, cursor) && ws._pathItems && ws._pathItems.length) {
+      if (shiftBackward) ws._pathIdx -= 1; else ws._pathIdx += 1;
+      if (ws._pathIdx >= ws._pathItems.length) ws._pathIdx = 0;
+      if (ws._pathIdx < 0) ws._pathIdx = ws._pathItems.length - 1;
+      _cmdApplyPathPick(ws, val, cursor, ws._pathItems[ws._pathIdx], ws._pathIdx);
+      return true;
+    }
+    const res = await callApi(api.cmd_complete(val, cursor, ws.id), 5);
+    if (!res || !res.ok || !res.is_path || !res.items || !res.items.length) {
+      _cmdHideSuggest(ws);
+      return false;
+    }
+    ws._pathStart = res.start;          // token 起点（后端算，含引号路径也准）
+    ws._pathToken = val.slice(0, cursor);
+    ws._pathItems = res.items;
+    ws._pathIdx = shiftBackward ? res.items.length - 1 : 0;
+    _cmdApplyPathPick(ws, val, cursor, res.items[ws._pathIdx], ws._pathIdx);
+    return true;
+  }
+
+  function _cmdApplyPathPick(ws, val, cursor, picked, idx) {
+    // 后端返回的 start 是 token 起点；替换 [start, cursor) 区间，光标前后的内容原样保留
+    const s = ws._pathStart == null ? cursor : ws._pathStart;
+    const newVal = val.slice(0, s) + picked + val.slice(cursor);
+    ws.inputEl.value = newVal;
+    const pos = s + picked.length;
+    try { ws.inputEl.setSelectionRange(pos, pos); } catch (_) { /* 非 text input */ }
+    if (ws.inputClearEl) ws.inputClearEl.hidden = !newVal;
+    _cmdRenderSuggest(ws, ws._pathItems, idx, s);
+    // 光标移到新 token 末尾，下一轮 Tab 的 val.slice(0,cursor) 要跟着更新
+    ws._pathToken = newVal.slice(0, pos);
   }
 
   /* ---------------- Logcat ---------------- */
@@ -9850,6 +9955,7 @@
       promptEl: wsRole(root, "cmd-prompt"),
       inputEl: wsRole(root, "cmd-input"),
       inputClearEl: wsRole(root, "btn-cmd-input-clear"),
+      suggestEl: wsRole(root, "cmd-suggest"),
       runBtn: wsRole(root, "btn-run"),
       stopBtn: wsRole(root, "btn-stop"),
       clearConsoleBtn: wsRole(root, "btn-clear-console"),
@@ -9883,6 +9989,9 @@
     wsMap.set(id, ws);
     bindWorkspace(ws);
     renderWsTabs();      // 注册即刷新 tab 条：新工作区的 tab 立刻可点
+    // 新工作区（非首屏默认）拉一次自己的 cwd；首屏 w1 在 boot 后由 onBooted 拉。
+    // api 未就绪时 refreshPromptCwd 内部直接返回，不会误报。
+    if (id !== "w1") refreshPromptCwd(ws);
     return ws;
   }
 
@@ -9959,19 +10068,40 @@
           _cmdHistoryNav(ws, e.key === "ArrowUp" ? -1 : +1);
           e.preventDefault();
         } else if (e.key === "Tab") {
-          // Tab 补全：只做「第一词命令名」——路径/参数补全需要后端逐目录探测，
-          // 复杂度远高于收益。Shift+Tab 反向循环；连续 Tab 在同一前缀下循环候选。
-          const ok = _cmdTabComplete(ws, !!(e.shiftKey));
-          if (ok) e.preventDefault();
+          // Tab 补全：第一词 → 本地命令名；参数位（含 cd 的路径）→ 后端列目录。
+          // Shift+Tab 反向循环；连续 Tab 在同一前缀下循环候选。
+          const val = ws.inputEl.value;
+          const cur = ws.inputEl.selectionStart == null ? val.length : ws.inputEl.selectionStart;
+          const isFirstWord = val.slice(0, cur).search(/\s/) < 0;
+          if (isFirstWord || !api || typeof api.cmd_complete !== "function") {
+            // 同步分支：能补才拦焦点（命令名无候选时 Tab 照常移动焦点）
+            const ok = _cmdTabComplete(ws, !!(e.shiftKey));
+            if (ok) e.preventDefault();
+          } else {
+            // 异步分支：先拦住焦点，等后端候选回来再回写；无候选时放行焦点移动
+            e.preventDefault();
+            ws._tabSeq = (ws._tabSeq || 0) + 1;
+            const seq = ws._tabSeq;
+            _cmdPathTab(ws, !!(e.shiftKey)).then((ok) => {
+              if (!ok && ws._tabSeq === seq) {
+                _cmdHideSuggest(ws);
+                // 无有效候选：补一次焦点移动，模拟原生 Tab 行为
+                try { ws.inputEl.blur(); } catch (_) { /* noop */ }
+              }
+            });
+          }
         } else if (e.key === "Escape") {
-          // Esc：清输入 + 清翻历史状态（像终端那样）。
+          // Esc：清输入 + 清翻历史状态（像终端那样），顺带收起候选条
           if (ws.inputEl.value) {
             ws.inputEl.value = "";
             ws._histIdx = -1;
             ws._histDraft = "";
             ws._tabCycleIdx = -1;
             ws._tabCyclePrefix = "";
+            ws._pathItems = null;
+            ws._pathToken = "";
             if (ws.inputClearEl) ws.inputClearEl.hidden = true;
+            _cmdHideSuggest(ws);
             e.preventDefault();
           }
         } else {
@@ -9982,7 +10112,13 @@
               && e.key.length === 1) {
             ws._histIdx = -1;
           }
-          // Tab 循环状态也仅在下一次 Tab 到来时按前缀匹配判定，这里不用动。
+          // 编辑了内容就作废路径候选缓存与候选条（否则下一次 Tab 拿到过期项）
+          if (!e.ctrlKey && !e.metaKey && !e.altKey
+              && e.key.length === 1) {
+            ws._pathItems = null;
+            ws._pathToken = "";
+            _cmdHideSuggest(ws);
+          }
         }
       });
       ws.inputEl.addEventListener("input", () => {

@@ -23,6 +23,7 @@ from backend.controller import (
     unique_path,
     uuid,
 )
+from core import path_complete
 from core.commands import ensure_unique_ids
 from core.constants import is_usable
 from core.longpath import long_path, path_isdir
@@ -433,6 +434,40 @@ class CommandMixin:
             "id": "__custom__", "name": "自定义命令", "commands": [{"command": text}],
         }, self._ws_id(ws))
         return {"ok": True}
+
+    def cmd_cwd(self, ws=None):
+        """返回某工作区会话的当前工作目录（前端 prompt 初始化 / 兜底用）。
+
+        平时 prompt 由 sentinel|path 事件实时更新；但首次进界面、或事件丢失时
+        前端拿不到路径。这里给一条同步拉取通道，让「当前路径」始终可见。
+        会话尚未创建时回落到程序根目录（与 ShellSession 的 start_dir 一致）。
+        """
+        wid = self._ws_id(ws)
+        sess = self._ws_session(wid, create=False)
+        cwd = (getattr(sess, "current_dir", None) or "").strip() if sess else ""
+        return {"ok": True, "cwd": cwd or program_dir(), "ws": wid}
+
+    def cmd_complete(self, text, cursor, ws=None):
+        """指令台 Tab 路径补全：按当前工作目录列出光标处 token 的候选。
+
+        text/cursor 是输入框全文与光标位置（前端传 selectionStart），据此定位
+        正在输入的 token；非路径 token（命令名 / 参数）返回 is_path=False，让
+        前端继续走本地命令名补全。只读 scandir，候选有上限，无异常外泄。
+        """
+        wid = self._ws_id(ws)
+        sess = self._ws_session(wid, create=False)
+        cwd = (getattr(sess, "current_dir", None) or "").strip() if sess else ""
+        cwd = cwd or program_dir()
+        # 尽力服务（best-effort）：Tab 补全是辅助查询，任何异常都静默降级成
+        # 「无候选」，绝不返回 ok=False 去触发前端报错打扰用户——补全失败时
+        # 用户只是按了 Tab 没反应，弹错误反而莫名其妙。
+        try:
+            result = path_complete.complete(text, cursor, cwd)
+        except Exception:  # noqa: BLE001  Tab 补全绝不能把异常抛给前端
+            result = {"is_path": False, "items": [], "start": 0, "token": ""}
+        result["ok"] = True
+        result["ws"] = wid
+        return result
 
     def stop_run(self, ws=None):
         """终止**指定工作区**的当前命令（等价 Tk 版 ctrl+c / 停止）。

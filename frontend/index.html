@@ -194,11 +194,15 @@
 
               <div class="inputbar">
                 <div class="cmd-input-wrap cmd-prompt-wrap">
-                  <!-- cmd 风格 prompt：显示当前会话路径，像 cmd / PowerShell 那样 -->
-                  <span class="cmd-prompt" id="cmd-prompt">PS C:\Users\></span>
+                  <!-- cmd 风格 prompt：显示当前会话路径。
+                       title 由 JS 回填完整路径，长路径悬停可看全，避免截断成 C:\Users\... -->
+                  <span class="cmd-prompt" id="cmd-prompt" title="当前工作目录">PS C:\Users\></span>
                   <input id="cmd-input" type="text" autocomplete="off"
-                         placeholder="输入任意命令…" spellcheck="false">
+                         placeholder="输入命令… Tab 补全命令 / 路径，↑↓ 翻历史" spellcheck="false"
+                         aria-autocomplete="list" aria-controls="cmd-suggest">
                   <button id="btn-cmd-input-clear" class="clear-x" type="button" title="清空输入" hidden>×</button>
+                  <!-- Tab 候选条：浮在输入框下方，显示命令名 / 路径候选与当前选中项 -->
+                  <div class="cmd-suggest" id="cmd-suggest" data-role="cmd-suggest" role="listbox" hidden></div>
                 </div>
                 <button id="btn-run" class="btn accent" data-icon="play">执行</button>
                 <button id="btn-stop" class="btn danger" disabled data-icon="stop">停止</button>
