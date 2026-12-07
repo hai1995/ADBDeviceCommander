@@ -1291,7 +1291,6 @@ def test_read_loop_restarts_on_stream_eof(monkeypatch, tmp_path):
     for _ in range(100):
         if sess._read_done.is_set() and spawned["n"] >= 2:
             break
-        import time
         time.sleep(0.02)
     assert second_started.is_set(), "进程退出后须重拉 screenrecord 续流"
     assert spawned["n"] >= 2, f"应拉起至少两次进程，实际 {spawned['n']}"
@@ -1324,7 +1323,6 @@ def test_restart_cap_prevents_endless_respawn(monkeypatch, tmp_path):
     for _ in range(200):
         if sess._read_done.is_set():
             break
-        import time
         time.sleep(0.02)
     # 首段 1 次 + 续流最多 MF_RESTART_MAX 次，须停手不能无限重拉
     assert spawned["n"] <= 1 + 2, f"续流须受上限约束，实际拉起 {spawned['n']} 次"
