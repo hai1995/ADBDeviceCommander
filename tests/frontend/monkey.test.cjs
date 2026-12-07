@@ -135,7 +135,7 @@ const watchdog = setTimeout(() => {
     doc.getElementById("monkey-throttle").value = "50";
     doc.getElementById("monkey-seed").value = "42";
     doc.getElementById("monkey-verbose").value = "2";
-    doc.getElementById("monkey-minutes").value = "2";
+    // 事件数 / 时长互斥：本用例按事件数跑，时长不填（填了会被参数兜底清掉）。
     doc.getElementById("monkey-pct-touch").value = "40";
     doc.getElementById("monkey-ignore-crashes").checked = true;
     click(window, doc.getElementById("monkey-start"));
@@ -149,7 +149,7 @@ const watchdog = setTimeout(() => {
     ok(s.args[6].touch === "40", "事件占比 touch 透传");
     ok(s.args[7] === true && s.args[8] === true, "忽略崩溃/ANR 透传");
     ok(s.args[12] === "", "定时(秒)位保留空串占位（第 13 位）");
-    ok(s.args[14] === "2", "运行时长(分钟)透传（第 15 位参数）");
+    ok(s.args[14] === "", "互斥：填事件数时时长保持空（第 15 位）");
   }
 
   console.log("[C] 全系统模式：隐藏应用区 + 传空 packages");
@@ -349,7 +349,7 @@ const watchdog = setTimeout(() => {
       ok(new RegExp('id="' + id + '"').test(html), "面板内有 #" + id);
     });
     ok(/运行时长/.test(html) && /日志等级/.test(html), "时长(分钟)与日志等级标签存在");
-    ok(/二选一/.test(html), "提示写明事件数与时长二选一");
+    ok(/互斥/.test(html), "提示写明事件数与时长互斥");
   }
 
   console.log("[M] 全选按钮：勾选/取消当前全部应用");
@@ -381,6 +381,73 @@ const watchdog = setTimeout(() => {
     ok(/report\.txt/.test(doc.getElementById("monkey-report-file").textContent), "自动报告路径显示");
     ok(/incidents\.txt/.test(doc.getElementById("monkey-incident-file").textContent), "崩溃即时文件路径显示");
     ok(/logcat\.log/.test(doc.getElementById("monkey-logcat-file").textContent), "同步 logcat 路径显示");
+  }
+
+  console.log("[O] 事件数 / 时长互斥联动（填一个自动清空另一个）");
+  {
+    const { window, doc, calls } = mkEnv();
+    await waitFor(() => doc.getElementById("monkey-events"), 3000, "就绪");
+    // 全系统模式：免去勾选应用，直接能启动
+    const all = doc.getElementById("monkey-mode-all");
+    all.checked = true; all.dispatchEvent(new window.Event("change", { bubbles: true }));
+    const ev = doc.getElementById("monkey-events");
+    const mi = doc.getElementById("monkey-minutes");
+    const input = (el, v) => { el.value = v; el.dispatchEvent(new window.Event("input", { bubbles: true })); };
+
+    // 初始：HTML 默认事件数 1000、时长空 → 事件数高亮
+    ok(ev.value === "1000" && mi.value === "", "初始按事件数（1000），时长空");
+    ok(ev.classList.contains("monkey-active") && !mi.classList.contains("monkey-active"),
+      "初始高亮事件数框");
+
+    // 填时长 → 事件数被清空，高亮切到时长
+    input(mi, "10");
+    ok(ev.value === "", "填时长后事件数自动清空");
+    ok(mi.value === "10", "时长值保留");
+    ok(mi.classList.contains("monkey-active") && !ev.classList.contains("monkey-active"),
+      "高亮切到时长框");
+
+    // 启动：只下发时长，事件数为空（用户实测 29 秒问题的直接回归）
+    click(window, doc.getElementById("monkey-start"));
+    await sleep(40);
+    const s = calls.filter((c) => c.fn === "monkey_start").pop();
+    ok(!!s, "按时长能启动");
+    ok(s.args[2] === "" && s.args[14] === "10", "下发：事件数空、时长 10 分钟");
+
+    // 反向：再填事件数 → 时长被清空，高亮切回
+    input(ev, "500");
+    ok(mi.value === "", "填事件数后时长自动清空");
+    ok(ev.value === "500", "事件数值保留");
+    ok(ev.classList.contains("monkey-active") && !mi.classList.contains("monkey-active"),
+      "高亮切回事件数框");
+
+    // 两边都清空 → 启动被前端二选一校验挡住，不下发
+    input(ev, "");
+    ok(!ev.classList.contains("monkey-active") && !mi.classList.contains("monkey-active"),
+      "两边皆空时都不高亮");
+    const before = calls.filter((c) => c.fn === "monkey_start").length;
+    click(window, doc.getElementById("monkey-start"));
+    await sleep(40);
+    ok(calls.filter((c) => c.fn === "monkey_start").length === before,
+      "两边皆空不下发 monkey_start（提示二选一）");
+  }
+
+  console.log("[P] 参数兜底：程序化同时塞两者时按最后编辑模式只留一个");
+  {
+    // 直接改 value 不派发 input（模拟测试/旧配置回填），验证 monkeyCollectParams 不会两者都下发
+    const { window, doc, calls } = mkEnv();
+    await waitFor(() => doc.getElementById("monkey-events"), 3000, "就绪");
+    const all = doc.getElementById("monkey-mode-all");
+    all.checked = true; all.dispatchEvent(new window.Event("change", { bubbles: true }));
+    const ev = doc.getElementById("monkey-events");
+    const mi = doc.getElementById("monkey-minutes");
+    // 先输入时长（联动把事件数清空、模式记为 minutes），再程序化补一个事件数
+    mi.value = "8"; mi.dispatchEvent(new window.Event("input", { bubbles: true }));
+    ev.value = "777";   // 不派发 input，刻意制造两者非空
+    click(window, doc.getElementById("monkey-start"));
+    await sleep(40);
+    const s = calls.filter((c) => c.fn === "monkey_start").pop();
+    ok(!!s && s.args[2] === "" && s.args[14] === "8",
+      "兜底：模式为时长时丢弃后塞的事件数，只下发时长");
   }
 
   clearTimeout(watchdog);

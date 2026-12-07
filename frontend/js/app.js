@@ -4799,6 +4799,9 @@
   let monkeySelected = [];        // 已勾选的包名（有序、去重）
   let monkeyRunning = false;      // 是否至少有一台设备在跑
   let monkeyWasRunning = false;   // 上一次状态是否running（用于崩溃提示只在跃变时弹一次）
+  // 事件数与时长互斥：当前选中的模式 "events" / "minutes"，默认按事件数（与 HTML 初值一致）。
+  // 只做界面联动与参数兜底，后端 normalize 保留「两者共存时事件数优先」的既有语义。
+  let monkeyRunMode = "events";
   const MONKEY_PCT_KEYS = [
     ["monkeyPctTouch", "touch"], ["monkeyPctMotion", "motion"],
     ["monkeyPctPinchzoom", "pinchzoom"], ["monkeyPctTrackball", "trackball"],
@@ -4900,15 +4903,44 @@
     });
   }
 
+  /* 事件数与运行时长互斥联动：用户在其中一个框输入有效值，就清空另一个。
+     不把另一个 disable 掉——否则用户想切换模式时得先手动清空当前框，反而更绕；
+     用 .monkey-active 高亮当前生效项，另一项仍可点可输入（一输入就切过来）。 */
+  function syncMonkeyRunMode(source) {
+    const ev = els.monkeyEvents, mi = els.monkeyMinutes;
+    if (!ev || !mi) return;
+    if (source === "events" && String(ev.value || "").trim()) {
+      mi.value = "";
+      monkeyRunMode = "events";
+    } else if (source === "minutes" && String(mi.value || "").trim()) {
+      ev.value = "";
+      monkeyRunMode = "minutes";
+    }
+    // 视觉只按「当前谁有值」走：两边都清空时都不高亮，交给 startMonkey 的二选一校验。
+    const evOn = !!String(ev.value || "").trim();
+    const miOn = !!String(mi.value || "").trim();
+    ev.classList.toggle("monkey-active", evOn);
+    mi.classList.toggle("monkey-active", miOn);
+  }
+
   function monkeyCollectParams() {
     const pct = {};
     MONKEY_PCT_KEYS.forEach(([elKey, apiKey]) => {
       const raw = String((els[elKey] && els[elKey].value) || "").trim();
       if (raw !== "") pct[apiKey] = raw;
     });
+    let eventCount = String((els.monkeyEvents && els.monkeyEvents.value) || "").trim();
+    let minutes = String((els.monkeyMinutes && els.monkeyMinutes.value) || "").trim();
+    // 兜底：界面联动正常只会留一个；但测试/程序化改值可能让两者同时非空。
+    // 此时按最后编辑的模式（monkeyRunMode）保留一个，绝不把两者都下发给后端——
+    // 那正是「1000 事件 + 10 分钟」实则 29 秒就结束的根源。
+    if (eventCount && minutes) {
+      if (monkeyRunMode === "minutes") eventCount = "";
+      else minutes = "";
+    }
     return {
       packages: monkeyIsAppMode() ? monkeySelected.slice() : [],
-      event_count: (els.monkeyEvents && els.monkeyEvents.value) || "",
+      event_count: eventCount,
       throttle: (els.monkeyThrottle && els.monkeyThrottle.value) || "",
       seed: (els.monkeySeed && els.monkeySeed.value || "").trim(),
       verbose: (els.monkeyVerbose && els.monkeyVerbose.value) || "0",
@@ -4918,7 +4950,7 @@
       ignore_security: !!(els.monkeyIgnoreSecurity && els.monkeyIgnoreSecurity.checked),
       monitor_native_crashes: !!(els.monkeyMonitorNative && els.monkeyMonitorNative.checked),
       // 新增：按时长（分钟）运行 / 同步 logcat 抓取（追加在既有参数之后，兼容旧调用）
-      run_minutes: (els.monkeyMinutes && els.monkeyMinutes.value || "").trim(),
+      run_minutes: minutes,
       logcat: !(els.monkeyLogcat && !els.monkeyLogcat.checked),
       save_dir: saveDir(),
     };
@@ -11096,6 +11128,10 @@
     });
     if (els.monkeySystem) els.monkeySystem.addEventListener("change", loadMonkeyPackages);
     if (els.monkeySearch) els.monkeySearch.addEventListener("input", renderMonkeyList);
+    // 事件数 / 时长互斥：一输入就清空对方并切换高亮；监听 input 覆盖键盘输入、粘贴、滚轮改值。
+    if (els.monkeyEvents) els.monkeyEvents.addEventListener("input", () => syncMonkeyRunMode("events"));
+    if (els.monkeyMinutes) els.monkeyMinutes.addEventListener("input", () => syncMonkeyRunMode("minutes"));
+    syncMonkeyRunMode();   // 初始化高亮：按 HTML 初值（事件数 1000）标记
     if (els.monkeyStart) els.monkeyStart.addEventListener("click", startMonkey);
     if (els.monkeyStop) els.monkeyStop.addEventListener("click", stopMonkey);
     if (els.monkeyExport) els.monkeyExport.addEventListener("click", exportMonkeyReport);

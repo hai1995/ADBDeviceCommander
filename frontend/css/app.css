@@ -3199,6 +3199,11 @@ body.tool-sorting, body.tool-sorting * {
 .monkey-stat-bad { color: #e5484d; }
 #monkey-stat-remaining { color: #ffb454; }
 .monkey-num::placeholder { color: var(--muted); opacity: 0.75; }
+/* 事件数 / 时长互斥：当前生效项用青色描边 + 微光强调，另一项弱化为静默态（仍可点可输入，一输入即切回）。 */
+#monkey-events.monkey-active, #monkey-minutes.monkey-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent-soft), 0 0 10px rgba(52, 224, 234, .16);
+}
 .monkey-output {
   margin-top: 8px; padding: 9px 11px; max-height: 34vh; overflow: auto;
   color: var(--text); background: var(--bg-1, var(--bg-2));
