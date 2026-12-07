@@ -3171,7 +3171,9 @@
 
   /* ---------------- 指令台：↑↓ 翻历史 + Tab 补全 ----------------
      ↑↓：每个工作区各自记 _histIdx / _histDraft，草稿在翻出第一条之前原样保存、
-     翻回去（↓ 超过最新一条）恢复。跨工作区共享的是 cmdHistory 数组本身（落盘）。
+     下键翻过最新一条后恢复。跨工作区共享的是 cmdHistory 数组本身（落盘）。
+     dir 是 _histIdx 的增量（不是按键方向）：+1 = 往更早翻（上键），
+     -1 = 往更新翻（下键）；_histIdx=0 对应最新一条，-1 对应草稿。
      Tab：只做「第一词命令名补全」，候选来自 BUILTIN_CMD_FIRST_WORDS + 用户卡片里
      的命令。连续 Tab 在同一前缀下循环候选；前缀一变重置循环。 */
   function _cmdHistoryNav(ws, dir) {
@@ -10122,7 +10124,9 @@
       ws.inputEl.addEventListener("keydown", (e) => {
         if (e.key === "Enter") runInput(ws);
         else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-          _cmdHistoryNav(ws, e.key === "ArrowUp" ? -1 : +1);
+          // 上键 = 往更早的历史翻（dir=+1，索引增大），下键 = 往更新方向
+          // 翻回草稿（dir=-1）。此前映射写反导致必须按下键才能翻出历史。
+          _cmdHistoryNav(ws, e.key === "ArrowUp" ? +1 : -1);
           e.preventDefault();
         } else if (e.key === "Tab") {
           // Tab 补全：第一词 → 本地命令名；参数位（含 cd 的路径）→ 后端列目录。

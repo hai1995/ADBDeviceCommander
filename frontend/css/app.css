@@ -1294,7 +1294,10 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
   font-size: var(--fs-md); font-weight: 500; white-space: nowrap;
   text-shadow: 0 0 8px rgba(52, 224, 234, .35);
   user-select: none; cursor: default;
-  max-width: 300px; overflow: hidden; text-overflow: ellipsis;
+  /* 宽度上限按输入框整行（.cmd-input-wrap）的 50% 走，而非写死 300px：
+     长路径（如 PS C:\UniAccessAgentDownLoadData\ADBDevices）默认能占到半行、
+     少被截断；短路径仍按内容自适应，不浪费输入框空间。 */
+  max-width: 50%; overflow: hidden; text-overflow: ellipsis;
   direction: ltr;   /* 从左往右省略（长路径显示末尾更有意义，用户更常关心当前目录名） */
   text-align: left;
 }
