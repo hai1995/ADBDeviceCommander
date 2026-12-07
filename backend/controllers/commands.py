@@ -712,10 +712,16 @@ class CommandMixin:
                 "已按指令下发 `{}`；若它已在目标状态，这次切换只会重启 adbd。".format(serial, cmd.strip()))
         # 已在目标状态：切换是零收益的无谓重启
         elif (intent == "root") == bool(rooted):
-            self._ws_status(
-                "info",
-                "ℹ 设备 {} 已{}，跳过 `{}`（重复切换只会重启 adbd，"
-                "可能中断进行中的录屏 / 抓取）".format(serial, "处于 root" if rooted else "未 root", cmd.strip()))
+            state_cn = "处于 root" if rooted else "未 root"
+            # 用户反馈：再点一次 root 时「没有任何反应」——旧的 info 级 status
+            # 只写底部状态栏日志，用户盯着命令输出区根本看不到，误以为没执行。
+            # 这里改为：toast 强提醒（切到别的页签也能看到）+ 命令输出区同步
+            # 打印一条 warn 行，让「已 root、已跳过」就地可见、明确感知。
+            tip = ("设备 {} 已{}，跳过 `{}`：重复切换只会重启 adbd，"
+                   "不会改变 root 状态，还可能中断正在进行的录屏 / 抓取。".format(
+                       serial, state_cn, cmd.strip()))
+            self._ws_toast("warn", "⚠ " + tip)
+            self._push_console("warn", "⚠ " + tip)
             return True
         # 状态确实要变：该设备有进行中的任务则跳过（任务会随 adbd 重启全断）
         busy = self._device_busy_tasks(serial)

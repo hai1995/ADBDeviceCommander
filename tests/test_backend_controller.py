@@ -682,6 +682,12 @@ def test_root_skipped_when_already_root(monkeypatch):
     by_kind = _events_by_kind(api)
     assert any("已处于 root" in p["text"] and "跳过" in p["text"]
                for p in by_kind.get("status", [])), by_kind.get("status")
+    # 用户反馈「再点一次 root 没反应」：旧的 info 级 status 只进状态栏，用户
+    # 看不到。现在必须 toast 强提醒 + 命令输出区同步 warn 行，就地可见。
+    assert any(p.get("toast") for p in by_kind.get("status", [])), \
+        "已 root 重复切换必须 toast 强提醒（否则用户以为没执行）"
+    assert any(p.get("kind") == "warn" and "已处于 root" in p["text"]
+               for p in by_kind.get("console", [])), by_kind.get("console")
 
 
 def test_unroot_skipped_when_not_root(monkeypatch):
@@ -694,6 +700,11 @@ def test_unroot_skipped_when_not_root(monkeypatch):
     by_kind = _events_by_kind(api)
     assert any("未 root" in p["text"] and "跳过" in p["text"]
                for p in by_kind.get("status", [])), by_kind.get("status")
+    # 方向对称：已 unroot 的重复切换同样要 toast + 命令区提示
+    assert any(p.get("toast") for p in by_kind.get("status", [])), \
+        "已 unroot 重复切换必须 toast 强提醒"
+    assert any(p.get("kind") == "warn" and "未 root" in p["text"]
+               for p in by_kind.get("console", [])), by_kind.get("console")
 
 
 def test_root_executes_when_needed_and_idle(monkeypatch):

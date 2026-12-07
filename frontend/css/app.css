@@ -1277,12 +1277,13 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
 .out .line.info { color: var(--text-2); }
 
 /* 命令输入行：等宽输入 + 磷光聚焦环。
-   flex-wrap + 输入组最小宽度：右栏被分隔条拖窄时，按钮/开关自动换到
-   下一行，而不是把整行顶出面板外（动态适配，配合 .tab/.cmd-layout 的
-   min-width:0 与 app.js 的 resize 重钳）。 */
+   输入框 flex-basis:100% 独占第一行，执行 / 停止 / 保留输入 三个按钮固定
+   换到第二行——三者连同可长达 300px 的 prompt 挤在一行太局促（用户实测）。
+   保留 flex-wrap 作兜底：右栏被分隔条拖窄时仍不会把整行顶出面板外
+   （配合 .tab/.cmd-layout 的 min-width:0 与 app.js 的 resize 重钳）。 */
 .inputbar { display: flex; gap: 8px; margin-top: 10px; align-items: center; flex-wrap: wrap; }
 .inputbar .chk { flex: none; white-space: nowrap; }
-.cmd-input-wrap { position: relative; flex: 1; display: flex; min-width: 180px; }
+.cmd-input-wrap { position: relative; flex: 1 1 100%; display: flex; min-width: 180px; }
 /* cmd 风格 prompt：输入框左边显示当前会话路径，像 PowerShell 那样 */
 .cmd-prompt-wrap { background: var(--inset); border: 1px solid var(--line-strong);
                    border-radius: var(--r-sm); padding: 8px 30px 8px 10px;
