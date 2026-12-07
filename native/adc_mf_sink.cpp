@@ -465,7 +465,7 @@ static bool build_target_format(int rate, int bits, int channels,
     tgt.Samples.wValidBitsPerSample = (WORD)bits;
     // 声道掩码告诉 audio engine 目标布局，触发标准下混矩阵而非简单截断。
     tgt.dwChannelMask =
-        (channels == 1) ? SPEAKER_MONO :
+        (channels == 1) ? SPEAKER_FRONT_CENTER :
         (channels == 2) ? (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT) :
         (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT | SPEAKER_FRONT_CENTER |
          SPEAKER_LOW_FREQUENCY | SPEAKER_BACK_LEFT | SPEAKER_BACK_RIGHT);

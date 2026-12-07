@@ -26,14 +26,14 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 8（第8轮：**CI 修复**——定位并修复近 10 次 CI 全红的根因） | 2026-12-07 |
-| 累计修复缺陷 | 3 项安全（AUDIT-001/002/003）+ 1 项性能（PERF-002 UI 树 O(n²)）+ 1 项 CI（CI-001 pyflakes）；另有 PERF-001 吞吐基准产出 | 2026-12-07 |
-| 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`、`999449b`、`bc6a115`、`90778a6`（详见 git log） | 2026-12-07 |
+| 累计审查轮次 | 9（第8/9轮：**CI 修复**——第8轮修 pyflakes 让 test job 转绿，第9轮修 Windows native 编译让打包 job 转绿） | 2026-12-07 |
+| 累计修复缺陷 | 3 项安全（AUDIT-001/002/003）+ 1 项性能（PERF-002 UI 树 O(n²)）+ 2 项 CI（CI-001 pyflakes、CI-002 native 编译）；另有 PERF-001 吞吐基准产出 | 2026-12-07 |
+| 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`、`999449b`、`bc6a115`、`90778a6`、`0dfbfc9`（详见 git log） | 2026-12-07 |
 | 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已逐文件覆盖**；第6/7轮新增性能维度） | — |
 | 待审查 / 部分审查模块 | 无 | — |
 | 最近一次全量测试 | 1987 passed / 1 skipped（第7轮新增 2 个回归测试） | 2026-12-06 |
 | 最近一次静态检查 | `pyflakes backend core tools tests` 退出码 0（CI-001 修复后）；`ruff check .` 全绿；bandit 全仓无中高危（B104 为 `0.0.0.0` 字符串误报） | 2026-12-07 |
-| CI 状态 | 第8轮修复 pyflakes 报错（近 10 次 CI 全红的根因），待推送后验证变绿 | 2026-12-07 |
+| CI 状态 | CI-001（pyflakes）已修复并实测 `test` job 全绿；CI-002（native 编译 `SPEAKER_MONO`）已修复，待推送后验证 `windows` job 转绿 | 2026-12-07 |
 
 ---
 
@@ -134,9 +134,12 @@
 
 | 编号 | 缺陷描述 | 等级 | 影响 | 修复方式 | 提交 | 验证 | 日期 |
 |------|----------|------|------|----------|------|------|------|
-| CI-001 | `tests/test_backend_mf_native.py` 两处循环体内 `import time` 遮蔽模块级导入（第11行），pyflakes 报 F811 类错误退出码 1 | 高（阻塞全部 CI）| build.yml / release.yml 的「静态检查」步骤失败 → Python 单测、前端单测、Windows 打包全部跳过；近 10 次 CI（含更早提交）连续全红 | 删除循环内 2 处冗余 `import time`（模块级已导入，`time.sleep` 行为不变）| 待提交 | 本地用 CI 同款 `pyflakes`+`ruff 0.17.4` 复现并验证归零；相关 87 测试通过 | 2026-12-07 |
+| CI-001 | `tests/test_backend_mf_native.py` 两处循环体内 `import time` 遮蔽模块级导入（第11行），pyflakes 报 F811 类错误退出码 1 | 高（阻塞全部 CI）| build.yml / release.yml 的「静态检查」步骤失败 → Python 单测、前端单测、Windows 打包全部跳过；近 10 次 CI（含更早提交）连续全红 | 删除循环内 2 处冗余 `import time`（模块级已导入，`time.sleep` 行为不变）| `0dfbfc9` | 本地用 CI 同款 `pyflakes`+`ruff 0.17.4` 复现并验证归零；相关 87 测试通过;新 run `47727454338` 实测 `test` job 全 9 步 success | 2026-12-07 |
+| CI-002 | `native/adc_mf_sink.cpp:468` 使用 `SPEAKER_MONO`（MSVC error C2065: undeclared identifier），该文件在 Linux 沙箱编写、从未用 MSVC 编译验证 | 高（阻塞 Windows 打包）| CI-001 修复后 `test` job 转绿，`windows` job 首次真正执行 → 「编译同源录制 native 扩展」步骤失败，后续 DLL 指纹校验/exe 打包/Release 全 SKIP | 改为 `mmreg.h` 标准常量 `SPEAKER_FRONT_CENTER`（单声道掩码，值同为 0x4，行为不变；同段第 470 行已用该常量且编译无误）| 待提交 | CI 日志实证唯一编译错误；修复后待推送验证 `windows` job 转绿 | 2026-12-07 |
 
 > 根因定位过程：GitHub Actions 最近 10 次运行全部 `failure`，失败作业均为 build.yml 的 `test` job、失败步骤均为「静态检查（pyflakes + ruff）」，后续步骤全部 SKIP。本地精确执行 CI 命令（`python -m pyflakes backend core tools tests`）复现出 2 条报错、退出码 1；`ruff check .` 则全绿（因 ruff.toml 把 tests 目录 exclude 了），故 pyflakes 是唯一失败源。这与第5轮记录「ruff 全绿」并不矛盾——是 pyflakes 门禁在历史提交里一直红，与代码功能无关。
+>
+> **第9轮追加**：CI-001 修复推送后新 run `47727454338` 的 `test` job 9 步全绿（含前端 121 文件），但整个 run 仍 `failure`——因为 `windows` job 因 `needs: test` 此前一直没跑过，现在首次执行即暴露 native 编译错误 `SPEAKER_MONO: undeclared identifier`。这是被 CI-001 长期掩盖的第二层门禁问题。下载该 job 日志确认全文件唯一编译错误即此一处，改用已在同文件编译通过的标准常量修复。
 
 ---
 
@@ -157,8 +160,9 @@
 - [x] **第5轮** 补齐 25 个 ⚠️/🔲 模块（diag/record/命令/音频/设备服务/基础设施/剩余 controllers，共 8185 行）—— 第5轮完成，均防护完善、无代码缺陷
 - [x] **第6轮** 性能专项审查 —— cProfile 实测全热路径、A/B 复测否决 2 个无收益优化、建立 3 项吞吐基准门禁（PERF-001）
 - [x] **第7轮** 性能深挖 —— 定位并修复 UI 树 XPath 同级消歧 O(n²) 缺陷（PERF-002），宽列表 1600 节点 4s→62ms，输出逐字不变，新增 2 回归测试
-- [x] **第8轮** CI 修复 —— 定位并修复近 10 次 CI 全红根因：pyflakes 报 2 处 `import time` 遮蔽（CI-001），删除冗余 import 后门禁归零
-- [ ] **全仓库审查（安全 5 轮 + 性能 2 轮 + CI 1 轮）完成** —— 后续如代码更新再按需增量复审
+- [x] **第8轮** CI 修复 —— 定位并修复近 10 次 CI 全红根因：pyflakes 报 2 处 `import time` 遮蔽（CI-001），删除冗余 import 后门禁归零，实测 `test` job 全绿
+- [x] **第9轮** CI 修复 —— `test` job 转绿后暴露 windows job 首次执行的 native 编译错误（CI-002 `SPEAKER_MONO`），改用标准常量 `SPEAKER_FRONT_CENTER`，待推送验证打包 job 转绿
+- [ ] **全仓库审查（安全 5 轮 + 性能 2 轮 + CI 2 轮）完成** —— 后续如代码更新再按需增量复审
 
 ---
 
@@ -173,7 +177,8 @@
 | 2026-12-06 | 5（逐文件收官）| 补齐此前 ⚠️/🔲 的 25 个模块（diag/record/命令/音频/设备服务/基础设施/剩余 controllers，共 8185 行）逐文件通读，均防护完善。bandit 唯一 MEDIUM（B104）经核实为 `0.0.0.0` 字符串误报；`_HEX_RE` 颜色校验的 `$` 经实测被紧邻 `.strip()` 完全挡住，判定免修（不生造改动）。**五轮完成全仓库逐文件审查**，累计 3 项修复。 | `999449b` |
 | 2026-12-06 | 6（性能专项）| cProfile 实测 logcat 分类/过滤、bus 事件总线、异常预筛、perf 增量快照等全部热路径，确认项目性能已内建充分优化（deque、预解析、seq 算术、DocumentFragment、分帧渲染等）。A/B 复测否决 2 个无收益优化（字段小写缓存、异常预筛改写）并撤销，不生造改动。新增 3 项吞吐基准门禁（PERF-001）固化现状、防 O(n) 退化。 | `bc6a115` |
 | 2026-12-06 | 7（性能深挖）| 突破第6轮「单行热路径」视角，剖析随界面复杂度放大的建树路径：cProfile 定位 `ui_dump.build_tree` 的 XPath 同级消歧为 O(n²)（96 万次 `_base_seg_preds` 调用、400 节点 350ms）。修复为按 parent 分组一次 `Counter` 统计签名 + `dup_count` 复用，降为 O(n)；1600 节点 4s→62ms（26~63x），9 组 1074 节点输出逐字不变。新增宽列表线性门禁 + 消歧正确性 2 个测试。 | `90778a6` |
-| 2026-12-07 | 8（CI 修复）| 排查 GitHub Actions 近 10 次运行全部 failure：失败步骤均为 build.yml 的「静态检查（pyflakes + ruff）」，后续单测/打包全被跳过。本地用 CI 同款工具复现，根因是 `tests/test_backend_mf_native.py` 两处循环内 `import time` 遮蔽模块级导入（pyflakes 退出码 1；ruff 因 tests 被 exclude 而全绿，故一直没被发现）。删除 2 行冗余 import，pyflakes 归零、87 相关测试通过。 | 待提交 |
+| 2026-12-07 | 8（CI 修复）| 排查 GitHub Actions 近 10 次运行全部 failure：失败步骤均为 build.yml 的「静态检查（pyflakes + ruff）」，后续单测/打包全被跳过。本地用 CI 同款工具复现，根因是 `tests/test_backend_mf_native.py` 两处循环内 `import time` 遮蔽模块级导入（pyflakes 退出码 1；ruff 因 tests 被 exclude 而全绿，故一直没被发现）。删除 2 行冗余 import，pyflakes 归零、87 相关测试通过。新 run `47727454338` 实测 `test` job 9 步全绿。 | `0dfbfc9` |
+| 2026-12-07 | 9（CI 修复）| `test` job 转绿但整个 run 仍 failure——windows job 因 `needs: test` 此前从未执行，首次跑即暴露 native 编译错误 `adc_mf_sink.cpp:468 error C2065: SPEAKER_MONO undeclared identifier`（该文件 Linux 沙箱编写、未经 MSVC 验证）。下载 job 日志确认全文件唯一编译错误即此一处；`SPEAKER_MONO` 非标准常量，改用同段已编译通过的 `mmreg.h` 标准常量 `SPEAKER_FRONT_CENTER`（单声道掩码，值同为 0x4，行为不变）。待推送验证打包 job。 | 待提交 |
 
 ---
 
