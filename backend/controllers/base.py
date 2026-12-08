@@ -2,6 +2,7 @@
 
 import contextlib
 import functools
+import inspect
 import threading
 import time
 
@@ -276,6 +277,14 @@ class WebApiBase:
                         args=arg_text, ms=round(ms, 1), **fields)
             return res
         _call._rlog_wrapped = True
+        # 保留原方法签名：pywebview 用 inspect.getfullargspec 读取参数名来生成
+        # JS 侧 new Function(<params>, ...)。functools.wraps 只复制 __dict__/
+        # __wrapped__，getfullargspec 不会沿 __wrapped__ 展开，包装后所有方法都
+        # 会变成 [] —— 新版本暴露给前端的签名与旧版（1204 及之前）不一致。
+        # 显式写入「含 self」的原始签名，pywebview 的 [1:] 才能得到真实参数表。
+        with contextlib.suppress(Exception):
+            _call.__signature__ = inspect.signature(
+                getattr(fn, "__func__", fn))
         return _call
 
     def _has_inflight_adb_sessions(self):

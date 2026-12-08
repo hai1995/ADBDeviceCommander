@@ -5303,3 +5303,20 @@ def test_perf_start_passes_monitored_metrics_to_sampler(monkeypatch):
     assert len(res["metrics"]) == 7
     assert made["m"].metrics == frozenset(res["metrics"])
     api.perf_stop()
+
+
+def test_api_logging_wrapper_keeps_exposed_signatures():
+    """回归：API 调用日志包装不能把 js_api 暴露的参数表清空。
+
+    pywebview 用 inspect.getfullargspec 读取参数名来生成 JS 侧函数；functools.wraps
+    只复制 __dict__/__wrapped__，getfullargspec 不会沿 __wrapped__ 展开。包装后若
+    不显式保留签名，新版本暴露给前端的参数表会与 1204 及更早版本不一致。
+    """
+    import inspect
+    api = WebApi(session_factory=FakeSession, auto_update=False)
+    assert inspect.getfullargspec(api.file_list).args == ["self", "serial", "path"]
+    assert inspect.getfullargspec(api.file_rename).args == [
+        "self", "serial", "old", "new"]
+    assert inspect.getfullargspec(api.report_frontend_log).args == [
+        "self", "level", "message", "extra"]
+

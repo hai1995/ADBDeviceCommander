@@ -10442,6 +10442,37 @@ ruff / pyflakes 全绿；`ui_feedback_fixes` 28、`ui_inspector` 116、`log_moda
 
 ruff / pyflakes 全绿；全量 pytest / 前端套件见提交记录。
 
+---
+
+# 第 34 轮（js_api 签名回归：日志包装把所有暴露参数清空）
+
+## 发现
+
+用 `git archive` 取出 12-04 可正常启动的源码（`v2026.1204.0717`），按 pywebview
+`get_functions` 的同一套规则对比暴露表：
+
+- 12-04：`file_list(serial, path)`、`file_upload_data(serial, name, b64, ...)` 等
+  参数完整；
+- 当前：**所有**方法参数都变成 `[]`。
+
+根因是后来加入的 API 调用日志包装 `WebApiBase._install_api_logging()`：它把每个
+公开方法替换成 `_call(*args, **kwargs)`。`functools.wraps` 只复制
+`__dict__`/`__wrapped__`，而 `inspect.getfullargspec` **不会**沿 `__wrapped__`
+展开，于是 pywebview 读到的参数表全是空。12-04 版本没有这层包装，所以行为不同。
+
+## 改动
+
+- `_wrap_api()` 显式写入原方法（含 `self`）的 `__signature__`，
+  `getfullargspec` 会读取它，pywebview 的 `[1:]` 得到与旧版一致的参数表。
+- 回归用例：`file_list` / `file_rename` / `report_frontend_log` 的暴露参数必须
+  与源码一致，防止以后再加装饰器时再次清空。
+- 复核结果：当前暴露表与 12-04 逐项一致（仅新增 6 个方法），参数差异清零。
+
+## 验证
+
+见提交记录（全量 pytest）。
+
+
 
 
 
