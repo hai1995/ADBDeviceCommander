@@ -10143,3 +10143,41 @@ fallback）、perf/devinfo 解析（正则 + try/except）等兼容性关键区�
 ## 验证
 
 `ruff` / `pyflakes` 全绿；全量 pytest **2029 passed / 1 skipped**（新增 17 条回归用例）。
+
+---
+
+# 第 24 轮（前端渲染 / IPC 边界审计）
+
+## 已修复（附回归用例）
+
+1. **设备端文件名可诱导本地执行任意程序**（backend/controllers/file.py
+   `open_local_file`）：`view()` 把设备文件名（含扩展名）保留进 pull 落地的临时
+   文件名，而「查看大文件」弹窗的「打开本地文件」直接 `os.startfile`。设备上放一个
+   `report.pdf.exe` / `TOOL.EXE`，用户点一下就运行了不可信程序。现在可执行扩展名
+   （exe/lnk/bat/ps1/js/msi/jar/py/desktop 等）一律不交给系统打开，改为打开所在
+   文件夹并在状态栏说明原因；扩展名判断前先去掉 Windows 会忽略的末尾点/空格，
+   避免 `a.exe.` 绕过。
+
+## 审计结论（未发现问题的部分）
+
+- 前端动态 HTML 全部走 `escHtml` / `escAttr` 或 `textContent`，未发现可利用 XSS。
+- 后端无 `yaml.load` / `pickle` / `eval` / `exec` / `os.system` / `shell=True`；
+  配置与更新清单均为 `json.loads`，monkey/屏幕参数等命令拼接前有白名单校验。
+- 事件总线只驱动 `textContent` 渲染，没有「收到事件即打开文件」的链路。
+
+## 审计中确认、但本轮不动的已知问题（风险/收益待评估）
+
+- `open_save_dir` / `file_upload_path` / `screenshot_data` 接受任意本地路径，
+  仅在渲染层被 XSS 控制时才可利用；当前无 XSS，暂不加路径白名单以免误伤用户
+  自定义保存目录。
+- `_target_serials` 不校验 serial 是否在已连接设备列表内；serial 仅作为
+  `adb -s` 独立参数，无法提升到未连接设备，属策略缺口而非漏洞。
+- `frontend/index.html` 无 CSP。当前无内联脚本，理论上可加
+  `script-src 'self'`，但需在真实 WebView2 下验证 pywebview 注入的 API 不受影响，
+  暂缓。
+- 阈值行 `min/max/value` 未做 HTML 属性转义，但后端保证为数值，不可注入。
+
+## 验证
+
+`ruff` / `pyflakes` 全绿；全量 pytest 见本轮提交记录。
+

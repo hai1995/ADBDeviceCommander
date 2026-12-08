@@ -16,6 +16,29 @@ from backend.controller import (
 )
 from core.longpath import long_path, path_getsize, path_isdir, path_isfile
 
+# 设备端的文件名会被原样保留成「查看」落地的临时文件名（`view()` 用
+# `safe_name(os.path.basename(path))` 拼临时名）。这类文件再交给系统默认程序
+# 打开时，可执行类型会被**立即运行**：设备上放一个 `report.pdf.exe`，用户点
+# 「查看」→「打开本地文件」就等于运行了未知程序。设备不可信，因此这些扩展名
+# 一律不自动执行，只打开所在文件夹。
+_UNSAFE_OPEN_EXTS = frozenset({
+    ".exe", ".com", ".scr", ".pif", ".bat", ".cmd", ".msi", ".msp",
+    ".cpl", ".reg", ".lnk", ".url", ".js", ".jse", ".vbs", ".vbe",
+    ".wsf", ".wsh", ".hta", ".ps1", ".psm1", ".jar", ".py", ".pyw", ".rb",
+    ".desktop", ".sh", ".bash", ".zsh", ".command",
+})
+
+
+def _open_folder(path):
+    """用系统文件管理器打开 path 所在目录（不执行 path 本身）。"""
+    folder = os.path.dirname(str(path)) or "."
+    if os.name == "nt":
+        os.startfile(folder)
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", folder])
+    else:
+        subprocess.Popen(["xdg-open", folder])
+
 
 def _build_browse_info(title):
     """构造 SHBrowseForFolder 用的 BROWSEINFO，返回 ``(bi, display_buf)``。
@@ -722,6 +745,10 @@ class FileMixin:
 
         路径来自本程序 pull 落地的临时文件；仍做存在性校验，
         避免把明显非法的输入透传给系统打开机制。
+
+        可执行扩展名（.exe/.lnk/.bat 等）绝不交给系统「打开」——设备文件名
+        由设备侧决定，这样等于给远端一个「用户点一下就执行」的入口。遇到这类
+        文件只打开它所在的文件夹，让用户自己判断。
         """
         try:
             # 长路径安全：这里只做「存在性校验」，真正的打开交给系统
@@ -730,6 +757,16 @@ class FileMixin:
                 why = "文件不存在或已被清理"
                 self._push_status("err", f"⚠ 无法打开文件：{why}")
                 return {"ok": False, "reason": why}
+            # Windows 会忽略文件名末尾的点和空格（"a.exe." 等同于 "a.exe"），
+            # 先归一化再判断扩展名，避免被末尾点绕过。
+            name = os.path.basename(str(path).rstrip(" ."))
+            ext = os.path.splitext(name)[1].lower()
+            if ext in _UNSAFE_OPEN_EXTS:
+                _open_folder(path)
+                self._push_status(
+                    "warn",
+                    f"⚠ 出于安全考虑未自动打开 {ext} 文件（已打开所在文件夹）")
+                return {"ok": True, "note": "unsafe_ext"}
             if os.name == "nt":
                 os.startfile(path)                    # Windows：文件关联程序
             elif sys.platform == "darwin":

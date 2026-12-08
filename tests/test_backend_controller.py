@@ -1960,6 +1960,53 @@ def test_open_local_file_reports_launch_failure(monkeypatch, tmp_path):
     api.workers.shutdown(timeout=2.0)
 
 
+def test_open_local_file_never_runs_executable_from_device(monkeypatch, tmp_path):
+    """设备端文件名带 .exe 时，「查看」只能打开所在目录，绝不能执行文件。
+
+    回归：`view()` 把设备文件名（含扩展名）保留进 pull 的临时文件名，
+    `open_local_file` 又直接把它交给 `os.startfile` —— 设备上放一个
+    `report.pdf.exe`，用户点「查看」就等于运行了不可信程序。
+    """
+    api = _make_api()
+    f = tmp_path / "report.pdf.exe"
+    f.write_text("MZ", encoding="utf-8")
+    launched = []
+    monkeypatch.setattr(ctrl.os, "startfile",
+                        lambda p: launched.append(("startfile", p)), raising=False)
+    monkeypatch.setattr(ctrl.subprocess, "Popen",
+                        lambda cmd, **kw: launched.append(("popen", list(cmd))))
+
+    res = api.open_local_file(str(f))
+
+    assert res["ok"] is True and res.get("note") == "unsafe_ext", res
+    assert launched, "应改为打开所在目录"
+    argv = launched[0][1]
+    argv = [argv] if isinstance(argv, str) else list(argv)
+    assert str(tmp_path) in argv, launched
+    assert str(f) not in argv, "绝不能把可执行文件交给系统打开"
+    api.workers.shutdown(timeout=2.0)
+
+
+def test_open_local_file_blocks_uppercase_executable(monkeypatch, tmp_path):
+    """扩展名大小写不敏感：`.EXE` 同样不许自动执行。"""
+    api = _make_api()
+    f = tmp_path / "TOOL.EXE"
+    f.write_text("MZ", encoding="utf-8")
+    launched = []
+    monkeypatch.setattr(ctrl.os, "startfile",
+                        lambda p: launched.append(("startfile", p)), raising=False)
+    monkeypatch.setattr(ctrl.subprocess, "Popen",
+                        lambda cmd, **kw: launched.append(("popen", list(cmd))))
+
+    res = api.open_local_file(str(f))
+
+    assert res["ok"] is True and res.get("note") == "unsafe_ext", res
+    argv = launched[0][1]
+    argv = [argv] if isinstance(argv, str) else list(argv)
+    assert str(f) not in argv, launched
+    api.workers.shutdown(timeout=2.0)
+
+
 # ---------------------------------------------------------------------------
 # 交互式 adb shell：停止按钮必须保持可用
 # ---------------------------------------------------------------------------
