@@ -10472,6 +10472,26 @@ ruff / pyflakes 全绿；全量 pytest / 前端套件见提交记录。
 
 见提交记录（全量 pytest）。
 
+---
+
+# 第 35 轮（快捷命令「标签」下拉离输入框过远）
+
+## 问题
+
+命令编辑弹窗里，标签输入框与候选下拉之间空出约一整行行高，视觉上脱节。
+
+## 根因
+
+`.cmd-label-combo` 是块级容器，但内部 `<input>` 仍是 `inline-block`：块容器底部
+会保留一行行高的基线空隙，绝对定位的 `top: calc(100% + 3px)` 因此落在输入框
+下方很远的位置。
+
+## 改动
+
+`frontend/css/app.css`：`.cmd-label-combo > .inp` 改为 `display:block; width:100%`，
+容器高度与输入框一致；下拉偏移收紧为 `2px`。
+
+
 
 
 
