@@ -27,8 +27,8 @@ _MODULE_T0 = time.perf_counter()
 
 # 运行日志必须最早初始化：启动期任何一步（含 PATH 同步 / 预检 / GUI 初始化）
 # 都可能出问题，日志没就绪就只能留一句用户看不懂的弹窗。core.runtime_log 只
-# 依赖标准库、初始化全程吞异常，记录在进程内存的环形缓冲里（不在程序目录旁
-# 生成 logs 目录），放在这里不会拖慢启动，也永远不可能因写盘失败崩掉。
+# 依赖标准库、初始化全程吞异常，日志落在程序目录的 logs/（不可写时回退用户
+# 目录），放在这里不会拖慢启动，也永远不可能因写盘失败崩掉。
 from core import runtime_log as _rlog
 
 _rlog.setup(stderr=not getattr(sys, "frozen", False))
@@ -463,14 +463,47 @@ def _make_boot_mark(t0):
     return mark
 
 
+def _probe_frontend_bridge(window):
+    """页面 DOM 就绪后探一次 pywebview 桥接状态，写进运行日志。
+
+    「启动页一直转圈」的现场反馈里，最关键的分叉是：桥接脚本没注入
+    （``typeof window.pywebview === "undefined"``），还是桥接正常但前端 boot()
+    卡住。以前日志只能看到 dom_loaded，无法区分；这里延迟 1 秒在子线程里执
+    行一次 evaluate_js（避免在 GUI 线程同步等待脚本结果），把探针结果落盘：
+      * ``pywebview": "undefined"`` → WebView2 的注入脚本没执行（典型是
+        EDR / 桌面管控拦截，或页面脚本被策略禁用）；
+      * ``evaluate_js`` 直接抛错 → 页面脚本执行整体被阻断；
+      * ``"object"`` → 桥接已就绪，问题在前端 boot() 或后端响应。
+    探针只写日志，任何失败都不改变启动流程。
+    """
+    def _run():
+        try:
+            time.sleep(1.0)
+            raw = window.evaluate_js(
+                "JSON.stringify({pywebview: typeof window.pywebview,"
+                " chromeWebview: typeof (window.chrome && window.chrome.webview),"
+                " readyState: document.readyState})")
+            _rlog.event("boot", "bridge_probe", result=str(raw)[:300])
+        except Exception as e:  # noqa: BLE001  探测失败本身就是证据
+            _rlog.event("boot", "bridge_probe", level="WARNING",
+                        message="evaluate_js 失败：" + str(e)[:300])
+
+    with contextlib.suppress(Exception):
+        import threading
+        t = threading.Thread(target=_run, name="boot-bridge-probe", daemon=True)
+        t.start()
+
+
 def _arm_boot_watchdog(api):
-    """dom_loaded 后若前端长时间没调 boot()，主动在运行日志留一条证据。
+    """dom_loaded 后若前端长时间没调 boot()，主动留证据并给用户自救指引。
 
     现场：用户机器上 WebView2 被 EDR/杀软拖慢、或 pywebview 桥接未注入时，
-    前端会一直停在启动 splash（转圈）——boot() 根本没被调用，后端日志停在
-    dom_loaded 就再没动静，无从判断是「桥接没就绪」还是「boot 卡死」。这条
-    看门狗 60 秒后查一次 state.booted，未就绪即落一条 WARNING，把静默卡死
-    变成可定位的证据。看门狗自身全程吞异常，绝不反过来影响启动。
+    前端会一直停在启动 splash / 连接超时遮罩——boot() 根本没被调用，后端日志
+    停在 dom_loaded 就再没动静，无从判断是「桥接没就绪」还是「boot 卡死」。
+    这条看门狗 60 秒后查一次 state.booted：未就绪即落一条 WARNING，并在打包态
+    用**原生 MessageBox**（不依赖 WebView2）把可操作的排查步骤交给用户——这类
+    现场往往连前端遮罩都渲染不出来，只写日志用户看不到。看门狗自身全程吞异常，
+    绝不反过来影响启动。
     """
     import threading
 
@@ -479,11 +512,31 @@ def _arm_boot_watchdog(api):
             booted = bool(getattr(getattr(api, "state", None), "booted", False))
         except Exception:  # noqa: BLE001  看门狗自身绝不把启动搞挂
             booted = True
-        if not booted:
-            _rlog.event(
-                "boot", "frontend_stuck", level="WARNING",
-                message="dom_loaded 后 60s 前端仍未调用 boot()："
-                        "pywebview 桥接未就绪或启动流程卡死")
+        if booted:
+            return
+        log_file = ""
+        with contextlib.suppress(Exception):
+            log_file = _rlog.current_file()
+        _rlog.event(
+            "boot", "frontend_stuck", level="WARNING",
+            message="dom_loaded 后 60s 前端仍未调用 boot()：pywebview 桥接未就绪"
+                    "或启动流程卡死（安全软件拦截 WebView2 / 受控目录 / Runtime 异常）",
+            exe=sys.executable, program_dir=program_dir(), log_file=log_file)
+        # 只在打包态弹原生窗：源码运行时开发者看控制台与日志就够了。
+        if not getattr(sys, "frozen", False):
+            return
+        _show_native_error(
+            "ADB 设备指令台 · 界面引擎未启动",
+            ["程序窗口已打开，但界面与后台的连接在 60 秒内没有建立。",
+             "常见原因：",
+             "· 安全软件（EDR / 杀毒 / 桌面管控）拦截了 WebView2；",
+             "· 程序运行在受控或临时目录（例如 UniAccessAgentDownloadData）；",
+             "· WebView2 Runtime 损坏或版本异常。",
+             "建议按顺序尝试：",
+             "1. 把程序目录和 msedgewebview2.exe 加入安全软件白名单；",
+             "2. 把程序复制到普通目录（如 D:\\Apps\\ADB设备指令台）再运行；",
+             "3. 安装 / 修复 Microsoft Edge WebView2 Runtime。",
+             "日志文件：" + (log_file or "（未生成，请查看程序目录 logs 文件夹）")])
 
     with contextlib.suppress(Exception):
         timer = threading.Timer(60.0, _check)
@@ -897,6 +950,7 @@ def _launch(args, api, url, _T0=None):
             window.events.shown += lambda: _MARK("window_shown")
             def _on_dom_loaded():
                 _MARK("dom_loaded")
+                _probe_frontend_bridge(window)
                 _arm_boot_watchdog(api)
             window.events.loaded += _on_dom_loaded
 

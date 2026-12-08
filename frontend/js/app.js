@@ -1619,6 +1619,12 @@
   }
 
   async function start() {
+    // 桥接一直不来时遮罩上的「重新加载界面」：只刷新页面，不依赖后端能力。
+    const retry = document.getElementById("overlay-retry");
+    if (retry && !retry.dataset.bound) {
+      retry.dataset.bound = "1";
+      retry.addEventListener("click", () => location.reload());
+    }
     if (!hasApi()) await waitForApi(5000);
     if (!hasApi()) {
       /* 兜底自愈：桥接注入理论上随页面就绪到达，但可能被拖慢（典型场景：

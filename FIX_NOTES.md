@@ -10242,6 +10242,53 @@ fallback）、perf/devinfo 解析（正则 + try/except）等兼容性关键区�
 `tests/test_core_runtime_log.py` + `tests/test_backend_runtime_logging.py`
 **37 passed**；ruff / pyflakes 全绿；全量 pytest 见提交记录。
 
+---
+
+# 第 28 轮（启动卡死：桥接未注入的可诊断化）
+
+## 现场（两位用户的 runtime 日志）
+
+- 环境：Windows 10.0.22631，WebView2 **143.0.3650.139**，版本 v2026.1208.0508；
+  程序位于 `C:\UniAccessAgentDownloadData\ADB设备指令台\...`（联软 UniAccess
+  的下载缓存目录，属桌面管控范围）。
+- 时间线：`window_created` 0.563s → `window_shown` 35.7s → `dom_loaded` 48.9s；
+  之后 5 分半内**没有任何前端事件**，`boot()` 从未被调用，看门狗落
+  `frontend_stuck`；用户最终手动结束进程（`window_closed` / `exited`）。
+- 结论：WebView2 能把页面渲染出来，但 pywebview 的 JS 桥接脚本没有注入/执行，
+  业务代码与 boot() 根本没参与。结合 35s 的窗口初始化耗时与 UniAccess 缓存
+  目录，判断为 **EDR / 桌面管控拦截 WebView2 注入**，从下载缓存目录运行进一步
+  放大了延迟（上一轮同类现场也是联软环境）。这不是业务逻辑缺陷，但必须让现场
+  可自救、可取证。
+
+## 改动
+
+- `main.py`：
+  - `_arm_boot_watchdog` 在 60s 仍未 boot 时，除记录 WARNING 外，打包态弹
+    **原生 MessageBox**（不依赖 WebView2）：列出 EDR 拦截 / 受控目录 /
+    Runtime 异常三类原因，给出「加白名单 → 换普通目录 → 修复 WebView2」三步
+    建议，并附日志文件路径。
+  - 新增 `boot.bridge_probe` 探针：`dom_loaded` 后 1s 在子线程 `evaluate_js`，
+    记录 `typeof window.pywebview` / `window.chrome.webview` / readyState。
+    下次现场可直接区分「注入脚本未执行（undefined）」「页面脚本被整体阻断
+    （evaluate_js 抛错）」「桥接正常（object，问题在 boot/后端）」。
+- `frontend/index.html` / `js/app.js` / `css/app.css`：连接超时遮罩不再是
+  「未检测到 pywebview，请用 python main.py 启动」这种对用户无意义的文案，
+  改为 EDR / 受控目录 / WebView2 的排查指引，并提供「重新加载界面」按钮。
+
+## 给两位用户的处置建议
+
+1. 把程序从 `C:\UniAccessAgentDownloadData\...` 复制到普通目录
+   （如 `D:\Apps\ADB设备指令台`）后再运行；
+2. 将程序目录与 `msedgewebview2.exe` 加入联软 / 杀软白名单；
+3. 安装或修复 Microsoft Edge WebView2 Runtime；
+4. 更新到包含本轮探针的构建；若仍卡住，`bridge_probe` 会直接说明桥接状态。
+
+## 验证
+
+ruff / pyflakes 全绿；`ui_feedback_fixes` 28、`ui_inspector` 116、`log_modal` 29
+通过；全量 pytest 见提交记录。
+
+
 
 
 

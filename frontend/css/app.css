@@ -2651,7 +2651,12 @@ code { background: var(--surface-2); border: 1px solid var(--line); padding: 1px
   background: radial-gradient(60rem 40rem at 50% 38%, var(--overlay-center), var(--bg));
   display: flex; align-items: center; justify-content: center;
 }
-.overlay-box { text-align: center; color: var(--text-2); font-family: var(--font-mono); }
+.overlay-box {
+  text-align: center; color: var(--text-2); font-family: var(--font-mono);
+  max-width: 640px; padding: 24px; line-height: 1.7;
+}
+.overlay-box p { margin: 8px 0; font-size: var(--fs-md); }
+.overlay-box .btn { margin-top: 12px; }
 .overlay-box h2 {
   color: var(--err); font-family: var(--font-display); letter-spacing: .1em;
   text-shadow: 0 0 20px rgba(255, 95, 107, .35);

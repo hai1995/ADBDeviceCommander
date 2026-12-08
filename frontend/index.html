@@ -1609,9 +1609,14 @@
 
   <div id="overlay" class="overlay hidden">
     <div class="overlay-box">
-      <h2>未检测到 pywebview</h2>
-      <p>请通过 <code>python main.py</code> 启动本程序，<br>
-         直接用浏览器打开 index.html 无法调用后端能力。</p>
+      <h2>界面引擎连接超时</h2>
+      <p>程序已启动，但界面与后台的连接尚未建立。</p>
+      <p>常见原因：安全软件（EDR / 杀毒）拦截 WebView2、<br>
+         程序位于受控或临时目录，或 WebView2 Runtime 异常。</p>
+      <p>程序会继续自动重试；若长时间无响应，请把程序目录<br>
+         <code>logs</code> 下的 <code>runtime-*.log</code> 发回。</p>
+      <button id="overlay-retry" class="btn" type="button">重新加载界面</button>
+      <p class="dim">开发调试请通过 <code>python main.py</code> 启动。</p>
     </div>
   </div>
 
