@@ -486,6 +486,10 @@ def test_long_run_report_keeps_early_crash_stack(api, monkeypatch, tmp_path):
     run = _wait_done(api, "A1")
     tail = "\n".join(run.get("output") or [])
     assert "// CRASH: com.foo" not in tail, "前提：崩溃已滚出 output 尾部"
+    # done 在收尾前半段就置位，报告在 finally 最后写：这里等它落盘。
+    deadline = time.time() + 5
+    while not run.get("report_file") and time.time() < deadline:
+        time.sleep(0.01)
     assert run.get("report_file"), "应自动生成报告"
     text = open(run["report_file"], encoding="utf-8").read()
     assert "崩溃栈 / ANR（1 段）" in text

@@ -171,6 +171,29 @@ class _MemoryHandler(logging.Handler):
             pass
 
 
+_THIRD_PARTY_LOGGERS = ("pywebview",)
+
+
+def _attach_third_party(handler, level):
+    """把 pywebview 自己的日志接进运行日志。
+
+    pywebview 在桥接注入失败时只把 traceback 写到它自己的 logger：源码运行时
+    控制台还能看到，--windowed 打包后彻底丢失。而「启动页一直转圈」恰恰要靠
+    这段堆栈判断是 js_api 反射失败，还是 finish.js（window.pywebview.api 的
+    创建脚本）执行失败。handler 为 None（未落盘）时什么都不做。
+    """
+    if handler is None:
+        return
+    with contextlib.suppress(Exception):
+        handler.addFilter(_SessionFilter())   # 第三方记录没有 session 字段
+    for name in _THIRD_PARTY_LOGGERS:
+        with contextlib.suppress(Exception):
+            lg = logging.getLogger(name)
+            lg.setLevel(min(level, logging.DEBUG))
+            if handler not in lg.handlers:
+                lg.addHandler(handler)
+
+
 def _program_dir():
     """程序自身所在目录（exe 旁目录 / 开发态项目根）。
 
@@ -398,6 +421,7 @@ def setup(level=None, stderr=True, log_file=True, keep=_KEEP_DAYS):
                 logger.addHandler(sh)
             except Exception:  # noqa: BLE001, S110  没有 stderr 时静默跳过
                 pass
+        _attach_third_party(_file_handler, lv)
         _logger = logger
         event("runtime", "started", mode=("memory+file" if log_path else "memory"),
               session=_SESSION, pid=os.getpid(), platform=sys.platform,
@@ -578,6 +602,12 @@ def shutdown():
     """
     global _logger, _file_handler
     with _INIT_LOCK:
+        if _file_handler is not None:
+            # 从 pywebview 等第三方 logger 上摘掉共享的文件 handler：
+            # 不摘的话下次 setup 会挂新 handler，旧（已关闭）的还留在原地。
+            for name in _THIRD_PARTY_LOGGERS:
+                with contextlib.suppress(Exception):
+                    logging.getLogger(name).removeHandler(_file_handler)
         if _logger is not None:
             event("runtime", "stopped",
                   mode=("memory+file" if _file_handler is not None else "memory"),

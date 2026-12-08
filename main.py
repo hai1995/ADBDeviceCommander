@@ -466,24 +466,38 @@ def _make_boot_mark(t0):
 def _probe_frontend_bridge(window):
     """页面 DOM 就绪后探一次 pywebview 桥接状态，写进运行日志。
 
-    「启动页一直转圈」的现场反馈里，最关键的分叉是：桥接脚本没注入
-    （``typeof window.pywebview === "undefined"``），还是桥接正常但前端 boot()
-    卡住。以前日志只能看到 dom_loaded，无法区分；这里延迟 1 秒在子线程里执
-    行一次 evaluate_js（避免在 GUI 线程同步等待脚本结果），把探针结果落盘：
-      * ``pywebview": "undefined"`` → WebView2 的注入脚本没执行（典型是
-        EDR / 桌面管控拦截，或页面脚本被策略禁用）；
-      * ``evaluate_js`` 直接抛错 → 页面脚本执行整体被阻断；
-      * ``"object"`` → 桥接已就绪，问题在前端 boot() 或后端响应。
-    探针只写日志，任何失败都不改变启动流程。
+    「启动页一直转圈」的现场反馈里，最关键的分叉是：
+      * 页面脚本根本没执行（``stage`` 为空，``err`` 可能有拦截错误）；
+      * ``window.pywebview`` 有了，但 ``window.pywebview.api`` 始终没创建
+        （pywebview 的 finish.js 注入失败——典型是 EDR / 管控 / 脚本异常）；
+      * 桥接、api、boot 全就绪，问题在前端 boot() 或后端响应。
+    以前只记 dom_loaded，无法区分。这里延迟 1 秒在子线程里执行一次
+    evaluate_js（避免卡 GUI 线程），把阶段标记、错误、api/boot 类型全部落盘；
+    若发现「pywebview 在、api 不在」，再补一次 pywebview 官方注入流程。
+    探针只写日志/自愈，任何失败都不改变启动流程。
     """
     def _run():
         try:
             time.sleep(1.0)
             raw = window.evaluate_js(
-                "JSON.stringify({pywebview: typeof window.pywebview,"
-                " chromeWebview: typeof (window.chrome && window.chrome.webview),"
-                " readyState: document.readyState})")
-            _rlog.event("boot", "bridge_probe", result=str(raw)[:300])
+                "JSON.stringify({"
+                "pywebview: typeof window.pywebview,"
+                "api: typeof (window.pywebview && window.pywebview.api),"
+                "boot: typeof (window.pywebview && window.pywebview.api"
+                " && window.pywebview.api.boot),"
+                "stage: (window.__adbdcBootStage || ''),"
+                "err: (window.__adbdcLastError || ''),"
+                "chromeWebview: typeof (window.chrome && window.chrome.webview),"
+                "readyState: document.readyState})")
+            text = str(raw or "")
+            _rlog.event("boot", "bridge_probe", result=text[:400])
+            info = {}
+            with contextlib.suppress(Exception):
+                import json
+                info = json.loads(raw) if isinstance(raw, str) else {}
+            if (info.get("pywebview") == "object"
+                    and info.get("api") == "undefined"):
+                _reinject_bridge(window)
         except Exception as e:  # noqa: BLE001  探测失败本身就是证据
             _rlog.event("boot", "bridge_probe", level="WARNING",
                         message="evaluate_js 失败：" + str(e)[:300])
@@ -492,6 +506,33 @@ def _probe_frontend_bridge(window):
         import threading
         t = threading.Thread(target=_run, name="boot-bridge-probe", daemon=True)
         t.start()
+
+
+_BRIDGE_REINJECTED = False
+
+
+def _reinject_bridge(window):
+    """pywebview 的 finish.js 注入失败时，补跑一次它自己的注入流程。
+
+    现象：探针看到 ``window.pywebview`` 是 object，但 ``window.pywebview.api``
+    一直是 undefined（finish.js 没执行/被拦）。此时页面脚本层面无从补救，
+    只能在宿主侧把 pywebview 的注入再走一遍——它内部会重新 evaluate api.js 与
+    finish.js。只尝试一次，失败只记日志（pywebview 自身的 traceback 也已经
+    接到运行日志里）。
+    """
+    global _BRIDGE_REINJECTED
+    if _BRIDGE_REINJECTED:
+        return
+    _BRIDGE_REINJECTED = True
+    try:
+        from webview.util import inject_pywebview
+        _rlog.event("boot", "bridge_reinject", level="WARNING",
+                    message="window.pywebview 存在但 api 缺失，重新执行桥接注入")
+        inject_pywebview(window.gui, window)
+    except Exception as e:  # noqa: BLE001  补救失败不影响主流程
+        _rlog.event("boot", "bridge_reinject_failed", level="WARNING",
+                    message=str(e)[:300])
+
 
 
 def _arm_boot_watchdog(api):

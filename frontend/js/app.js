@@ -2,6 +2,24 @@
 /* ADB 设备指令台 —— Web 版逻辑（多 tab 版）
    事件桥：boot() 初始化；take_events() 轮询拉增量；各 tab 渲染 + 动作下发。 */
 (() => {
+  /* ---- 启动体检标记（后端 boot.bridge_probe 读取）----
+     页面脚本被安全软件整体拦截时，下面的所有逻辑都不会执行，stage 会一直为空；
+     脚本执行但启动链中断时，stage 停在对应阶段、err 记录首个异常。这样
+     「bridge 是 object、boot 却没被调用」的现场能一次分清是页面脚本没跑、
+     api 没创建，还是 boot 自己抛错。标记失败绝不影响启动。 */
+  try {
+    window.__adbdcBootStage = "eval";
+    window.__adbdcLastError = "";
+    window.addEventListener("error", (e) => {
+      window.__adbdcLastError = (e && (e.message || "script error")) +
+        " @" + ((e && e.filename) || "") + ":" + ((e && e.lineno) || 0);
+    });
+    window.addEventListener("unhandledrejection", (e) => {
+      const r = e && e.reason;
+      window.__adbdcLastError = "unhandledrejection: " +
+        ((r && r.message) ? r.message : String(r));
+    });
+  } catch (_) { /* 体检标记失败不影响启动 */ }
   const $ = (id) => document.getElementById(id);
   const els = {
     pill: $("pill"),    btnRefresh: $("btn-refresh"), btnAll: $("btn-all"),
@@ -1618,7 +1636,22 @@
     });
   }
 
+  /* 重新导航一次，让 pywebview 重走 finish.js 注入（window.pywebview.api 没建
+     出来时的唯一页面侧补救）。同一会话最多两次，超限返回 false 交给遮罩提示。 */
+  function bridgeReloadOnce() {
+    try {
+      const n = Number(window.sessionStorage.getItem("adbdcBridgeReloads") || 0);
+      if (!(n < 2)) return false;
+      window.sessionStorage.setItem("adbdcBridgeReloads", String(n + 1));
+      location.reload();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   async function start() {
+    window.__adbdcBootStage = "start";
     // 桥接一直不来时遮罩上的「重新加载界面」：只刷新页面，不依赖后端能力。
     const retry = document.getElementById("overlay-retry");
     if (retry && !retry.dataset.bound) {
@@ -1629,14 +1662,22 @@
     if (!hasApi()) {
       /* 兜底自愈：桥接注入理论上随页面就绪到达，但可能被拖慢（典型场景：
          外链资源挂起 → 页面 load 不完成 → pywebview 在 NavigationCompleted
-         才注入桥接 → pywebviewready 迟到）。此时先出遮罩说明情况，但保持后台
-         等待——桥接一旦到达就自动收起遮罩并继续启动，不再永久卡在遮罩上。 */
+         才注入桥接 → pywebviewready 迟到）。此时先收起 splash 再出遮罩——
+         splash 的 z-index 远高于遮罩，不收起来用户只能看到一直转圈，遮罩上
+         的原因和按钮永远不可见。然后保持后台等待，桥接一旦到达自动继续。 */
+      const sp = document.getElementById("boot-splash");
+      if (sp) sp.setAttribute("data-faded", "1");
       els.overlay.classList.remove("hidden");
-      await waitForApi(600000); // 继续等 10 分钟
+      await waitForApi(10000);
+      // pywebview 对象已在、api 却始终没创建：多半是 finish.js 注入失败，
+      // 重新导航一次让宿主重走注入流程（每次会话最多两次，避免死循环）。
+      if (!hasApi() && window.pywebview && bridgeReloadOnce()) return;
+      if (!hasApi()) await waitForApi(600000); // 继续等 10 分钟
       if (!hasApi()) return;    // 确实没有桥接（如直接用浏览器打开），留在遮罩页
       els.overlay.classList.add("hidden");
     }
     api = window.pywebview.api;
+    window.__adbdcBootStage = "api";
     // 启动阶段留痕：桥接就绪、boot 调用开始/结果，都进后端运行日志。
     // 这是「启动慢 / 卡在 splash」类问题在**桥接可用但很慢**时的关键证据。
     reportFrontend("info", "boot.bridge_ready", { hasApi: true });
@@ -1664,6 +1705,7 @@
          TypeError 把 start() 整个中断（同样是永久「连接中…」），先等它出现。 */
       await waitForApiMethod("boot", 8000);
       await initSaveDirDefault();
+      window.__adbdcBootStage = "boot-call";
       reportFrontend("info", "boot.call.begin");
       const res = await callApi(api.boot());
       reportFrontend("info", "boot.call.result", {
@@ -1754,6 +1796,7 @@
 
   function onBooted(p) {
     booted = true;
+    window.__adbdcBootStage = "booted";
     // 启动 splash 淡出：boot 成功即可收尾，transition 350ms 后自动隐藏。
     // 幂等——onBooted 在 boot() 重发路径也会走到（前端重载 / 超时重试），
     // data-faded 一旦置位后面的 setAttribute 等于空操作。

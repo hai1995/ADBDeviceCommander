@@ -10369,6 +10369,44 @@ ruff / pyflakes 全绿；`ui_feedback_fixes` 28、`ui_inspector` 116、`log_moda
 `tests/test_core_monkey_report.py` + `tests/test_backend_monkey.py` **42 passed**；
 全量 pytest 见提交记录。
 
+---
+
+# 第 32 轮（启动卡死：pywebview 有对象、window.pywebview.api 未创建）
+
+## 现场证据
+
+运行日志显示：`window_shown` 比 `window_created` 晚 33s，`dom_loaded` 后桥接探针
+返回 `pywebview:"object"`，但 60s 内前端从未调用 `boot()`，也没有任何前端上报。
+即：pywebview 的 `js_code`（创建 window.pywebview）执行了，但 **`finish.js`
+（创建 window.pywebview.api）没有成功**，前端 `hasApi()` 一直为 false。
+
+另一处真实缺陷放大了现象：启动 splash 的 `z-index` 是 2147483647，而连接超时
+遮罩只有 100 —— 遮罩早就显示了，但被 splash 完全盖住，用户只能看到永远转圈。
+
+## 改动
+
+- `main.py`：`boot.bridge_probe` 扩展为记录 `api` / `boot` 类型、页面启动阶段
+  `stage`、首个 JS 错误 `err`；若探针发现「pywebview 在、api 不在」，调用
+  pywebview 官方 `inject_pywebview()` **补注入一次**（`bridge_reinject`），
+  失败只记日志，不影响主流程。
+- `core/runtime_log.py`：把 `pywebview` 自己的 logger 接到运行日志文件
+  （ERROR/WARNING 级），桥接注入失败时 pywebview 打出的 traceback 不再只留在
+  打包态看不见的控制台里；`shutdown()` 同步摘掉该 handler，避免单测串味。
+- `frontend/js/app.js`：
+  - 页面加载即写启动阶段标记（`eval → start → api → boot-call → booted`）与
+    首个 JS 异常，供后端探针判读；
+  - api 缺失时先收起 splash 再显示遮罩（修掉「遮罩被 splash 盖住」）；
+  - 若 `window.pywebview` 已存在而 api 仍缺失，自动 `location.reload()` 重走注入
+    （同会话最多 2 次，用 sessionStorage 计数，避免死循环）。
+- 回归用例：`boot_stuck_connection` 新增 [D] 用例（api 缺失 → 遮罩可见、splash
+  收起、阶段标记为 start）；runtime_log 新增 pywebview logger 落盘用例。
+
+## 验证
+
+`tests/test_core_runtime_log.py` **25 passed**；`boot_stuck_connection` **10 通过 /
+0 失败**；ruff / pyflakes 全绿；全量 pytest / 前端套件见提交记录。
+
+
 
 
 

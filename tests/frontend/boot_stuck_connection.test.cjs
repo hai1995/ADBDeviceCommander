@@ -142,6 +142,31 @@ const statusOf = (window) => {
     window.close();
   }
 
+  console.log("\n[D] window.pywebview 在、api 缺失：遮罩必须可见，且 splash 不能盖住它");
+  {
+    const dom = new JSDOM(html, {
+      runScripts: "outside-only", pretendToBeVisual: true, url: "http://localhost/",
+    });
+    const { window } = dom;
+    window.pywebview = {};            // 只有宿主对象，api 始终没创建
+    // 预置成已重试两次：本用例只验证提示可见，不触发 jsdom 不支持的导航
+    window.sessionStorage.setItem("adbdcBridgeReloads", "2");
+    Object.defineProperty(window.document, "readyState",
+                          { value: "complete", configurable: true });
+    window.eval(js);
+    const shown = await waitFor(() => {
+      const ov = window.document.getElementById("overlay");
+      return ov && !ov.classList.contains("hidden");
+    }, 9000, "遮罩出现");
+    ok(shown, "api 缺失时显示「界面引擎连接超时」遮罩");
+    const sp = window.document.getElementById("boot-splash");
+    ok(sp && sp.getAttribute("data-faded") === "1",
+       "splash 已收起（否则 z-index 最高，遮罩永远看不见）");
+    ok((window.__adbdcBootStage || "") === "start",
+       "启动阶段标记停在 start，供后端 boot.bridge_probe 判读");
+    window.close();
+  }
+
   clearTimeout(watchdog);
   console.log("\n" + "=".repeat(46));
   console.log("boot_stuck_connection: " + pass + " 通过 / " + fail + " 失败");

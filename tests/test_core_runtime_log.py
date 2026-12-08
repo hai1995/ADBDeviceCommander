@@ -157,6 +157,22 @@ def test_default_log_dir_falls_back_when_program_dir_unwritable(tmp_path,
     assert rl.setup(stderr=False) == str(tmp_path / "user")
 
 
+def test_captures_pywebview_logger(tmp_path, monkeypatch):
+    """pywebview 自己的桥接注入异常必须进运行日志。
+
+    现场「启动页一直转圈」的最后一块拼图：window.pywebview 有了、api 却没
+    创建，pywebview 只把 traceback 写到自己的 logger；打包态没有控制台，
+    不接进运行日志就永远查不到 finish.js 到底为什么失败。
+    """
+    monkeypatch.delenv("ADBDC_LOG_DIR", raising=False)
+    monkeypatch.setattr(rl, "_program_dir", lambda: str(tmp_path / "app"))
+    monkeypatch.setattr(rl, "_user_log_dir", lambda: str(tmp_path / "user"))
+    assert rl.setup(stderr=False) == str(tmp_path / "app" / "logs")
+    logging.getLogger("pywebview").error("finish.js failed: boom")
+    text = open(rl.current_file(), encoding="utf-8").read()
+    assert "finish.js failed: boom" in text
+
+
 def test_setup_survives_unwritable_dir(tmp_path, monkeypatch):
     """目录完全写不了时 setup 不能抛：退回「仅内存」模式，业务照常。"""
     monkeypatch.setenv("ADBDC_LOG_DIR", str(tmp_path / "blocked"))
