@@ -100,6 +100,13 @@ function triggerUpload(window, name, size) {
   return file;
 }
 
+function triggerUploadMany(window, names) {
+  const inp = window.document.getElementById("file-upload");
+  const files = names.map((n) => ({ name: n, size: 100 }));
+  Object.defineProperty(inp, "files", { value: files, configurable: true });
+  inp.dispatchEvent(new window.Event("change"));
+}
+
 (async () => {
   console.log("\n[1] 选文件后立即入队、显示「读取中」、面板展开，且走带进度的后端通道");
   {
@@ -188,6 +195,20 @@ function triggerUpload(window, name, size) {
     }, 4000, "empty failed");
     ok(items(window.document)[0].className.indexOf("upload-failed") !== -1, "空内容被标为失败");
     ok(uploadCalls(calls).length === 0, "空内容不调用 file_upload_data（不在设备上留空文件）");
+    window.close();
+  }
+
+  console.log("\n[6] 队列按选择先后倒序：后选择的排在最上面（同一批多选也一样）");
+  {
+    const { window } = await boot("ok");
+    triggerUploadMany(window, ["a.txt", "b.txt"]);
+    await waitFor(() => items(window.document).length === 2, 4000, "two items");
+    triggerUpload(window, "c.txt");
+    await waitFor(() => items(window.document).length === 3, 4000, "three items");
+    const names = items(window.document)
+      .map((r) => r.querySelector(".upload-name").textContent);
+    ok(names.join(",") === "c.txt,b.txt,a.txt",
+       "后选择的在上方（实际：" + names.join(",") + "）");
     window.close();
   }
 

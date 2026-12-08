@@ -8219,7 +8219,11 @@
 
   function renderUploadQueue() {
     if (!els.uploadQueue) return;
-    const tasks = Object.values(uploadTasks);
+    // 展示顺序：按选择先后倒序，后选择的排最上面。用入队时分配的 order
+    // （单调递增）而不是毫秒时间戳——一次多选 / 拖拽多个文件时 Date.now()
+    // 常落在同一毫秒，按时间戳排序会分不出先后，甚至打乱整批顺序。
+    const tasks = Object.values(uploadTasks)
+      .sort((a, b) => (b.order || 0) - (a.order || 0));
     if (!tasks.length) {
       els.uploadQueue.hidden = true;
       if (els.uploadQueueList) els.uploadQueueList.textContent = "";
@@ -8587,7 +8591,7 @@
       uploadTasks[id] = {
         id, name: f.name || "未命名", size: f.size || 0, file: f,
         serial: fileSerial, dir: filePath, startedAt: Date.now(),
-        status: "reading", percent: 0, error: "", localPath: "",
+        order: uploadSeq, status: "reading", percent: 0, error: "", localPath: "",
       };
       submitUpload(uploadTasks[id]);
       if ((f.size || 0) >= DROP_BIG_FILE_WARN) big++;
@@ -8634,6 +8638,7 @@
         id: it.task_id, name: it.name || "未命名", size: it.size || 0,
         file: null, localPath: it.path || "",
         serial: fileSerial, dir, remote: it.remote, startedAt: Date.now(),
+        order: ++uploadSeq,
         status: "uploading", percent: 0, error: "", stale: false, staleTimer: null,
       };
       touchUploadStale(it.task_id);
@@ -8676,7 +8681,7 @@
     uploadTasks[id] = {
       id, kind: "down", name: name || (remote || "").split("/").pop() || "下载",
       size: 0, serial: fileSerial, remote: remote, dir: dir || "",
-      startedAt: Date.now(),
+      startedAt: Date.now(), order: uploadSeq,
       status: "downloading", percent: 0, error: "", stale: false, staleTimer: null,
     };
     renderUploadQueue();

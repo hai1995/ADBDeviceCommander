@@ -10288,6 +10288,25 @@ fallback）、perf/devinfo 解析（正则 + try/except）等兼容性关键区�
 ruff / pyflakes 全绿；`ui_feedback_fixes` 28、`ui_inspector` 116、`log_modal` 29
 通过；全量 pytest 见提交记录。
 
+---
+
+# 第 29 轮（上传队列按选择先后倒序）
+
+## 改动
+
+- `frontend/js/app.js`：任务入队时分配单调递增的 `order`（文件选择、原生对话框
+  批量选择、下载三条路径都覆盖），`renderUploadQueue` 按 `order` 倒序渲染——后
+  选择的排在最上面。不用 `Date.now()` 排序：一次多选 / 拖拽多个文件常落在同一
+  毫秒，时间戳分不出先后，整批顺序还会乱。
+- `tests/frontend/file_upload_queue.test.cjs`：新增用例，同一批多选 `a,b` 后再选
+  `c`，队列 DOM 顺序必须是 `c,b,a`。
+
+## 验证
+
+`file_upload_queue` 19 通过；`file_transfer_control` / `file_upload_path` 通过；
+全量前端套件见提交记录。
+
+
 
 
 
