@@ -3295,47 +3295,11 @@
     return out;
   }
 
-  /* 候选条：浮在输入框下方，显示当前补全的候选集并高亮选中项。
-     用 DOM API + textContent 渲染（候选来自命令名 / 本地文件名，可能含特殊字符，
-     绝不 innerHTML 拼接）。items 为空 / hidden=true 时收起。 */
-  function _cmdRenderSuggest(ws, items, sel, start) {
-    const box = ws && ws.suggestEl;
-    if (!box) return;
-    if (!items || !items.length) {
-      box.hidden = true;
-      box.replaceChildren();
-      return;
-    }
-    box.replaceChildren();
-    const cap = 12;
-    items.slice(0, cap).forEach((it, i) => {
-      const row = document.createElement("div");
-      row.className = "cmd-suggest-item" + (i === sel ? " active" : "");
-      row.setAttribute("role", "option");
-      row.setAttribute("aria-selected", i === sel ? "true" : "false");
-      row.textContent = it;
-      if (i === sel) {
-        try { row.scrollIntoView({ block: "nearest" }); } catch (_) { /* jsdom 无此方法 */ }
-      }
-      box.appendChild(row);
-    });
-    if (items.length > cap) {
-      const more = document.createElement("div");
-      more.className = "cmd-suggest-more";
-      more.textContent = "… 还有 " + (items.length - cap) + " 项，继续按 Tab";
-      box.appendChild(more);
-    }
-    box.hidden = false;
-    ws._suggestStart = start;
-    ws._suggestItems = items;
-  }
-
   function _cmdHideSuggest(ws) {
     if (ws && ws.suggestEl) {
       ws.suggestEl.hidden = true;
       ws.suggestEl.replaceChildren();
     }
-    if (ws) { ws._suggestItems = null; ws._suggestStart = 0; }
   }
 
   function _cmdTabComplete(ws, shiftBackward) {
@@ -3359,7 +3323,7 @@
     const picked = candidates[ws._tabCycleIdx];
     ws.inputEl.value = picked + val.slice(firstWord.length);
     if (ws.inputClearEl) ws.inputClearEl.hidden = !ws.inputEl.value;
-    _cmdRenderSuggest(ws, candidates, ws._tabCycleIdx, 0);
+    _cmdHideSuggest(ws);
     // 补全完还在第一词范围：再按一次 Tab 继续循环
     return true;
   }
@@ -3376,7 +3340,7 @@
       if (shiftBackward) ws._pathIdx -= 1; else ws._pathIdx += 1;
       if (ws._pathIdx >= ws._pathItems.length) ws._pathIdx = 0;
       if (ws._pathIdx < 0) ws._pathIdx = ws._pathItems.length - 1;
-      _cmdApplyPathPick(ws, val, cursor, ws._pathItems[ws._pathIdx], ws._pathIdx);
+      _cmdApplyPathPick(ws, val, cursor, ws._pathItems[ws._pathIdx]);
       return true;
     }
     const res = await callApi(api.cmd_complete(val, cursor, ws.id), 5);
@@ -3388,11 +3352,11 @@
     ws._pathToken = val.slice(0, cursor);
     ws._pathItems = res.items;
     ws._pathIdx = shiftBackward ? res.items.length - 1 : 0;
-    _cmdApplyPathPick(ws, val, cursor, res.items[ws._pathIdx], ws._pathIdx);
+    _cmdApplyPathPick(ws, val, cursor, res.items[ws._pathIdx]);
     return true;
   }
 
-  function _cmdApplyPathPick(ws, val, cursor, picked, idx) {
+  function _cmdApplyPathPick(ws, val, cursor, picked) {
     // 后端返回的 start 是 token 起点；替换 [start, cursor) 区间，光标前后的内容原样保留
     const s = ws._pathStart == null ? cursor : ws._pathStart;
     const newVal = val.slice(0, s) + picked + val.slice(cursor);
@@ -3400,7 +3364,6 @@
     const pos = s + picked.length;
     try { ws.inputEl.setSelectionRange(pos, pos); } catch (_) { /* 非 text input */ }
     if (ws.inputClearEl) ws.inputClearEl.hidden = !newVal;
-    _cmdRenderSuggest(ws, ws._pathItems, idx, s);
     // 光标移到新 token 末尾，下一轮 Tab 的 val.slice(0,cursor) 要跟着更新
     ws._pathToken = newVal.slice(0, pos);
   }

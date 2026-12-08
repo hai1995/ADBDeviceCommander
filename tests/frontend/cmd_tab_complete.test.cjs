@@ -1,8 +1,8 @@
-/* jsdom 前端测试：指令台 Tab 补全扩展到本地路径 + prompt 完整路径显示。
+/* jsdom 前端测试：指令台 Tab 补全（不再弹候选条，直接回填）+ prompt 完整路径显示。
 
    锁定四件事（用户实测反馈）：
-   1) 第一词按 Tab 补命令名（含新加的 cd），候选条显示；
-   2) cd 后的路径 token 按 Tab 调后端 cmd_complete，回写候选 + 候选条高亮；
+   1) 第一词按 Tab 补命令名（含新加的 cd），直接回填、不弹候选条；
+   2) cd 后的路径 token 按 Tab 调后端 cmd_complete，直接回写候选、不弹候选条；
    3) 连续 Tab 循环候选（同一前缀不重复打后端）；无候选不卡死；
    4) 首屏 cmd_cwd / console prompt 事件回填 prompt 文本与 title（完整路径）。
 */
@@ -85,19 +85,18 @@ function typeInto(w, input, value) {
     console.error("测试超时"); process.exit(1);
   }, 60000);
 
-  console.log("\n[1] 第一词命令名补全：cd 在候选里，候选条显示");
+  console.log("\n[1] 第一词命令名补全：不再弹候选条，直接回填");
   {
     const { window, doc, calls } = mkEnv();
     const input = doc.getElementById("cmd-input");
     await waitFor(() => doc.getElementById("cmd-prompt").title !== "当前工作目录", 3000, "boot");
-    typeInto(window, input, "cd");
+    typeInto(window, input, "c");
     tabKey(window, input);
     await sleep(30);
     const sug = doc.getElementById("cmd-suggest");
-    ok(!sug.hidden, "候选条显示（命令名补全）");
-    ok(sug.querySelectorAll(".cmd-suggest-item").length > 0, "候选条里有候选");
-    const names = [...sug.querySelectorAll(".cmd-suggest-item")].map((n) => n.textContent);
-    ok(names.some((n) => n.indexOf("cd") === 0), "候选包含 cd 开头的命令名");
+    ok(sug.hidden, "候选条不显示（命令名补全直接回填）");
+    ok(sug.querySelectorAll(".cmd-suggest-item").length === 0, "候选条不再渲染候选");
+    ok(input.value === "cd", "Tab 直接回填第一个命令名（实际：" + input.value + "）");
     ok(calls.filter((c) => c.fn === "cmd_complete").length === 0,
       "命令名补全不打后端（纯本地）");
   }
@@ -120,10 +119,8 @@ function typeInto(w, input, value) {
     await sleep(30);
     ok(input.value === "cd Test/", "回写第一个候选（实际：" + input.value + "）");
     const sug = doc.getElementById("cmd-suggest");
-    ok(!sug.hidden && sug.querySelectorAll(".cmd-suggest-item").length === 3,
-      "候选条显示 3 个路径候选");
-    ok(sug.querySelector(".cmd-suggest-item.active").textContent === "Test/",
-      "第一个候选高亮");
+    ok(sug.hidden && sug.querySelectorAll(".cmd-suggest-item").length === 0,
+      "路径补全不再显示候选条");
   }
 
   console.log("\n[3] 连续 Tab 循环候选，不重复打后端");
@@ -143,8 +140,7 @@ function typeInto(w, input, value) {
     ok(calls.filter((c) => c.fn === "cmd_complete").length === 1,
       "循环候选不再打后端");
     const sug = doc.getElementById("cmd-suggest");
-    ok(sug.querySelector(".cmd-suggest-item.active").textContent === "Temp/",
-      "高亮跟着切到 Temp/");
+    ok(sug.hidden, "循环候选时候选条保持隐藏");
   }
 
   console.log("\n[4] 无候选：不打乱输入，不卡死");
@@ -181,7 +177,7 @@ function typeInto(w, input, value) {
     ok(prompt.textContent === "PS D:\\NewDir\\Sub>", "prompt 事件回填文本");
   }
 
-  console.log("\n[7] 候选文本用 textContent（XSS 安全）");
+  console.log("\n[7] 不再渲染候选条，避免任何 HTML 注入风险");
   {
     const { window, doc } = mkEnv({
       completions: { is_path: true, items: ["<img src=x>", "ok/"], start: 3 },
@@ -192,12 +188,12 @@ function typeInto(w, input, value) {
     tabKey(window, input);
     await sleep(30);
     const sug = doc.getElementById("cmd-suggest");
-    ok(sug.querySelector("img") === null, "候选里的 HTML 被当文本，未注入元素");
-    ok(sug.querySelector(".cmd-suggest-item").textContent === "<img src=x>",
-      "候选原文完整显示");
+    ok(sug.querySelector("img") === null, "没有注入任何 HTML 元素");
+    ok(sug.querySelectorAll(".cmd-suggest-item").length === 0, "不再渲染候选条");
+    ok(input.value === "cd <img src=x>", "直接回填候选（实际：" + input.value + "）");
   }
 
-  console.log("\n[8] Esc 收起候选条");
+  console.log("\n[8] Esc 清空输入，候选条保持隐藏");
   {
     const { window, doc } = mkEnv({
       completions: { is_path: true, items: ["Test/"], start: 3 },
@@ -207,11 +203,11 @@ function typeInto(w, input, value) {
     typeInto(window, input, "cd D:\\Te");
     tabKey(window, input);
     await sleep(30);
-    ok(!doc.getElementById("cmd-suggest").hidden, "候选条先显示");
+    ok(doc.getElementById("cmd-suggest").hidden, "补全后候选条隐藏");
     input.dispatchEvent(new window.KeyboardEvent("keydown", {
       key: "Escape", bubbles: true, cancelable: true,
     }));
-    ok(doc.getElementById("cmd-suggest").hidden, "Esc 后候选条收起");
+    ok(doc.getElementById("cmd-suggest").hidden, "Esc 后候选条仍隐藏");
     ok(input.value === "", "Esc 清空输入");
   }
 
