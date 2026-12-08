@@ -127,6 +127,47 @@ const dev = [{ serial: "A1", model: "Pixel", state: "device", ok: true, checked:
     ok(view.firstChild && view.firstChild.textContent.indexOf("msg 0") >= 0, "首节点未被重建");
   }
 
+  console.log("\n[D] 取消自动滚动后不再裁剪视图：旧日志一直保留在界面上");
+  {
+    const batches = [
+      [{ kind: "booted", payload: { version: "v-t", warnings: [], commands: [] } },
+       { kind: "devices", payload: { items: dev } }],
+      [{ kind: "logcat", payload: { serial: "A1", status: "running" } },
+       { kind: "logcat", payload: { serial: "A1", status: "append", lines: mkLines(3500, 0), total: 3500, exc: 0 } }],
+    ];
+    const { window, doc } = launch(batches);
+    doc.getElementById("lc-autoscroll").checked = false;   // 用户取消自动滚动，回看历史
+    const view = doc.getElementById("lc-view");
+    const done = await waitFor(() => view.childNodes.length === 3500, 9000, "d-3500");
+    ok(done, "取消自动滚动后保留全部 3500 行（实际 " + view.childNodes.length
+       + "，旧实现固定裁到 3000）");
+    ok(view.firstChild && view.firstChild.textContent.indexOf("msg 0") >= 0,
+       "最旧一行仍在视图里，没有被头部裁剪");
+    window.close();
+  }
+
+  console.log("\n[E] 取消自动滚动时，把此前被实时裁剪的历史行补回视图");
+  {
+    const batches = [
+      [{ kind: "booted", payload: { version: "v-t", warnings: [], commands: [] } },
+       { kind: "devices", payload: { items: dev } }],
+      [{ kind: "logcat", payload: { serial: "A1", status: "running" } },
+       { kind: "logcat", payload: { serial: "A1", status: "append", lines: mkLines(5000, 0), total: 5000, exc: 0 } }],
+    ];
+    const { window, doc } = launch(batches);
+    const view = doc.getElementById("lc-view");
+    const auto = doc.getElementById("lc-autoscroll");
+    await waitFor(() => view.childNodes.length === 3000, 9000, "e-3000");
+    auto.checked = false;
+    auto.dispatchEvent(new window.Event("change"));
+    await waitFor(() => view.childNodes.length === 5000, 9000, "e-5000");
+    ok(view.childNodes.length === 5000,
+       "取消勾选后从缓冲补回全部 5000 行（实际 " + view.childNodes.length + "）");
+    ok(view.firstChild && view.firstChild.textContent.indexOf("msg 0") >= 0,
+       "最早一行回到视图里");
+    window.close();
+  }
+
   console.log("\n" + "=".repeat(46));
   console.log(`结果：${pass} 通过 / ${fail} 失败`);
   process.exit(fail ? 1 : 0);

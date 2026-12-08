@@ -10306,6 +10306,39 @@ ruff / pyflakes 全绿；`ui_feedback_fixes` 28、`ui_inspector` 116、`log_moda
 `file_upload_queue` 19 通过；`file_transfer_control` / `file_upload_path` 通过；
 全量前端套件见提交记录。
 
+---
+
+# 第 30 轮（logcat 回看时不再裁剪旧日志）
+
+## 问题
+
+用户取消「自动滚动」回看历史日志，日志量到 3000 行左右时视图仍会自己上跳、
+早期日志凭空消失。根因不是滚动逻辑，而是 `appendLogcatLines` 无条件按
+`LC_VIEW_MAX(3000)` 裁剪头部节点：裁剪导致 `scrollHeight` 变小，再叠加位置补偿，
+表现为「没勾自动滚动却还在自己滚」。
+
+## 改动
+
+- `frontend/js/app.js`：
+  - DOM 裁剪只在「自动滚动」开启时执行；取消勾选后不再删除头部节点，所有日志
+    一直保留在界面上。
+  - 取消勾选时若视图此前已被裁到 `LC_VIEW_MAX`，用完整缓冲重建一次，把仍在
+    内存里的历史行补回界面（异步 pid 刷新等内部动作不再算「筛选变更」）。
+  - 全量重建时，自动滚动态仍只渲染最近 `LC_RENDER_CAP` 行；回看态渲染缓冲内
+    全部命中行，避免「取消勾选后一改筛选，旧日志又被清理」。
+  - 定时 `pkg:` pid 刷新只有在 pid 集合真的变化时才重绘，避免每 5 秒把回看中
+    的视图重建一次（这是另一条隐蔽的「自己清理」路径）。
+- `tests/frontend/logcat_framed_render.test.cjs`：新增三条用例——取消自动滚动
+  后追加 3500 行不裁剪；取消勾选时从缓冲补回被裁掉的 5000 行；自动滚动时仍按
+  3000 行上限工作。
+
+## 验证
+
+`logcat_framed_render` 13 通过；`logcat_filter_full_buffer` / `logcat_select_copy` /
+`logcat_stop_drops_queue` / `logcat_counter_switch` / `logcat_pkg_pid_persist` /
+`logcat_pkg_search` 全过；全量前端套件见提交记录。
+
+
 
 
 

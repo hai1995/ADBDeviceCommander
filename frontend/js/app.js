@@ -273,7 +273,7 @@
   const CONSOLE_MAX_LINES = 3000;
   const LC_MAX_LINES = 20000;       // 单设备 logcat 缓冲上限（环形）
   const LC_RENDER_CAP = 3000;       // 全量重建（过滤变更/切设备）时最多渲染行数
-  const LC_VIEW_MAX = 3000;         // 视图内最多保留的 DOM 行节点数（超出从头部裁剪）
+  const LC_VIEW_MAX = 3000;         // 自动滚动时视图内最多保留的 DOM 行数（回看态不裁剪）
   const LC_PER_FRAME = 300;         // 分帧渲染：每帧最多插入的 DOM 行数
   const LC_QUEUE_MAX = 20000;       // 待渲染队列上限（超出丢弃最旧，防积压爆炸）
   const LC_PKG_PID_KEEP_MAX = 64;   // 按包过滤：每包在会话内累积的 pid 上限（应用重启会换 pid）
@@ -3638,13 +3638,16 @@
     if (added === 0) return;
     const view = els.lcView;
     view.appendChild(frag);
-    // 裁剪头部超出 DOM 上限的节点，维持稳定内存/节点数（Range 一次删一片）
+    // 只有「自动滚动」开启时才裁剪视图：用户取消勾选就是在回看历史，此时
+    // 删头部节点会让内容凭空消失、视图整体上跳——现场表现为「没勾自动滚动，
+    // 日志到一定量还是自己滚」，根因不是滚动而是固定 DOM 上限在清理旧行。
+    // 回看态保留全部节点，直到筛选变更 / 手动清空 / 切换设备等重建。
+    if (!els.lcAuto.checked) return;
     const over = view.childElementCount - LC_VIEW_MAX;
     if (over <= 0) return;
-    // 自动滚动时会直接滚到底，无需维护位置；回看时才需要补偿。
     // 框选期间同样要补偿：选区存在时强滚已让路，trim 掉头部行若不补位置，
     // 视图会整体上跳、选区跟着错位。
-    const keepPos = !els.lcAuto.checked || lcHasSelection();
+    const keepPos = lcHasSelection();
     const before = keepPos ? view.scrollHeight : 0;
     trimHead(view, LC_VIEW_MAX);
     // 用 scrollHeight 差值一次性补偿，避免逐行读 offsetHeight 造成的强制同步布局
@@ -3726,20 +3729,25 @@
   // 「命中 0 行」，用户会以为过滤表达式写坏了。
   function lcApplyPkgPids(serial, name, pids) {
     const key = lcPkgPidKey(serial, name);
-    let merged = Array.from(new Set(
-      (Array.isArray(lcPkgPids[key]) ? lcPkgPids[key] : [])
-        .concat(pids || []).map(String)));
+    const prev = Array.isArray(lcPkgPids[key]) ? lcPkgPids[key] : [];
+    let merged = Array.from(new Set(prev.concat(pids || []).map(String)));
     // 上限保护：应用反复重启时 pid 可能累积很多，保留最近若干个即可（更早的
     // 历史行本就会被 LC_MAX_LINES 环形缓冲裁掉，留着只会拖慢每行匹配）。
     if (merged.length > LC_PKG_PID_KEEP_MAX)
       merged = merged.slice(merged.length - LC_PKG_PID_KEEP_MAX);
+    // 返回是否真的变了：定时 pid 刷新在包没重启时结果不变，调用方不该每 5 秒
+    // 全量重建一次视图——那会把回看中的旧日志按 LC_RENDER_CAP 裁掉（用户明明
+    // 没有改筛选，界面却「自己清理」了）。
+    const changed = merged.length !== prev.length
+      || merged.some((v, i) => v !== prev[i]);
     lcPkgPids[key] = merged;
-    if (merged.length) { delete lcPkgEmptyWarned[key]; return; }
+    if (merged.length) { delete lcPkgEmptyWarned[key]; return changed; }
     // 已切到别的设备：先不提示，等切回来那一轮再提示（否则提示与界面上的设备不符）
-    if (serial !== lcSerial || lcPkgEmptyWarned[key]) return;
+    if (serial !== lcSerial || lcPkgEmptyWarned[key]) return changed;
     lcPkgEmptyWarned[key] = true;
     pushStatus("warn", "⚠ 没找到包 " + name + " 的运行中进程"
               + "（按包过滤将显示 0 行）");
+    return changed;
   }
   // forceAll：定时刷新专用——重解析**所有**生效包名（不只是缓存为空的）。
   // 应用重启后 pid 会变，必须周期性重新 pidof 才能发现新 pid；结果由
@@ -3777,13 +3785,14 @@
       callApi(api.logcat_pidof(serial, name)).then((r) => {
         // 解析失败（设备忙 / 包没在跑）也记成空数组：否则每次重渲染都会
         // 重新发一遍请求，形成「一直在转圈」的假象。
-        lcApplyPkgPids(serial, name,
-                       (r && Array.isArray(r.pids)) ? r.pids : []);
-        // 迟到响应只入缓存，不重绘：此时界面已经切到别的设备了
-        if (serial === lcSerial) renderLogcat();
+        const changed = lcApplyPkgPids(serial, name,
+                                       (r && Array.isArray(r.pids)) ? r.pids : []);
+        // 迟到响应只入缓存，不重绘：此时界面已经切到别的设备了；pid 没变化
+        // （包没重启）也不重绘，避免定时刷新把回看中的视图反复裁剪。
+        if (changed && serial === lcSerial) renderLogcat();
       }).catch(() => {
-        lcApplyPkgPids(serial, name, []);
-        if (serial === lcSerial) renderLogcat();
+        const changed = lcApplyPkgPids(serial, name, []);
+        if (changed && serial === lcSerial) renderLogcat();
       });
     });
   }
@@ -4240,16 +4249,21 @@
     } else {
       lcFilterHits = null;
     }
-    // 渲染上限：整段匹配超过 LC_RENDER_CAP 时，保留**最近** LC_RENDER_CAP 行
-    // （读最新日志是主场景），避免一次性插几千个 DOM 节点卡住界面。
-    const start = Math.max(0, matches.length - LC_RENDER_CAP);
+    // 渲染上限：自动滚动时只渲染最近 LC_RENDER_CAP 行（此时用户在看最新）；
+    // 取消自动滚动即回看，必须把缓冲内全部命中行渲染出来，否则一改筛选 /
+    // 一取消勾选，较早的历史仍会“被清理”，与“日志一直保留”的预期冲突。
+    const start = els.lcAuto.checked
+      ? Math.max(0, matches.length - LC_RENDER_CAP) : 0;
     const frag = document.createDocumentFragment();
     for (let i = start; i < matches.length; i++) {
       frag.appendChild(makeLineNode(matches[i]));
     }
+    // 重建前就在底部时保持贴底（取消勾选那一刻用户通常正在看最新日志，
+    // 不能在补出历史行后把他甩到最顶端）。
+    const atBottom = view.scrollHeight - view.scrollTop - view.clientHeight <= 8;
     view.innerHTML = "";
     view.appendChild(frag);
-    if (els.lcAuto.checked) view.scrollTop = view.scrollHeight;
+    if (els.lcAuto.checked || atBottom) view.scrollTop = view.scrollHeight;
     updateLcCounter(lcSerial);
   }
   /* ---------------- 日志右键菜单（选中复制） ----------------
@@ -11246,8 +11260,17 @@
     // 「按包」可搜索下拉：交互同性能监控「应用包名」（搜索 / 点选 / 回车手输），
     // 选中后的 pid:/pkg: 写入逻辑见 applyLcPkg，与原 select change 完全一致。
     bindLcPkgPicker();
-    // 自动滚动 / 缓冲区：不触发重渲染，只记忆选择（下次启动 / 下次抓取生效）
-    els.lcAuto.addEventListener("change", () => persistPref("lc_autoscroll", !!els.lcAuto.checked));
+    // 自动滚动 / 缓冲区：自动滚动只影响滚动位置，但同时决定视图是否裁剪。
+    els.lcAuto.addEventListener("change", () => {
+      persistPref("lc_autoscroll", !!els.lcAuto.checked);
+      // 取消勾选时，若视图此前已被实时裁剪（节点数顶到 LC_VIEW_MAX），用完整
+      // 缓冲重建一次，把还在内存里的历史行补回界面；否则用户只能回看到最近
+      // 3000 行，仍会觉得「旧日志被清掉了」。
+      if (!els.lcAuto.checked && lcSerial
+          && els.lcView && els.lcView.childElementCount >= LC_VIEW_MAX) {
+        renderLogcat();
+      }
+    });
     els.lcBuf.addEventListener("change", () => persistPref("lc_buffer", els.lcBuf.value));
     els.lcCapZipstop.addEventListener("change", () => {
       persistPref("lc_cap_zipstop", !!els.lcCapZipstop.checked);
