@@ -1320,30 +1320,6 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
   line-height: 1.4; caret-color: var(--accent);
 }
 .cmd-prompt-wrap input::placeholder { color: var(--faint); opacity: .7; }
-/* Tab 补全候选条：浮在输入框正下方，绝对定位参照 .cmd-input-wrap（position:relative）。
-   z-index 压过输出区，候选多时内部滚动，不撑开布局。 */
-.cmd-suggest {
-  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 20;
-  max-height: 200px; overflow-y: auto; padding: 4px;
-  display: flex; flex-direction: column; gap: 1px;
-  background: linear-gradient(180deg, var(--popup-a) 0%, var(--popup-b) 100%);
-  border: 1px solid var(--line-strong); border-radius: 8px;
-  box-shadow: 0 12px 30px rgba(0, 0, 0, .6);
-}
-.cmd-suggest[hidden] { display: none; }
-.cmd-suggest-item {
-  display: block; width: 100%; text-align: left; padding: 5px 9px;
-  border: 0; background: none; border-radius: 5px; cursor: pointer;
-  color: var(--text-2); font: 400 var(--fs-sm)/1.5 var(--font-mono);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.cmd-suggest-item:hover, .cmd-suggest-item.active {
-  background: var(--accent-soft); color: var(--on-soft);
-}
-.cmd-suggest-more {
-  padding: 4px 9px; color: var(--muted); font-size: var(--fs-sm);
-  font-style: italic;
-}
 /* prompt 长路径：默认截断（省空间），hover 时展开到整行显示完整路径，
    这样既能保住输入框宽度，又能看全当前目录（用户实测路径被截成 C:\Users\...）。 */
 .cmd-prompt:hover, .cmd-prompt:focus-visible {

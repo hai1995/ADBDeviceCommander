@@ -10063,3 +10063,34 @@ fallback）、perf/devinfo 解析（正则 + try/except）等兼容性关键区�
 - `tests/conftest.py` 用 `ADBDC_LOG_DIR` 把测试日志重定向到 `tmp_path`，
   绝不写开发机 / CI 的用户目录。
 - 全量 Python **2016 passed / 1 skipped**；前端 128 个测试文件全过；ruff / pyflakes 干净。
+
+---
+
+# 第 22 轮（补完 4760fe5：Tab 候选条的遗留 DOM / CSS / ARIA 全部移除）
+
+## 审查结论
+
+`4760fe5`（Tab 补全改为直接回填）功能已生效，但只删了渲染函数，**界面侧的
+遗留物没清**：`#cmd-suggest` 容器、5 条 `.cmd-suggest*` 样式、`aria-autocomplete="list"`
+/ `aria-controls="cmd-suggest"`、`ws.suggestEl` 映射与 `_cmdHideSuggest` 调用点仍在。
+后果有两处：
+
+- 读屏软件仍会按 `aria-autocomplete="list"` 宣告「有下拉列表」，但界面永远不会
+  出现这个列表（无障碍语义与实际行为不符）；
+- 测试断言的是「候选条保持隐藏」——相当于把已被取消的 UI 又锁了一遍，后续谁
+  想再加回候选条反而「测试通过」。
+
+## 改动
+
+- `frontend/index.html`：删除 `#cmd-suggest` 容器与两个指向它的 ARIA 属性。
+- `frontend/css/app.css`：删除 `.cmd-suggest` / `-item` / `-more` 共 5 条规则
+  （`position: relative` 保留——清空按钮 `.clear-x` 仍以它为定位参照）。
+- `frontend/js/app.js`：删除 `ws.suggestEl` 映射、`_cmdHideSuggest` 及其 4 处调用
+  （无候选 / 无路径候选 / Esc / 编辑内容时），相关注释同步改掉。
+- `tests/frontend/cmd_tab_complete.test.cjs`：断言从「候选条隐藏」改为「候选条元素
+  不存在」；新增 **[1b] 空输入按 Tab** 用例——回填单个命令名（实测 `adb`）、
+  不产生任何候选节点、不打后端，直接锁住用户最初报的「空输入弹一堆待选项」。
+
+## 验证
+
+前端 128 个测试文件全过（`cmd_tab_complete` 29 条），ruff / pyflakes 无变化。

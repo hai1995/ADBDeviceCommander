@@ -3305,13 +3305,6 @@
     return out;
   }
 
-  function _cmdHideSuggest(ws) {
-    if (ws && ws.suggestEl) {
-      ws.suggestEl.hidden = true;
-      ws.suggestEl.replaceChildren();
-    }
-  }
-
   function _cmdTabComplete(ws, shiftBackward) {
     if (!ws || !ws.inputEl) return false;
     const val = ws.inputEl.value;
@@ -3320,7 +3313,7 @@
     const firstWord = (firstSpace < 0 ? val : val.slice(0, firstSpace));
     if (/\s/.test(firstWord)) return false;          // 第一词含空格，说明已经在补参数
     const candidates = _collectCmdCompletions(firstWord);
-    if (!candidates.length) { _cmdHideSuggest(ws); return false; }
+    if (!candidates.length) return false;
     // 连续 Tab 循环：按原始前缀重置；Shift+Tab 反向
     if (ws._tabCyclePrefix !== firstWord.toLowerCase()) {
       ws._tabCycleIdx = -1;
@@ -3333,7 +3326,6 @@
     const picked = candidates[ws._tabCycleIdx];
     ws.inputEl.value = picked + val.slice(firstWord.length);
     if (ws.inputClearEl) ws.inputClearEl.hidden = !ws.inputEl.value;
-    _cmdHideSuggest(ws);
     // 补全完还在第一词范围：再按一次 Tab 继续循环
     return true;
   }
@@ -3355,7 +3347,6 @@
     }
     const res = await callApi(api.cmd_complete(val, cursor, ws.id), 5);
     if (!res || !res.ok || !res.is_path || !res.items || !res.items.length) {
-      _cmdHideSuggest(ws);
       return false;
     }
     ws._pathStart = res.start;          // token 起点（后端算，含引号路径也准）
@@ -10060,7 +10051,6 @@
       promptEl: wsRole(root, "cmd-prompt"),
       inputEl: wsRole(root, "cmd-input"),
       inputClearEl: wsRole(root, "btn-cmd-input-clear"),
-      suggestEl: wsRole(root, "cmd-suggest"),
       runBtn: wsRole(root, "btn-run"),
       stopBtn: wsRole(root, "btn-stop"),
       clearConsoleBtn: wsRole(root, "btn-clear-console"),
@@ -10191,14 +10181,13 @@
             const seq = ws._tabSeq;
             _cmdPathTab(ws, !!(e.shiftKey)).then((ok) => {
               if (!ok && ws._tabSeq === seq) {
-                _cmdHideSuggest(ws);
                 // 无有效候选：补一次焦点移动，模拟原生 Tab 行为
                 try { ws.inputEl.blur(); } catch (_) { /* noop */ }
               }
             });
           }
         } else if (e.key === "Escape") {
-          // Esc：清输入 + 清翻历史状态（像终端那样），顺带收起候选条
+          // Esc：清输入 + 清翻历史状态（像终端那样）
           if (ws.inputEl.value) {
             ws.inputEl.value = "";
             ws._histIdx = -1;
@@ -10208,7 +10197,6 @@
             ws._pathItems = null;
             ws._pathToken = "";
             if (ws.inputClearEl) ws.inputClearEl.hidden = true;
-            _cmdHideSuggest(ws);
             e.preventDefault();
           }
         } else {
@@ -10219,12 +10207,11 @@
               && e.key.length === 1) {
             ws._histIdx = -1;
           }
-          // 编辑了内容就作废路径候选缓存与候选条（否则下一次 Tab 拿到过期项）
+          // 编辑了内容就作废路径候选缓存（否则下一次 Tab 拿到过期项）
           if (!e.ctrlKey && !e.metaKey && !e.altKey
               && e.key.length === 1) {
             ws._pathItems = null;
             ws._pathToken = "";
-            _cmdHideSuggest(ws);
           }
         }
       });
