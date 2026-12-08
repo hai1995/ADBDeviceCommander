@@ -82,6 +82,42 @@ def test_build_report_structure():
     assert "结束原因：正常结束" in text
 
 
+def test_build_report_uses_saved_incidents_when_output_truncated():
+    """回归：崩溃早已滚出 output 尾部时，报告仍要列出崩溃栈。
+
+    现场：报告顶部「崩溃 1 次」，下方却写「崩溃栈 / ANR（0 段）／未发现」，
+    而日志目录里的 incidents.txt 明明有崩溃记录——output 只保留尾部 200 行。
+    """
+    runs = [{
+        "serial": "A1", "events": 999, "crashes": 1, "anrs": 0,
+        "elapsed": 1148, "exit": None, "stopped": True,
+        "auto_stopped": False, "error": "",
+        "output": ["Events injected: 999", "Touch event"],
+        "incidents": [{
+            "kind": "crash",
+            "lines": ["// CRASH: com.foo",
+                      "java.lang.RuntimeException: boom"],
+        }],
+    }]
+    text = mr.build_report(runs)
+    assert "崩溃栈 / ANR（1 段）" in text
+    assert "java.lang.RuntimeException: boom" in text
+    assert "未发现崩溃栈或 ANR" not in text
+
+
+def test_build_report_counts_without_stack_does_not_claim_none():
+    """有崩溃计数但确实没摘到栈时，提示要指向原始记录，而不是「未发现」。"""
+    runs = [{
+        "serial": "A1", "events": 999, "crashes": 1, "anrs": 0,
+        "elapsed": 60, "exit": 0, "stopped": False,
+        "auto_stopped": False, "error": "",
+        "output": ["Events injected: 999"],
+    }]
+    text = mr.build_report(runs)
+    assert "未提取到完整堆栈" in text
+    assert "未发现崩溃栈或 ANR" not in text
+
+
 def test_build_report_auto_stopped_reason():
     runs = [{
         "serial": "A2", "events": 5, "crashes": 0, "anrs": 0,

@@ -122,7 +122,10 @@ def _fmt_run(run):
         reason.append(f"错误：{run.get('error')}")
     out.append(f"结束原因：{'、'.join(reason) if reason else '正常结束'}")
 
-    incidents = extract_incidents(run.get("output"))
+    # 崩溃段优先用运行期即时保存的完整记录（backend 从 incidents.txt 还原后传入）：
+    # 内存 output 只保留尾部 200 行，几小时前的崩溃早已被裁掉，只从 output 里找
+    # 会出现「顶部写崩溃 1 次、下面却写未发现崩溃栈」的自相矛盾。
+    incidents = run.get("incidents") or extract_incidents(run.get("output"))
     out.append("")
     out.append(f"---- 崩溃栈 / ANR（{len(incidents)} 段）----")
     if incidents:
@@ -131,6 +134,10 @@ def _fmt_run(run):
             out.append("")
             out.append(f"[{i}] {tag}")
             out.extend(inc["lines"])
+    elif run.get("crashes") or run.get("anrs"):
+        # 有计数却没摘到栈：至少指向原始记录，别再写「未发现」误导用户。
+        out.append("（已统计到崩溃 / ANR，但未提取到完整堆栈；"
+                   "原始记录见崩溃即时文件与分段日志）")
     else:
         out.append("（未发现崩溃栈或 ANR）")
 

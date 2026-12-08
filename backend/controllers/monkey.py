@@ -246,6 +246,29 @@ class MonkeyMixin:
                 return
             time.sleep(_WATCH_INTERVAL)
 
+    def _monkey_incidents(self, run):
+        """从崩溃即时文件还原完整崩溃 / ANR 段落（供报告使用）。
+
+        内存 ``output`` 只保留尾部 200 行；长时间测试里崩溃可能发生在几小时前，
+        报告若只解析这段尾部，就会出现「统计崩溃 1 次、崩溃栈 0 段」。运行期
+        ``IncidentWriter`` 已把每个崩溃段按行 flush 到 incidents.txt，这里读回来
+        复用 ``extract_incidents`` 解析。文件不存在 / 读取失败时返回空列表，
+        调用方再退回解析 output 尾部。
+        """
+        path = (run or {}).get("incident_file", "")
+        if not path:
+            return []
+        try:
+            with open(long_path(path), encoding="utf-8",
+                      errors="replace") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            return []
+        # IncidentWriter 的 "----- [crash] #1 -----" 只是段分隔，去掉后每段仍以
+        # // CRASH: / FATAL EXCEPTION / ANR in 等头标记开头，extract_incidents 可直接解析。
+        lines = [ln for ln in lines if not ln.startswith("----- [")]
+        return monkey_report.extract_incidents(lines)
+
     def _monkey_worker(self, serial, script, desc, token, dev_dir="",
                        incident_file="", want_logcat=False, logcat_buffers=None):
         """单台设备的 monkey 后台线程：起进程、读输出、记统计、广播收尾。
@@ -430,6 +453,11 @@ class MonkeyMixin:
                 "logcat_file": run.get("logcat_file", ""),
             }
         generated_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        # 崩溃段从 incidents.txt 还原（在锁外做文件 I/O）：内存 output 只留尾部
+        # 200 行，长跑里的早期崩溃已经不在里面了。
+        incidents = self._monkey_incidents(snap)
+        if incidents:
+            snap["incidents"] = incidents
         text = monkey_report.build_report([snap], generated_at=generated_at)
         path = os.path.join(log_dir, "report.txt")
         try:
@@ -548,6 +576,12 @@ class MonkeyMixin:
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         generated_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         out_dir = self._default_save_dir()
+        # 每个会话都从 incidents.txt 还原完整崩溃段，避免长跑报告因 output 尾部
+        # 截断而写成「0 段」。
+        for r in runs:
+            incidents = self._monkey_incidents(r)
+            if incidents:
+                r["incidents"] = incidents
         text = monkey_report.build_report(runs, generated_at=generated_at)
         try:
             os.makedirs(long_path(out_dir), exist_ok=True)

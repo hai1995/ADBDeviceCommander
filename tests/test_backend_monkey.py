@@ -468,6 +468,31 @@ def test_worker_writes_segmented_log_and_incidents(api, monkeypatch, tmp_path):
     assert "[crash]" in inc and "java.lang.RuntimeException: boom" in inc
 
 
+def test_long_run_report_keeps_early_crash_stack(api, monkeypatch, tmp_path):
+    """回归：崩溃发生在很早、output 尾部只剩 Touch 事件时，报告仍含崩溃栈。
+
+    现场报告顶部「崩溃 1 次」，底部却写「未发现崩溃栈或 ANR」：崩溃段被
+    _OUTPUT_KEEP(200) 裁掉了，必须从 incidents.txt 还原。
+    """
+    monkeypatch.setattr(api, "_default_save_dir", lambda: str(tmp_path))
+    lines = ["// CRASH: com.foo",
+             "java.lang.RuntimeException: boom",
+             "    at com.foo.Main.onCreate(Main.java:10)"]
+    lines += ["Events injected: %d" % i for i in range(500)]
+    lines += ["Monkey finished"]
+    monkeypatch.setattr(ctrl.subprocess, "Popen",
+                        lambda *a, **k: _FakeProc(lines, code=0))
+    api.monkey_start("A1", packages=["com.foo"], event_count=600)
+    run = _wait_done(api, "A1")
+    tail = "\n".join(run.get("output") or [])
+    assert "// CRASH: com.foo" not in tail, "前提：崩溃已滚出 output 尾部"
+    assert run.get("report_file"), "应自动生成报告"
+    text = open(run["report_file"], encoding="utf-8").read()
+    assert "崩溃栈 / ANR（1 段）" in text
+    assert "java.lang.RuntimeException: boom" in text
+    assert "未发现崩溃栈或 ANR" not in text
+
+
 def test_worker_starts_logcat_when_requested(api, monkeypatch, tmp_path):
     """logcat=True 时并行起一条 adb logcat 并落盘，状态里能看到路径。"""
     monkeypatch.setattr(api, "_default_save_dir", lambda: str(tmp_path))

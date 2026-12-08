@@ -10338,6 +10338,38 @@ ruff / pyflakes 全绿；`ui_feedback_fixes` 28、`ui_inspector` 116、`log_moda
 `logcat_stop_drops_queue` / `logcat_counter_switch` / `logcat_pkg_pid_persist` /
 `logcat_pkg_search` 全过；全量前端套件见提交记录。
 
+---
+
+# 第 31 轮（Monkey 报告崩溃统计与崩溃栈不一致）
+
+## 问题
+
+报告顶部写「崩溃 1 次」，下方「崩溃栈 / ANR（0 段）／未发现崩溃栈或 ANR」；
+但日志目录里的 `incidents.txt` 明明有崩溃记录。
+
+根因：报告只从内存 `output` 解析崩溃段，而 `output` 为控制内存只保留尾部
+`_OUTPUT_KEEP(200)` 行。1148 秒的长跑里崩溃发生在早期，早已滚出尾部；计数来自
+实时累加，所以出现「有计数、无崩溃栈」。
+
+## 改动
+
+- `core/monkey_report.py`：`_fmt_run` 优先使用调用方传入的 `incidents`（运行期
+  即时文件还原的完整崩溃段），没有才退回解析 `output` 尾部；有崩溃/ANR 计数但
+  确实没有栈时，提示改为「已统计到崩溃 / ANR，但未提取到完整堆栈，见崩溃即时
+  文件与分段日志」，不再写「未发现」。
+- `backend/controllers/monkey.py`：新增 `_monkey_incidents()`，从 `incidents.txt`
+  读回各段（去掉 `----- [kind] #n -----` 分隔头后复用 `extract_incidents`）。
+  自动报告与手动导出都在锁外做这一次文件读取并注入 `incidents`；长跑报告不再
+  依赖尾部 200 行。
+- 回归用例：核心层「output 无崩溃但 incidents 有 → 报告仍列 1 段」与「有计数
+  无栈 → 不写未发现」；后端层 500 行事件把崩溃挤出尾部后，自动报告仍含崩溃栈。
+
+## 验证
+
+`tests/test_core_monkey_report.py` + `tests/test_backend_monkey.py` **42 passed**；
+全量 pytest 见提交记录。
+
+
 
 
 
