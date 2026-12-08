@@ -165,6 +165,42 @@ const statusOf = (window) => {
     window.close();
   }
 
+  console.log("\n[E] 桥接被重新注入、api 对象被替换：必须跟着换成新对象，boot 仍要发出");
+  {
+    // 现场（runtime 日志）：stage=boot-call、api=object、boot=function，但
+    // err="api.mirror_probe is not a function"，boot 一次没到后端。原因是前端把
+    // 第一次注入留下的空 api 对象缓存住了，pywebview 再次注入时 window.pywebview.api
+    // 换成了全新对象，旧引用上的方法永远不存在。这里钉住「换新对象后仍能启动」。
+    let bootCalled = 0;
+    const pending = [];
+    const stale = {};                 // 第一次注入留下的空对象（方法从未挂上）
+    const dom = new JSDOM(html, {
+      runScripts: "outside-only", pretendToBeVisual: true, url: "http://localhost/",
+    });
+    const { window } = dom;
+    window.pywebview = { api: stale };
+    Object.defineProperty(window.document, "readyState",
+                          { value: "complete", configurable: true });
+    window.eval(js);
+    // 800ms 后模拟二次注入：全局换成带全部方法的新对象
+    setTimeout(() => {
+      window.pywebview.api = {
+        default_save_dir: () => Promise.resolve({ dir: "" }),
+        boot: () => { bootCalled++; return Promise.resolve({ ok: true }); },
+        take_events: () => Promise.resolve(pending.splice(0)),
+        save_settings: () => Promise.resolve({ ok: true }),
+      };
+    }, 800);
+    ok(await waitFor(() => bootCalled > 0, 10000, "新对象上的 boot 下发"),
+       "api 对象被替换后 boot 仍被调用（没有死守过期引用）");
+    ok(!window.__adbdcLastError,
+       "启动早期没有未处理拒绝（实际：" + (window.__adbdcLastError || "无") + "）");
+    pending.push(BOOTED);
+    ok(await waitFor(() => pillOf(window) === "已就绪", 6000, "已就绪"),
+       "启动最终完成（实际：" + pillOf(window) + "）");
+    window.close();
+  }
+
   clearTimeout(watchdog);
   console.log("\n" + "=".repeat(46));
   console.log("boot_stuck_connection: " + pass + " 通过 / " + fail + " 失败");

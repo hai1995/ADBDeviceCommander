@@ -10491,6 +10491,57 @@ ruff / pyflakes 全绿；全量 pytest / 前端套件见提交记录。
 `frontend/css/app.css`：`.cmd-label-combo > .inp` 改为 `display:block; width:100%`，
 容器高度与输入框一致；下拉偏移收紧为 `2px`。
 
+---
+
+# 第 36 轮（启动卡死真因：前端缓存了被替换的 window.pywebview.api）
+
+## 现场证据
+
+用户回传 `runtime-2026-12-08.log`（v2026.1208.0901，运行在受控目录）：
+
+```
+boot.bridge_probe | result={"pywebview":"object","api":"object","boot":"function",
+  "stage":"boot-call","err":"unhandledrejection: api.mirror_probe is not a function",
+  "chromeWebview":"object","readyState":"complete"}
+boot.frontend_stuck | dom_loaded 后 60s 前端仍未调用 boot()
+```
+
+org 窗口 shown 34s、dom_loaded 47s（机器极慢/受 EDR 影响）。桥接在，`boot` 也
+是函数，但 `mirror_probe` 不是，且后端从未收到 `boot.begin`。
+
+## 根因
+
+pywebview 在 `NavigationCompleted` 注入桥接：`api.js` 先建
+`window.pywebview.api = {}`，随后另一个线程执行 `finish.js` 才把方法挂上去。
+慢机器上这次注入可能在启动中途被**再次注入**打断 —— 后一次注入用一个全新的
+`window.pywebview.api` 对象替换了全局。
+
+前端 `start()` 在第一次看到 `api` 对象时就把它缓存进局部变量 `api`。之后所有
+调用（`probeMirror`、`report_frontend_log`、`boot`）都落在那个**永远不再被填充
+的旧对象**上，于是：`api.mirror_probe is not a function`；`boot()` 抛错后启动链
+中断，splash 一直转到 60 秒看门狗弹原生窗。后端探针读的是全局新对象，所以
+`boot` 显示为 function —— 这正是"看着都就绪、boot 却没发生"的原因。
+
+## 改动
+
+- `frontend/js/app.js` 新增 `liveApi()`：每次取用都从
+  `window.pywebview.api` 重新读取并更新本地引用，同时写
+  `window.__adbdcApiRef` 供后端判读引用是否被替换。
+- `waitForApiMethod` 每轮轮询、`pollOnce` 每次事件轮询、`boot()` 调用前、
+  `onBooted` 开头都改用 `liveApi()`，桥接被替换后自动跟到新对象。
+- `probeMirror()` 先判断 `typeof cur.mirror_probe === "function"` 再调用（启动
+  早期只是对象存在、方法未挂时不再制造未处理拒绝）；`onBooted` 末尾补调一次，
+  投屏能力状态行不会停在「未就绪」。
+- `main.py` 的 `boot.bridge_probe` 增加 `apiSame`（前端缓存引用 === 当前全局
+  对象）与 `apiFns`（方法数量），下次现场日志可一眼确认是否发生对象替换。
+
+## 回归
+
+`tests/frontend/boot_stuck_connection.test.cjs` 新增 [E]：模拟第一次注入留下空
+api 对象、800ms 后全局换成带方法的新对象，要求 `boot` 仍被调用、启动早期无未
+处理拒绝、最终进入「已就绪」。该文件 **13 通过 / 0 失败**。
+
+
 
 
 

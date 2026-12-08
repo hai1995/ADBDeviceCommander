@@ -484,12 +484,19 @@ def _probe_frontend_bridge(window):
                 "api: typeof (window.pywebview && window.pywebview.api),"
                 "boot: typeof (window.pywebview && window.pywebview.api"
                 " && window.pywebview.api.boot),"
+                # 前端缓存的 api 引用与当前全局对象是否同一个：桥接被重新注入时
+                # 会用一个全新对象替换 window.pywebview.api，旧引用上的方法全部
+                # 失效（api.xxx is not a function，boot 永远发不出去）。
+                "apiSame: !!(window.__adbdcApiRef && window.__adbdcApiRef"
+                " === (window.pywebview && window.pywebview.api)),"
+                "apiFns: (window.pywebview && window.pywebview.api)"
+                " ? Object.keys(window.pywebview.api).length : 0,"
                 "stage: (window.__adbdcBootStage || ''),"
                 "err: (window.__adbdcLastError || ''),"
                 "chromeWebview: typeof (window.chrome && window.chrome.webview),"
                 "readyState: document.readyState})")
             _rlog.event("boot", "bridge_probe",
-                        result=str(raw or "")[:400])
+                        result=str(raw or "")[:500])
         except Exception as e:  # noqa: BLE001  探测失败本身就是证据
             _rlog.event("boot", "bridge_probe", level="WARNING",
                         message="evaluate_js 失败：" + str(e)[:300])

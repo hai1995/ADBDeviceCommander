@@ -1606,6 +1606,21 @@
   /* ---------------- 启动 ---------------- */
   function hasApi() { return !!(window.pywebview && window.pywebview.api); }
 
+  /* 取「此刻」的桥接对象，并同步刷新本地缓存。
+     pywebview 在 NavigationCompleted 时才注入桥接：先执行 api.js 建出
+     `window.pywebview.api = {}`，再由另一个线程执行 finish.js 把方法挂上去；
+     慢机器 / 受控环境下这两步之间可能被再次注入打断——后一次注入会用**全新
+     对象**替换 window.pywebview.api。前端若一直拿着第一次抓到的引用，就会对着
+     一个永远不再被填充的空对象调用，表现为 `api.mirror_probe is not a function`
+     `api.boot is not a function`，boot 一次都发不到后端，splash 转满 60 秒。
+     因此每次取用都从全局重新读一次，绝不让引用过期。 */
+  function liveApi() {
+    const live = window.pywebview && window.pywebview.api;
+    if (live) api = live;
+    window.__adbdcApiRef = api;   // 供后端 boot.bridge_probe 判读引用是否被替换
+    return api;
+  }
+
   /* 等待 pywebview 桥接就绪：pywebviewready 事件 + 200ms 轮询双保险，
      timeoutMs 内等不到即 resolve，由调用方决定下一步（不抛出、不卡死）。 */
   function waitForApi(timeoutMs) {
@@ -1627,7 +1642,9 @@
     return new Promise((resolve) => {
       const deadline = Date.now() + timeoutMs;
       const timer = setInterval(() => {
-        if (api && typeof api[name] === "function") {
+        // 每轮都取全局最新对象：桥接可能已被重新注入替换（见 liveApi）。
+        const cur = liveApi();
+        if (cur && typeof cur[name] === "function") {
           clearInterval(timer); resolve(true);
         } else if (Date.now() > deadline) {
           clearInterval(timer); resolve(false);
@@ -1658,7 +1675,7 @@
       if (!hasApi()) return;    // 确实没有桥接（如直接用浏览器打开），留在遮罩页
       els.overlay.classList.add("hidden");
     }
-    api = window.pywebview.api;
+    liveApi();
     window.__adbdcBootStage = "api";
     // 启动阶段留痕：桥接就绪、boot 调用开始/结果，都进后端运行日志。
     // 这是「启动慢 / 卡在 splash」类问题在**桥接可用但很慢**时的关键证据。
@@ -1689,7 +1706,8 @@
       await initSaveDirDefault();
       window.__adbdcBootStage = "boot-call";
       reportFrontend("info", "boot.call.begin");
-      const res = await callApi(api.boot());
+      // 调 boot 前再取一次最新对象：注入若在此前刚被替换，也能落到新对象上。
+      const res = await callApi(liveApi().boot());
       reportFrontend("info", "boot.call.result", {
         ok: !!(res && res.ok), replayed: !!(res && res.replayed),
         reason: (res && res.reason) || "",
@@ -1731,7 +1749,9 @@
     const pollOnce = async () => {
       let flooded = false;
       try {
-        const events = await callApi(api.take_events(), 0);   // 不超时：take_events 只是从 deque 取事件
+        // 每次轮询都重新取桥接对象：桥接被重新注入后，旧引用上的方法会全部失效。
+        const cur = liveApi();
+        const events = await callApi(cur.take_events(), 0);   // 不超时：take_events 只是从 deque 取事件
         flooded = !!(events && events.length >= 200);
         if (events && events.length) {
           if (pollMs !== 400) pollMs = 400;
@@ -1778,6 +1798,8 @@
 
   function onBooted(p) {
     booted = true;
+    // 桥接若在启动过程中被重新注入，这里把本地引用换成最新对象，后续调用不再失效。
+    liveApi();
     window.__adbdcBootStage = "booted";
     // 启动 splash 淡出：boot 成功即可收尾，transition 350ms 后自动隐藏。
     // 幂等——onBooted 在 boot() 重发路径也会走到（前端重载 / 超时重试），
@@ -1829,6 +1851,9 @@
     // 上面若恢复的就是默认页（或 key 失效），restoreMainTab 会提前返回、不经过
     // switchMainTab，指示器还没定位。这里兜底瞬时归位一次，确保首屏就有滑动层。
     moveTabSlider(false);
+    // 备用投屏能力探测：bindUI 那次可能发生在桥接方法挂上之前（见 liveApi），
+    // boot 完成后补一次，状态行才不会一直停在「未就绪」。
+    probeMirror();
     // ---- 以下两件改由「切到对应 tab 时才做」（见 prepareTab / TAB_PREPARE）----
     //
     // ① 按包过滤的下拉要打设备（pm list packages -3），1~3 秒。此前它在 boot
@@ -6338,9 +6363,14 @@
   /* 探测 scrcpy 与播放器各自的可用性，写进「备用投屏」的状态行 —— 用户点之前
      就能知道自己会落到哪一档，而不是点了才发现没装播放器。 */
   async function probeMirror() {
-    if (!hasApi()) { setMirrorState("", "未就绪"); return; }
+    const cur = liveApi();
+    // 启动早期 api 对象可能刚建出来、方法还没挂上（见 liveApi）：此时调用只会
+    // 抛 "not a function"。等 boot 完成后再补一次，不在这里制造未处理拒绝。
+    if (!cur || typeof cur.mirror_probe !== "function") {
+      setMirrorState("", "未就绪"); return;
+    }
     setMirrorState("", "检测中…");
-    const res = await callApi(api.mirror_probe());
+    const res = await callApi(cur.mirror_probe());
     if (!res) { setMirrorState("err", "检测失败：后端无响应"); return; }
     const sc = res.scrcpy || {}, pl = res.player || {};
     if (sc.ok) {
