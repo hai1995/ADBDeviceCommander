@@ -10201,4 +10201,26 @@ fallback）、perf/devinfo 解析（正则 + try/except）等兼容性关键区�
 相关前端用例全过：`upload_progress_style` 14、`file_upload_queue` 18、
 `file_transfer_control` 20、`file_upload_path` 40；全量前端套件见提交记录。
 
+---
+
+# 第 26 轮（元素审查空态收敛）
+
+## 改动
+
+- `frontend/index.html`：截图容器 `#ui-screen-inner` 初始即带 `ui-empty-mode`——无
+  `src` 的 `<img>` 不再被浏览器画成破图 + 一行 alt 文本；首次进入只保留居中的手机
+  示意图与引导文案。
+- `frontend/js/app.js`（`loadUiNotes`）：`ui_notes` 加载失败或返回空清单时，隐藏
+  整块「已知限制与后续优化切入点」并清空内容，不再显示「注意事项加载失败，稍后
+  可重试。」；只有拿到非空清单才展开该区块。同时补 `.catch`，桥接异常时同样收起。
+- `frontend/css/app.css`：`.ui-empty-figure` 补 `flex: 1`，空态示意图在预览区
+  真正居中（之前被空 img 挤到右侧）。
+- `tests/frontend/ui_feedback_fixes.test.cjs`：新增两条断言——首次打开不显示空
+  img、清单为空时整块注意事项不展示。
+
+## 验证
+
+`ui_feedback_fixes` 26 通过、`ui_inspector` 116 通过；全量前端套件见提交记录。
+
+
 

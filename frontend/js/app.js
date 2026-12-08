@@ -83,7 +83,7 @@
     uiPropGrid: $("ui-prop-grid"), uiXpath: $("ui-xpath"),
     uiXpathStrategy: $("ui-xpath-strategy"),
     uiCopyXpath: $("ui-copy-xpath"), uiCopyAttrs: $("ui-copy-attrs"),
-    uiNotesBody: $("ui-notes-body"),
+    uiNotesBody: $("ui-notes-body"), uiNotes: $("ui-notes"),
     // 无线调试（Wi-Fi ADB）
     btnWifi: $("btn-wifi"), wifiModal: $("wifi-modal"),
     wifiAddr: $("wifi-addr"), wifiConnect: $("wifi-connect"),
@@ -9652,14 +9652,20 @@
 
   function loadUiNotes() {
     if (!els.uiNotesBody || els.uiNotesBody.dataset.loaded === "1") return;
+    // 没有内容就不展示：加载失败 / 清单为空时把整块「已知限制」收起并清空，
+    // 不再显示「注意事项加载失败」这类占位文案（它本身就是一条冗余信息）。
+    const hideNotes = () => {
+      els.uiNotesBody.replaceChildren();
+      if (els.uiNotes) els.uiNotes.hidden = true;
+    };
     const p = api.ui_notes ? api.ui_notes() : Promise.resolve({ ok: false });
     callApi(p).then((res) => {
-      if (!res || !res.ok || !Array.isArray(res.notes)) {
-        els.uiNotesBody.innerHTML = '<div class="dim">注意事项加载失败，稍后可重试。</div>';
+      if (!res || !res.ok || !Array.isArray(res.notes) || !res.notes.length) {
+        hideNotes();
         return;
       }
       els.uiNotesBody.dataset.loaded = "1";
-      els.uiNotesBody.innerHTML = "";
+      els.uiNotesBody.replaceChildren();
       res.notes.forEach((n) => {
         const item = document.createElement("div");
         item.className = "ui-note-item" + (n.status === "done" ? " is-done" : "");
@@ -9691,7 +9697,8 @@
         }
         els.uiNotesBody.appendChild(item);
       });
-    });
+      if (els.uiNotes) els.uiNotes.hidden = false;
+    }).catch(hideNotes);
   }
 
   function syncUiAutoTimer() {

@@ -1846,7 +1846,7 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
 /* 元素审查空态占位图：没采集到截图时给一张设备示意 + 引导文案，
    取代原先干巴巴的一行「尚无截图」。复用 .ui-empty 的居中布局，这里只做
    纵向排列与图形尺寸；有真实截图后整个 #ui-screen-empty 由 hidden 隐藏。 */
-.ui-empty-figure { flex-direction: column; gap: 8px; }
+.ui-empty-figure { flex: 1; flex-direction: column; gap: 8px; }
 .ui-empty-art { display: block; width: 64px; height: auto; }
 .ui-empty-sub { font: 400 var(--fs-xs)/1.5 var(--font-mono); color: var(--faint); }
 /* 覆盖层接住点击（点画面定位元素）；框本身穿透，避免已画的框挡住内部子元素命中 */

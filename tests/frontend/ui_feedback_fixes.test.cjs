@@ -96,6 +96,11 @@ async function openUi(d) {
     const { d } = boot();
     await sleep(600);
     await openUi(d);
+    // 首次打开：截图区必须是纯占位态，不能把无 src 的 <img> 露出来（浏览器会画破图）。
+    ok(d.getElementById("ui-screen-inner").classList.contains("ui-empty-mode"),
+       "首次打开时截图区隐藏空 img（不显示破图）");
+    // 注意事项清单为空时不展示整块「已知限制」，也不留「加载失败」占位。
+    ok(d.getElementById("ui-notes").hidden, "注意事项清单为空时整块不展示");
     const cap = d.getElementById("ui-capture");
     cap.click();
     await waitFor(() => d.getElementById("ui-screen-img").getAttribute("src"), 4000, "截图 src 设置");

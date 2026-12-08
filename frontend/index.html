@@ -808,7 +808,7 @@
                     <span id="ui-screen-meta" class="dim ui-screen-meta"></span>
                   </div>
                   <div class="ui-screen" id="ui-screen">
-                    <div class="ui-screen-inner" id="ui-screen-inner">
+                    <div class="ui-screen-inner ui-empty-mode" id="ui-screen-inner">
                       <img id="ui-screen-img" alt="当前界面截图">
                       <div class="ui-overlay" id="ui-overlay" aria-hidden="true"></div>
                     </div>
@@ -853,12 +853,12 @@
                 </div>
               </div>
 
-              <!-- 已知限制 / 优化切入点（由后端 ui_notes() 透出，前端渲染） -->
-              <details class="ui-notes" id="ui-notes">
+              <!-- 已知限制 / 优化切入点（由后端 ui_notes() 透出，前端渲染）。
+                   默认隐藏：拿到非空清单后才展开；加载失败或清单为空时整块不展示，
+                   不给用户留一块「加载失败」的空占位。 -->
+              <details class="ui-notes" id="ui-notes" hidden>
                 <summary>已知限制与后续优化切入点（点开查看）</summary>
-                <div class="ui-notes-body" id="ui-notes-body">
-                  <div class="dim">加载中…</div>
-                </div>
+                <div class="ui-notes-body" id="ui-notes-body"></div>
               </details>
             </div>
           </div>
