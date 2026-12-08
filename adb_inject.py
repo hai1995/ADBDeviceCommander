@@ -84,15 +84,39 @@ _CMD_BOUNDARY = set("|;&({`\r\n")
 
 
 def _is_command_position(cmd: str, start: int) -> bool:
-    """判断 cmd[start:] 处的 adb 是否处于「命令起始位置」而非某个命令的参数。
+    r"""判断 cmd[start:] 处的 adb 是否处于「命令起始位置」而非某个命令的参数。
 
     从 start 往前跳过空白，看第一个非空白字符：
       * 没有（行首）→ 是命令位置；
       * 属于 _CMD_BOUNDARY（| ; & ( { ` 换行）→ 是命令位置；
         （&& / || 的末字符 & / | 已覆盖，无需单独处理）
       * 其它（如 `/IM ` 的 M）→ adb 是前一个命令的参数，不是命令本身。
+
+    额外处理**带路径的 adb**（`.\adb.exe`、`C:\platform-tools\adb.exe`、
+    `"C:\Program Files\...\adb.exe"`）：旧实现只看 adb 紧邻的前一个字符，
+    路径分隔符 `\\` / `/` 会让它误判成「参数位」，多设备下于是漏注 `-s`。
+    这里把整段路径回溯掉再判边界；`taskkill /IM C:/x/adb.exe` 这类参数位
+    仍会因回溯后落在单词 `IM` 上被判为「非命令位」。
     """
+    if start <= 0:
+        return True
+    head = cmd[:start]
+    # 在引号字符串内部：只有当整段引号字符串处于命令位时，里面的 adb 才是命令
+    for q in ('"', "'"):
+        if head.count(q) % 2 == 1:
+            return _is_command_position(cmd, head.rfind(q))
     i = start - 1
+    # 先回溯路径主体（不含空格；含空格的路径必须加引号，已在上面处理）
+    saw_sep = False
+    while i >= 0 and (cmd[i].isalnum() or cmd[i] in "\\/_.-~$:"):
+        if cmd[i] in "\\/":
+            saw_sep = True
+        i -= 1
+    if saw_sep:
+        if i >= 0 and cmd[i].isspace():
+            i -= 1
+        return i < 0 or cmd[i] in _CMD_BOUNDARY
+    # 无路径前缀：沿用「跳过空白看边界」
     while i >= 0 and cmd[i].isspace():
         i -= 1
     if i < 0:

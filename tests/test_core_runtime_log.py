@@ -8,6 +8,7 @@
   4. 文件日志按天分文件、单文件超限切片、只保留最近 N 个。
 """
 import logging
+import os
 
 import pytest
 
@@ -102,8 +103,27 @@ def test_daily_file_prunes_old_files(tmp_path):
     assert not (d / "runtime-2020-01-01.log").exists()
 
 
-def test_file_handler_survives_unwritable_dir(tmp_path, monkeypatch):
-    """目录不可写时 setup 不能抛：退回「仅内存」模式，业务照常。"""
+def test_setup_falls_back_when_log_dir_unwritable(tmp_path, monkeypatch):
+    """目录不可写（这里用「同名文件挡住目录」模拟）时必须换到临时目录。
+
+    回归：handler 构造期的 OSError 被内部吞掉、返回一个永远写不进去的
+    handler，导致回退逻辑从未生效——日志文件实际不存在，排障时「没有日志」。
+    """
+    blocker = tmp_path / "blocked"
+    blocker.write_text("not a dir", encoding="utf-8")
+    monkeypatch.setenv("ADBDC_LOG_DIR", str(blocker))
+    d = rl.setup(stderr=False)
+    assert d and d != str(blocker), "应回退到其它可写目录"
+    path = rl.current_file()
+    assert path and os.path.exists(path), "回退后必须真的能写文件"
+    rl.event("io", "probe")
+    assert "io.probe" in open(path, encoding="utf-8").read()
+    with __import__("contextlib").suppress(OSError):
+        os.remove(path)
+
+
+def test_setup_survives_unwritable_dir(tmp_path, monkeypatch):
+    """目录完全写不了时 setup 不能抛：退回「仅内存」模式，业务照常。"""
     monkeypatch.setenv("ADBDC_LOG_DIR", str(tmp_path / "blocked"))
 
     def _boom(*a, **kw):
@@ -177,6 +197,39 @@ def test_event_masks_secret_named_fields():
     assert "password=***" in text
     assert "token=***" in text
     assert "serial=S1" in text, "非凭据字段保持原样"
+
+
+def test_redact_masks_multitoken_credentials():
+    """Authorization / Cookie 的值是多段时，必须整段打码。
+
+    回归：按 key=value 只打掉第一段，`Authorization: Basic dXNlcjpwYXNz`
+    会把 base64 凭据原样留下；`Cookie: a=b; c=d` 同理。
+    """
+    assert rl.redact("Authorization: Basic dXNlcjpwYXNzd29yZA==") == \
+        "Authorization: ***"
+    assert rl.redact("Authorization: token abcdef123456") == "Authorization: ***"
+    assert rl.redact("Cookie: session=deadbeef; uid=7") == "Cookie: ***"
+    # 日志字段分隔符后面的正常字段不能被一起吃掉
+    out = rl.redact("Authorization: Bearer eyJhbGciOi.xx | ok=1")
+    assert "ok=1" in out and "eyJhbGciOi" not in out
+
+
+def test_redact_masks_json_style_and_suffixed_keys():
+    """JSON 引号键、access_token / client_secret 这类复合键也要打码。"""
+    out = rl.redact('{"password": "hunter2", "access_token": "abc123"}')
+    assert "hunter2" not in out and "abc123" not in out
+    assert '"password": "***"' in out
+    assert rl.redact("access_token=abc123") == "access_token=***"
+    assert rl.redact("client_secret=zzz") == "client_secret=***"
+    # 不能误伤 path / compatible 里的 "pat"
+    assert rl.redact("path=C:/Users/a") == "path=C:/Users/a"
+
+
+def test_fields_text_masks_suffixed_secret_keys():
+    text = rl._fields_text({"access_token": "abc", "client_secret": "zzz",
+                            "path": "C:/x", "compatible": "yes"})
+    assert "access_token=***" in text and "client_secret=***" in text
+    assert "path=C:/x" in text and "compatible=yes" in text
 
 
 def test_redact_truncates_long_values():

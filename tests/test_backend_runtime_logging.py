@@ -109,6 +109,22 @@ def test_frontend_report_logged_and_redacted(memlog):
     assert "source=app.js" in text
 
 
+def test_frontend_report_reserved_named_fields(memlog):
+    """extra 里与 event() 保留参数同名的键不能让整条上报抛 TypeError。
+
+    回归：前端传 {"level": ...} / {"message": ...} 时 `**fields` 重复关键字，
+    上报直接异常丢失，日志里连一条都看不到。
+    """
+    res = SettingsMixin().report_frontend_log(
+        "error", "带保留键的上报",
+        {"level": "debug", "message": "m", "scope": "s", "action": "a", "k": "v"})
+    assert res["ok"] is True
+    text = _read()
+    assert "frontend.report" in text
+    assert "x_level=debug" in text
+    assert "k=v" in text
+
+
 def test_frontend_report_dedup(memlog):
     m = SettingsMixin()
     assert m.report_frontend_log("error", "重复的上报文本")["ok"] is True

@@ -85,27 +85,44 @@ _file_handler = None
 # 的结尾切掉，导致前缀正则匹配不上，反而把前半段明文写进日志。
 # ---------------------------------------------------------------------------
 _SECRET_ASSIGN = re.compile(
-    r"(?i)\b(token|pat|password|passwd|pwd|secret|api[_-]?key|authorization)"
-    r"(\s*[:=]\s*)([^\s,;]+)",
+    r"(?i)([\"']?)\b(token|pat|password|passwd|pwd|secret|access[_-]?token|"
+    r"refresh[_-]?token|client[_-]?secret|secret[_-]?key|api[_-]?key|"
+    r"authorization|cookie)\1(\s*[:=]\s*)([\"']?)([^\s,;\"']+)",
 )
+# 值本身是多段（`Authorization: Basic xxx`、`Cookie: a=b; c=d`）时，按 key=value
+# 只打掉第一段会留下后半截凭据。这类头部整段打码，直到行尾或日志字段分隔符 `|`。
+_AUTH_LINE = re.compile(
+    r"(?i)\b(authorization|proxy-authorization|cookie|set-cookie|x-api-key)"
+    r"\s*:\s*[^\r\n|]+")
 _GHP_TOKEN = re.compile(r"\bghp_[A-Za-z0-9]{20,}")
 _GHU_TOKEN = re.compile(r"\bghu_[A-Za-z0-9]{20,}")
 _GITHUB_PAT = re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}")
 _BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-]+")
 # 字段名本身就是凭据（如 event(..., password=xxx)）：redact() 只处理「文本里
 # 出现的 key=value」，单独一个值 "hunter2" 看不出是密码，必须按键名兜住。
+# 用「分词边界」而不是 match：access_token / client_secret 这类复合名要能命中，
+# 但 path / compatible 里的 "pat" 不能误伤。
 _SECRET_KEY = re.compile(
-    r"(?i)^(token|pat|password|passwd|pwd|secret|api[_-]?key|authorization)$")
+    r"(?i)(^|[_-])(token|secret|password|passwd|pwd|pat|api[_-]?key|"
+    r"authorization|cookie)($|[_-])")
 
 
 def _mask_assignment(match):
     """字段赋值打码；已打码过的 Bearer 保留上下文，不重复叠 ***。"""
-    key, sep, val = match.group(1), match.group(2), match.group(3)
+    q1, key, sep, q2, val = match.groups()
     if val in ("***", "Bearer", "bearer"):
         return match.group(0)
     if val.lower().startswith("bearer"):
-        return key + sep + "Bearer ***"
-    return key + sep + "***"
+        return q1 + key + q1 + sep + q2 + "Bearer ***"
+    return q1 + key + q1 + sep + q2 + "***"
+
+
+def _mask_auth_line(match):
+    name = match.group(1)
+    # Bearer 保留协议名，其余（Basic / token / Cookie 值）整段打码
+    if "bearer" in match.group(0).lower():
+        return name + ": Bearer ***"
+    return name + ": ***"
 
 
 def redact(value, limit=_FIELD_LIMIT):
@@ -119,6 +136,9 @@ def redact(value, limit=_FIELD_LIMIT):
         text = str(value)
     except Exception:  # noqa: BLE001  日志里连 __str__ 都可能炸，必须兜住
         text = "<unprintable {}>".format(type(value).__name__)
+    # 整行凭据头先打码：Basic / token / Cookie 这类值有多段，按 key=value
+    # 只会打掉第一段，后半截仍是明文。
+    text = _AUTH_LINE.sub(_mask_auth_line, text)
     # Bearer 必须先于字段赋值：否则 "Authorization: Bearer xxx" 会先被
     # 赋值规则截成 "Authorization: ***"，丢掉 Bearer 这个上下文。
     text = _BEARER.sub("Bearer ***", text)
@@ -379,6 +399,12 @@ def _open_file_handler(fmt, level, keep):
             fh = _DailyFileHandler(d, keep=keep)
         except Exception:  # noqa: BLE001  该目录不可用，换下一个
             continue
+        # 构造期 OSError 被 handler 内部吞掉了（写日志不能抛），所以必须看
+        # 它有没有真的打开文件；否则会把一个永远写不进去的 handler 挂上去，
+        # 「回退临时目录」也永远不会发生。
+        if not fh.current_path:
+            fh.close()
+            continue
         fh.setLevel(level)
         fh.setFormatter(fmt)
         return fh
@@ -417,7 +443,7 @@ def _fields_text(fields):
         if v is None:
             continue
         key_text = redact(k, 64)
-        if _SECRET_KEY.match(str(k).strip()):
+        if _SECRET_KEY.search(str(k).strip()):
             parts.append(f"{key_text}=***")
         else:
             parts.append(f"{key_text}={redact(v)}")

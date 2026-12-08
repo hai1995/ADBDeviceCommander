@@ -102,6 +102,17 @@ def _rejects_p_flag(reason):
         "unknown switch", "not support"))
 
 
+def _download_base(remote):
+    """取下载落地文件名；远端是当前/上级目录时返回空串，由调用方拒绝。
+
+    `/sdcard/..` 这类路径若照常落盘：`os.path.basename("..")` 得到 ".."，
+    target 变成保存目录的父目录 —— 它必然「已存在」，最终会把父目录当成
+    「下载成功」返回，甚至在改名阶段去动父目录。
+    """
+    base = os.path.basename(str(remote or "").rstrip("/")) or safe_name(remote)
+    return "" if base in (".", "..") else base
+
+
 def _parse_push_progress(text):
     """从一段 adb push/pull 输出里取最后一个百分比（0~100），没有则 None。
 
@@ -318,6 +329,11 @@ class FileService:
         return r.returncode == 0, _err_text(r)
 
     def rename(self, serial, old, new):
+        # 目标已存在时拒绝：裸 `mv` 会静默覆盖同名文件；若目标是同名目录，
+        # 还会把源文件「移进目录里」——用户改完名字发现原文件没了。
+        chk = self._shell(serial, ["stat", "-c", "%s", shq(new)], timeout=3)
+        if chk.returncode == 0:
+            return False, "目标名称已存在，请换一个名字"
         r = self._shell(serial, ["mv", shq(old), shq(new)], timeout=20)
         return r.returncode == 0, _err_text(r)
 
@@ -478,7 +494,9 @@ class FileService:
             self.unregister_transfer(task_id)
 
     def download(self, serial, remote, local_dir):
-        base = os.path.basename(remote.rstrip("/")) or safe_name(remote)
+        base = _download_base(remote)
+        if not base:
+            return None, "无法下载：远端路径指向了当前/上级目录"
         target = os.path.join(local_dir, base)
         # adb pull 由 adb.exe 落盘，它**不认** \\?\ 前缀（见 core/longpath）：
         # 目标路径超过 260 字符时 adb 只会甩一句含糊的英文错误，文件还不会
@@ -529,7 +547,9 @@ class FileService:
         回调 progress(pct)。register_transfer 登记进程 + 落地文件，取消时杀进程
         并删除半成品；worker 收尾用 is_cancelled 区分「已取消」与「失败」。
         """
-        base = os.path.basename(remote.rstrip("/")) or safe_name(remote)
+        base = _download_base(remote)
+        if not base:
+            return None, "无法下载：远端路径指向了当前/上级目录"
         target = os.path.join(local_dir, base)
         if is_too_long(target):
             return None, explain_long_path(target)
@@ -557,11 +577,17 @@ class FileService:
                         os.remove(long_path(p))
 
         # 老版本 adb 不认 -p：先照常试，若明确是参数被拒则去掉 -p 重来。
+        # cancel 时要删的只有「本次新产生」的半成品；下载前就存在的同名文件
+        # 绝不能交给 cancel_transfer 删（旧实现把两处路径无条件都传进去，
+        # 用户取消一次下载就把保存目录里原有的同名文件删了）。
+        cancel_paths = tuple(p for p in (raw_local, safe_local)
+                             if p not in pre_existing)
         for with_p in (True, False):
             cancelled, rejected, reason, last = self._pull_once(
                 serial, remote, local_dir, progress, timeout, idle_timeout,
-                task_id, (raw_local, safe_local), with_p,
-                preserve_cancel=(with_p is False))
+                task_id, cancel_paths, with_p,
+                preserve_cancel=(with_p is False),
+                probe=(raw_local, safe_local))
             if cancelled:
                 return None, "已取消"
             if reason is None:      # 成功
@@ -582,7 +608,7 @@ class FileService:
 
     def _pull_once(self, serial, remote, local_dir, progress, timeout,
                    idle_timeout, task_id, cleanup, with_p=True,
-                   preserve_cancel=False):
+                   preserve_cancel=False, probe=None):
         """执行一次 adb pull；返回 (cancelled, rejected_p, reason, last_pct)。
 
         reason 为 None 表示成功；rejected_p 为真表示老 adb 不认 -p（可重试）。
@@ -637,9 +663,11 @@ class FileService:
         reader.start()
         deadline = time.monotonic() + (timeout or 600)
         idle_limit = idle_timeout or 60
-        # 分母取设备端源文件大小（一次 adb stat）；本地落地文件 = cleanup[0]（原名）。
+        # 分母取设备端源文件大小（一次 adb stat）；进度探针用「原名」落地文件，
+        # 与 cancel 时删除的 cleanup 列表分开：后者可能为空（两个名字都是
+        # 下载前就存在的旧文件），不能拿来当探针。
         total = self._remote_file_size(serial, remote) or 0
-        local_path = cleanup[0] if cleanup else None
+        local_path = (probe or cleanup or (None,))[0]
         try:
             while True:
                 if task_id and self.is_cancelled(task_id):

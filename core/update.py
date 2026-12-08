@@ -22,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+from urllib.parse import urlsplit
 
 from core import runtime_log as _rlog
 
@@ -223,9 +224,17 @@ def normalize(payload) -> dict:
 
 
 def _host(url: str) -> str:
-    """从 URL 里取主机名（错误提示里只提域名，不甩整条链接）。"""
-    m = re.match(r"^[a-zA-Z][\w+.-]*://([^/?#]+)", url or "")
-    return m.group(1) if m else (url or "更新源")
+    """从 URL 里取主机名（错误提示里只提域名，不甩整条链接）。
+
+    必须剥掉 userinfo：`https://user:pass@host/` 若不处理，整段
+    `user:pass@host` 会进错误提示与运行日志，等于把内网源凭据写进日志
+    （redact 只认 `key=value` 形态，认不出 URL 里的 Basic 凭据）。
+    """
+    try:
+        host = urlsplit(url or "").hostname
+    except ValueError:
+        host = None
+    return host or (url or "更新源")
 
 
 def _ip_literal_of(host: str):

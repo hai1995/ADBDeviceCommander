@@ -930,6 +930,27 @@ def get_pref(key, default=None):
     return default if v is None else v
 
 
+def _config_io_unreadable() -> bool:
+    """config.json 存在、但因 IO 原因读不出（被独占 / 权限 / 磁盘错误）。
+
+    必须和「内容损坏」区分开：损坏的 JSON 用户重新保存一次就能修好；
+    而 IO 读失败时 ``load_prefs()`` 只会返回 ``{}``，若照常合并 patch 再整块
+    写回，等于把用户其余配置全部抹掉（实测 save_dir / wifi_port / keep_input
+    一起丢）。这种时候宁可本次保存失败，也不能覆盖。
+    """
+    try:
+        lp = long_path(prefs_path())
+        if not os.path.exists(lp):
+            return False
+        with open(lp, encoding="utf-8-sig") as f:
+            f.read()
+    except UnicodeDecodeError:
+        return False       # 内容坏（编码/JSON）：走原有「重置为默认」路径
+    except OSError:
+        return True
+    return False
+
+
 def save_prefs_checked(patch: dict):
     """合并写入偏好，返回 (合并后的完整 dict, 是否真的落盘)。
 
@@ -952,6 +973,9 @@ def save_prefs_checked(patch: dict):
         # 位置互不干扰；拿不到锁（只读目录 / 极端竞争超时）时降级无锁继续，
         # 与引入本机制前行为一致，绝不因配置写入把界面挂死。
         with exclusive_file_lock(lock_path_for(prefs_path())):
+            if _config_io_unreadable():
+                # 读不出就不能写：此刻 load_prefs() 返回 {}，合并后会整块覆盖。
+                return load_prefs(), False
             prefs = load_prefs()
             prefs.update(clean_patch)
             return prefs, bool(_atomic_write(prefs))

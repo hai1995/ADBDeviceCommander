@@ -340,3 +340,23 @@ def test_merge_detects_interactive_shell_with_quoted_serial():
     merged = merge_adb_shell_commands_detailed(cmds)
     assert len(merged) == 1
     assert merged[0][0] == "adb -s 'x y' shell 'cd /log; ls'"
+
+
+# ---------------------------------------------------------------------------
+# 带路径的 adb（.\adb.exe / C:\...\adb.exe）：也必须注入 -s
+# 回归：旧实现只看 adb 紧邻字符，路径分隔符被当成「参数位」，多设备下漏注。
+# ---------------------------------------------------------------------------
+def test_path_form_adb_gets_serial():
+    assert transform(r".\adb.exe shell date", "S1") == \
+        r".\adb.exe -s S1 shell date"
+    assert transform(r"C:\platform-tools\adb.exe shell", "S1") == \
+        r"C:\platform-tools\adb.exe -s S1 shell"
+    assert transform(r"cd C:\tools && .\adb.exe shell", "S1") == \
+        r"cd C:\tools && .\adb.exe -s S1 shell"
+
+
+def test_path_form_adb_as_argument_not_injected():
+    # 作为别的命令的参数（进程名 / 字符串字面量）时绝不能注入
+    assert transform(r"taskkill /F /IM C:\platform-tools\adb.exe", "S1") == \
+        r"taskkill /F /IM C:\platform-tools\adb.exe"
+    assert transform(r'echo "C:\x\adb.exe"', "S1") == r'echo "C:\x\adb.exe"'

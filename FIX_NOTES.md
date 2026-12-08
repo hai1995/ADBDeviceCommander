@@ -10094,3 +10094,52 @@ fallback）、perf/devinfo 解析（正则 + try/except）等兼容性关键区�
 ## 验证
 
 前端 128 个测试文件全过（`cmd_tab_complete` 29 条），ruff / pyflakes 无变化。
+
+---
+
+# 第 23 轮（三路并行审计：日志脱敏 / 命令会话 / 文件操作 / 配置 / 更新源）
+
+## 已修复（均附回归用例）
+
+1. **运行日志脱敏漏洞**（core/runtime_log.py）
+   - `Authorization: Basic <b64>` / `Authorization: token x` / `Cookie: ...` 的值
+     是多段，旧规则只打掉第一段，凭据后半截明文落盘 → 改为整段打码（Bearer 保留协议名）。
+   - `"password": "xxx"`（JSON 引号键）、`access_token=`、`client_secret=` 不匹配 → 已覆盖。
+   - 字段名匹配由「全等」改为分词匹配，`event(access_token=...)` 也会打码；同时避开
+     `path` / `compatible` 里 "pat" 的误伤。
+2. **日志目录不可写时「回退临时目录」从未生效**（core/runtime_log.py）：handler 内部
+   吞掉 OSError 后仍被挂上，`current_file()` 为空、每条日志重试建目录。现在看
+   `current_path` 是否为空，空则换下一候选。
+3. **前端日志上报遇保留键整条丢失**（backend/controllers/settings.py）：extra 里含
+   `level` / `message` 时 `**fields` 抛 TypeError。保留键统一加 `x_` 前缀。
+4. **更新源 URL 里的 user:pass 泄漏**（core/update.py `_host`）：改用
+   `urlsplit().hostname`，错误提示与日志只留域名。
+5. **取消下载会删掉用户原有同名文件**（backend/file_service.py）：cancel 清理列表
+   只含本次新产生的路径；进度探针与清理路径解耦。
+6. **远端 `/sdcard/..` 被当成下载成功**：新增 `_download_base`，当前/上级目录直接拒绝，
+   避免把保存目录的父目录当成品（甚至改名动到父目录）。
+7. **重命名静默覆盖**（file_service.rename）：目标已存在先拒绝，不再裸 `mv`。
+8. **base64 上传固定 120s 超时**（controllers/file.py）：改按文件大小计算
+   `push_timeout_for(...)`，大文件不再被误判超时。
+9. **config.json 读失败被当成空配置并整块覆盖**（core/prefs.py）：区分「内容坏」与
+   「IO 读不出」，后者拒绝保存（返回 wrote=False，设置页有明确提示）。
+10. **命令超时只写 0x03、实际不终止**（core/shell.py）：重定向 stdin 的 PowerShell 不把
+    0x03 当 Ctrl-C，命令继续占着会话，表现为「一条超时后每条都超时」。超时改走
+    `kill()`（与「停止」同路径），下一条命令自动重建会话。
+11. **带路径的 adb 漏注 `-s`**（adb_inject.py）：`.\adb.exe` / `C:\tools\adb.exe` /
+    引号包裹的绝对路径被判成「参数位」，多设备下不注入。改为回溯整段路径再判边界；
+    `taskkill /IM ...\adb.exe` 等参数位仍不注入。
+
+## 审计中确认、但本轮不动的已知问题（风险/收益待评估）
+
+- `run(interactive=True)` 写入后不探测子 shell 是否已退出，`adb shell` 立即失败时
+  交互态可能不复位（需等设备端/reader 信号，改动面较大）。
+- `kill()` 与「已排队命令」的竞态（排队命令可能写进将死进程）。
+- 点击计数只回写 `primary_command_path()`，命令库来自 tsp.json 时计数不落盘。
+- `view()` 在 `head -c` 不可用的老设备上回退整段 `cat`，超大文件可能吃满内存。
+- 自动/手动「检查更新」在 busy 释放与时间戳写入之间仍有毫秒级窗口（改动会与现有
+  测试契约冲突，暂缓）。
+
+## 验证
+
+`ruff` / `pyflakes` 全绿；全量 pytest **2029 passed / 1 skipped**（新增 17 条回归用例）。

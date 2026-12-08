@@ -502,3 +502,11 @@ def test_check_translates_unsafe_redirect_to_error(monkeypatch):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_host_strips_userinfo():
+    """错误提示里的主机名不能带 URL 里的 user:pass 凭据。"""
+    from core.update import _host
+    assert _host("https://user:pass@example.com/x") == "example.com"
+    assert _host("https://example.com:8443/x") == "example.com"
+    assert _host("") == "更新源"

@@ -1174,3 +1174,69 @@ def test_upload_stream_flood_output_still_parses_latest_progress(monkeypatch):
         "S", "/tmp/a", "/sdcard/a", progress=seen.append)
     assert (ok, err) == (True, ""), err
     assert 77 in seen, "刷屏后的最新进度仍须解析到：%r" % seen
+
+
+# ---------------------------------------------------------------------------
+# 下载边界回归
+# ---------------------------------------------------------------------------
+def test_download_rejects_dot_current_and_parent(tmp_path):
+    """远端是 /sdcard/.. 或 /sdcard/. 时不能当成「下载成功」。
+
+    旧实现 basename 得到 ".."，落地目标变成保存目录的父目录（必然存在），
+    finalize 会把父目录当成品返回，甚至在改名阶段去动它。
+    """
+    svc = FileService()
+    for remote in ("/sdcard/..", "/sdcard/."):
+        path, err = svc.download_stream("S1", remote, str(tmp_path), task_id=None)
+        assert path is None and "上级目录" in err, (remote, path, err)
+        path, err = svc.download("S1", remote, str(tmp_path))
+        assert path is None and "上级目录" in err, (remote, path, err)
+
+
+def test_cancel_cleanup_excludes_preexisting_file(tmp_path, monkeypatch):
+    """取消下载只能删本次产生的半成品，不能删用户原有的同名文件。"""
+    keep = tmp_path / "a.txt"
+    keep.write_text("old-content", encoding="utf-8")
+    svc = FileService()
+    seen = {}
+
+    def fake_pull(serial, remote, local_dir, progress, timeout, idle_timeout,
+                  task_id, cleanup, with_p=True, preserve_cancel=False,
+                  probe=None):
+        seen["cleanup"] = cleanup
+        return True, False, "已取消", 0
+
+    monkeypatch.setattr(svc, "_pull_once", fake_pull)
+    path, err = svc.download_stream("S1", "/sdcard/a.txt", str(tmp_path),
+                                    task_id=None)
+    assert path is None and err == "已取消"
+    assert seen["cleanup"] == (), "已存在的同名文件不能进 cancel 清理列表"
+    assert keep.read_text(encoding="utf-8") == "old-content"
+
+
+def test_rename_refuses_existing_target(monkeypatch):
+    """目标已存在时必须拒绝，裸 mv 会静默覆盖（或把文件移进同名目录）。"""
+    calls = []
+
+    def fake_shell(self, serial, args, timeout=30):
+        calls.append(list(args))
+        return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    monkeypatch.setattr(FileService, "_shell", fake_shell)
+    ok, err = FileService().rename("S", "/a", "/b")
+    assert ok is False and "已存在" in err
+    assert not any(a[0] == "mv" for a in calls), "目标存在时不能执行 mv"
+
+
+def test_rename_moves_when_target_absent(monkeypatch):
+    calls = []
+
+    def fake_shell(self, serial, args, timeout=30):
+        calls.append(list(args))
+        rc = 1 if args[0] == "stat" else 0
+        return type("R", (), {"returncode": rc, "stdout": "", "stderr": ""})()
+
+    monkeypatch.setattr(FileService, "_shell", fake_shell)
+    ok, err = FileService().rename("S", "/a", "/b")
+    assert ok is True and err == ""
+    assert any(a[0] == "mv" for a in calls)

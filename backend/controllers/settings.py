@@ -377,10 +377,17 @@ class SettingsMixin:
             _FRONTEND_LOG_LAST[key] = now
             if len(_FRONTEND_LOG_LAST) > 500:
                 _FRONTEND_LOG_LAST.clear()
+        # 键名与 event() 的保留参数冲突（level/message/scope/action）时，
+        # `**fields` 会抛 TypeError 让整条上报丢失（前端还以为是网络问题）。
+        # 加前缀保留信息，而不是干脆丢掉。
+        reserved = ("level", "message", "scope", "action", "src")
         fields = {}
         if isinstance(extra, dict):
             for k in list(extra)[:10]:
-                fields[_rlog.redact(k, 40)] = _rlog.redact(extra[k], limit=120)
+                key = _rlog.redact(k, 40)
+                if key in reserved or key.startswith("x_"):
+                    key = "x_" + key
+                fields[key] = _rlog.redact(extra[k], limit=120)
         _rlog.event("frontend", "report", level=lv, message=text, **fields)
         return {"ok": True}
 

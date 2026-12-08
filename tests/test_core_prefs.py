@@ -1051,3 +1051,28 @@ def test_auto_open_prefs_default_off_and_roundtrip(tmp_path, monkeypatch):
     # 非法字符串回退默认（BOOL_KEYS 的防错约定）
     prefs.save_prefs({"auto_open_dir": "true"})
     assert prefs.load_prefs().get("auto_open_dir", False) is False
+
+
+def test_save_refuses_overwrite_when_config_unreadable(monkeypatch, tmp_path):
+    """config.json 存在但 IO 读不出时，保存必须失败而不是整块覆盖。
+
+    回归：读失败被当成「没有配置」，load_prefs() 返回 {}，合并 patch 后
+    _atomic_write 把用户其余配置全部抹掉（save_dir / wifi_port / keep_input 全丢）。
+    """
+    p = _patch_path(monkeypatch, tmp_path)
+    tmp_path.joinpath("config.json").write_text(
+        '{"save_dir": "D:\\\\shots"}', encoding="utf-8")
+    real_open = open
+
+    def fake_open(path, *a, **kw):
+        if str(path) == p:
+            raise PermissionError("locked by another process")
+        return real_open(path, *a, **kw)
+
+    with monkeypatch.context() as mp:
+        mp.setattr("builtins.open", fake_open)
+        merged, wrote = prefs.save_prefs_checked({"adb_dir": "D:/pt"})
+    assert wrote is False, "读不出配置时不能报告保存成功"
+    assert "adb_dir" not in merged
+    data = json.loads(tmp_path.joinpath("config.json").read_text(encoding="utf-8"))
+    assert data.get("save_dir") == "D:\\shots", "用户原有配置被覆盖了"

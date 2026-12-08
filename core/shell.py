@@ -320,13 +320,12 @@ class ShellSession:
                     break
                 self.last_error = "命令执行超过 {} 秒，已自动终止".format(timeout)
                 self._emit("⏱ {}。".format(self.last_error), "err")
-                # timeout 到了：温和中止当前命令，不 kill 整个会话。
-                # 发 Ctrl-C 尝试终止 PowerShell 里的当前脚本，会话本身继续存活——
-                # 后续命令不需要重新拉起 PowerShell。
+                # 超时必须真的终止：powershell 从重定向 stdin 读脚本时，0x03
+                # 不是控制台 Ctrl-C，命令会继续占着会话，后续命令全排在它后面
+                # —— 表现为「一条命令超时后，之后每条命令都超时」。
+                # 与「停止」走同一条路径：杀掉会话，下一条命令自动重建。
                 self._abort.set()
-                with contextlib.suppress(Exception):
-                    self.proc.stdin.write("\x03\n")
-                    self.proc.stdin.flush()
+                self.kill()
                 break
             time.sleep(0.05)
         try:

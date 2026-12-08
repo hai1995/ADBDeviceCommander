@@ -112,6 +112,10 @@ def test_timeout_returns_false_instead_of_hanging(sess):
 def test_session_recovers_after_timeout(sess):
     """超时会把会话杀掉，下一次 run 必须自动重连——否则一次超时就废掉全局。"""
     assert sess.run("sleep 5", timeout=1) is False
+    # 超时必须真的终止旧进程：PowerShell 从重定向 stdin 读脚本时 0x03 不是
+    # Ctrl-C，旧实现只写 \x03 → 命令继续跑、后续命令全排在它后面。
+    sess.proc.wait(timeout=3)
+    assert sess.proc.poll() is not None, "超时后旧会话进程必须已退出"
     assert sess.run("echo back", timeout=5) is True
     assert "back" in sess.out_lines
 

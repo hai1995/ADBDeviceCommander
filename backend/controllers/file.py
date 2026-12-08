@@ -507,6 +507,7 @@ class FileMixin:
                                             "uploading", percent=pct)
                 ok, err = self.file_svc.upload_stream(
                     serial, tmp, remote, progress=on_pct,
+                    timeout=push_timeout_for(path_getsize(tmp)),
                     task_id=task_id, cleanup=(tmp,))
             else:
                 ok, err = self.file_svc.upload(serial, tmp, remote)
