@@ -11,11 +11,19 @@ core.runtime_log —— 运行期细粒度日志（排查用户现场问题的�
   * 录屏 / 抓包 / 下载中途断了，事后只知道「没成功」，不知道哪一步、什么参数；
   * 前端 JS 抛错，WebView2 控制台无人可见，界面只是「点着没反应」。
 
-本模块把「运行过程中发生了什么」按统一格式记录在**进程内存的环形缓冲**里
-（不再在程序目录旁生成 ``logs/`` 目录、不写任何日志文件——用户反馈程序目录
-旁多出一个 logs 文件夹观感差，且日志本质是临时排障数据，程序关闭即随进程
-消失；崩溃兜底仍由 main.py 的 ``crash_*.log`` 负责，与本模块无关）。
-用户在「设置 → 配置 → 运行日志」点「查看日志」即可把缓冲内容读出来复制发回。
+本模块把「运行过程中发生了什么」按统一格式记进两处：
+
+  1. **进程内存的环形缓冲**（``_MEM``，最近 ``_MAX_RECORDS`` 行）——设置页
+     「查看日志」直接读它，界面内即可复制发回，无需找文件；
+  2. **按天切分的日志文件**——写到用户目录（Windows 为
+     ``%LOCALAPPDATA%\\ADBDeviceCommander\\logs``），每天一个
+     ``runtime-YYYY-MM-DD.log``，单文件写满再切分，只保留最近
+     ``_KEEP_DAYS`` 个文件。这是「程序卡在启动页 / 运行中异常退出」这类
+     事后才反馈的问题的唯一证据：内存缓冲随进程消失，而文件留得下来。
+
+刻意**不放在程序目录旁**：程序可能被放在只读目录（企业分发、受管目录），
+且用户反馈程序旁多出一个 logs 文件夹观感差。用户把日志目录里的文件发回
+即可完成现场排障。崩溃兜底仍由 main.py 的 ``crash_*.log`` 负责。
 
 设计约束（很重要，改动时别破坏）：
 
@@ -26,12 +34,16 @@ core.runtime_log —— 运行期细粒度日志（排查用户现场问题的�
      虽然只存内存，但用户会把日志原文复制发出去，脱敏标准与落盘时代完全一致。
   3. **幂等**。多次 setup（源码运行 + 单测 + pywebview 重载）不会重复挂 handler，
      也不会把上一份缓冲清掉（setup 只在首次初始化时清空）。
-  4. **不依赖本项目其它模块**。放在 core/ 最底层，main.py 可以在 import
-     backend/core 业务模块之前就调用它；反过来不 import 它会造成循环依赖。
+  4. **只依赖 core.longpath 这个叶子模块**。放在 core/ 最底层，main.py 可以在
+     import backend/core 业务模块之前就调用它；反过来不 import 它会造成循环依赖。
+     日志文件同样可能落在超长目录（用户目录被重定向到深路径），写盘必须走
+     `long_path()`，否则 Windows 上会静默丢日志。
 
 对外 API
 --------
-``setup()``        初始化（重复调用安全）；不再返回文件路径（返回 None）。
+``setup()``        初始化（重复调用安全）；返回日志目录（无文件日志时为 None）。
+``log_dir()``      日志落盘目录（不改配置即可用；ADBDC_LOG_DIR 可覆盖）。
+``current_file()`` 当前正在写的日志文件绝对路径（界面展示用）。
 ``recent(limit)``  读取环形缓冲里最近的日志行（默认全部，旧→新）。
 ``count()``        当前缓冲里的行数。
 ``event()``        记一条结构化事件：``scope.action | key=value ...``。
@@ -49,9 +61,14 @@ import time
 import uuid
 from collections import deque
 
+from core.longpath import long_path
+
 _LOG_LEVEL_ENV = "ADBDC_LOG_LEVEL"
+_LOG_DIR_ENV = "ADBDC_LOG_DIR"   # 覆盖落盘目录（测试 / 排障时指向别处）
 _MAX_RECORDS = 2000              # 环形缓冲行数上限：够还原「出问题前在做什么」，
 _FIELD_LIMIT = 240               # 单字段值上限：命令回显 / base64 不能刷屏
+_KEEP_DAYS = 7                   # 日志文件保留个数（按天，含当天切片）
+_MAX_FILE_BYTES = 32 << 20       # 单个日志文件上限：一天写满 32MB 就切下一片
 _SESSION = uuid.uuid4().hex[:8]  # 同一次运行一个短 id，方便对齐多次启动的日志
 
 # 进程内共享的环形缓冲：deque 只在尾部 append / 头部淘汰，单条 append 在
@@ -60,6 +77,7 @@ _MEM = deque(maxlen=_MAX_RECORDS)
 
 _INIT_LOCK = threading.Lock()
 _logger = None
+_file_handler = None
 
 
 # ---------------------------------------------------------------------------
@@ -74,6 +92,10 @@ _GHP_TOKEN = re.compile(r"\bghp_[A-Za-z0-9]{20,}")
 _GHU_TOKEN = re.compile(r"\bghu_[A-Za-z0-9]{20,}")
 _GITHUB_PAT = re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}")
 _BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-]+")
+# 字段名本身就是凭据（如 event(..., password=xxx)）：redact() 只处理「文本里
+# 出现的 key=value」，单独一个值 "hunter2" 看不出是密码，必须按键名兜住。
+_SECRET_KEY = re.compile(
+    r"(?i)^(token|pat|password|passwd|pwd|secret|api[_-]?key|authorization)$")
 
 
 def _mask_assignment(match):
@@ -119,13 +141,157 @@ class _SessionFilter(logging.Filter):
 
 
 class _MemoryHandler(logging.Handler):
-    """把格式化后的日志行追加进进程内环形缓冲（_MEM），永不写盘。"""
+    """把格式化后的日志行追加进进程内环形缓冲（_MEM）。"""
 
     def emit(self, record):
         try:
             _MEM.append(self.format(record))
         except Exception:  # noqa: BLE001, S110  单条格式化失败直接丢弃
             pass
+
+
+def log_dir():
+    """运行日志的落盘目录（跟随系统用户目录，不污染程序目录）。
+
+    Windows：``%LOCALAPPDATA%\\ADBDeviceCommander\\logs``；其它平台：
+    ``$XDG_STATE_HOME/adbdc/logs``（缺省 ``~/.local/state/adbdc/logs``）。
+    环境变量 ``ADBDC_LOG_DIR`` 优先（单测隔离 / 现场临时改目录用）。
+    """
+    override = (os.environ.get(_LOG_DIR_ENV) or "").strip()
+    if override:
+        return override
+    if sys.platform.startswith("win"):
+        base = (os.environ.get("LOCALAPPDATA") or "").strip() \
+            or os.path.expanduser("~")
+        return os.path.join(base, "ADBDeviceCommander", "logs")
+    base = (os.environ.get("XDG_STATE_HOME") or "").strip() \
+        or os.path.join(os.path.expanduser("~"), ".local", "state")
+    return os.path.join(base, "adbdc", "logs")
+
+
+class _DailyFileHandler(logging.Handler):
+    """按天分文件、单文件超限再切片的日志 handler。
+
+    文件名 ``runtime-YYYY-MM-DD.log``；同一天超过 ``max_bytes`` 后切出
+    ``runtime-YYYY-MM-DD-2.log``、``-3``…，切片序号写在文件名里。
+    启动 / 每次切片时清理旧文件，只保留最近 ``keep`` 个（含切片），
+    因此磁盘占用上限 ≈ ``keep`` × ``max_bytes``。
+
+    为什么不直接用 ``TimedRotatingFileHandler``：它不支持「同一天写满再切」
+    （``maxBytes`` 与 ``when`` 互斥），且跨天后是改名旧文件而不是直接写新
+    文件——改名在 Windows 上碰到目标已存在会失败，反而把日志写丢。
+    """
+
+    def __init__(self, directory, keep=_KEEP_DAYS,
+                 max_bytes=_MAX_FILE_BYTES):
+        super().__init__()
+        self._dir = directory
+        self._keep = max(1, int(keep))
+        self._max = max(64 << 10, int(max_bytes))
+        self._stream = None
+        self._day = ""
+        self._part = 1
+        self._size = 0
+        self._path = ""
+        self._ensure_open()
+
+    @property
+    def current_path(self):
+        return self._path
+
+    @staticmethod
+    def _today():
+        return time.strftime("%Y-%m-%d")
+
+    def _part_path(self, day, part):
+        name = (f"runtime-{day}.log" if part <= 1
+                else f"runtime-{day}-{part}.log")
+        return os.path.join(self._dir, name)
+
+    def _ensure_open(self):
+        """确保 stream 指向「今天」的文件；跨天 / 首次 / 打开失败都走这里。"""
+        day = self._today()
+        if self._stream is not None and day == self._day:
+            return True
+        self._close_stream()
+        self._day = day
+        self._part = 1
+        return self._open_from(self._part)
+
+    def _open_from(self, start_part):
+        """从 start_part 起找一个「未写满」的文件打开，成功返回 True。"""
+        for part in range(max(1, start_part), max(1, start_part) + 100):
+            path = self._part_path(self._day, part)
+            try:
+                os.makedirs(long_path(self._dir), exist_ok=True)
+                stream = open(long_path(path), "a", encoding="utf-8",
+                              errors="backslashreplace")
+                size = stream.tell()
+            except OSError:
+                return False
+            if size >= self._max:
+                with contextlib.suppress(Exception):
+                    stream.close()
+                continue
+            self._stream = stream
+            self._part = part
+            self._size = size
+            self._path = path
+            self._prune()
+            return True
+        return False
+
+    def _close_stream(self):
+        if self._stream is not None:
+            with contextlib.suppress(Exception):
+                self._stream.flush()
+                self._stream.close()
+            self._stream = None
+
+    def _prune(self):
+        """只保留最近 keep 个日志文件（按修改时间），删不掉就跳过。"""
+        try:
+            names = [n for n in os.listdir(long_path(self._dir))
+                     if n.startswith("runtime-") and n.endswith(".log")]
+            if len(names) <= self._keep:
+                return
+            paths = []
+            for n in names:
+                p = os.path.join(self._dir, n)
+                with contextlib.suppress(OSError):
+                    paths.append((os.path.getmtime(long_path(p)), p))
+            paths.sort()
+            for _, p in paths[:max(0, len(paths) - self._keep)]:
+                with contextlib.suppress(OSError):
+                    os.remove(long_path(p))
+        except OSError:
+            pass
+
+    def emit(self, record):
+        try:
+            if not self._ensure_open():
+                return
+            msg = self.format(record) + "\n"
+            size = len(msg.encode("utf-8", "backslashreplace"))
+            if self._size + size > self._max:
+                self._close_stream()
+                self._part += 1
+                if not self._open_from(self._part):
+                    return
+            self._stream.write(msg)
+            self._stream.flush()
+            self._size += size
+        except Exception:  # noqa: BLE001, S110  写日志失败绝不能把业务搞崩
+            pass
+
+    def flush(self):
+        if self._stream is not None:
+            with contextlib.suppress(Exception):
+                self._stream.flush()
+
+    def close(self):
+        self._close_stream()
+        super().close()
 
 
 def _level_from_env(default=logging.INFO):
@@ -140,18 +306,25 @@ def _level_from_env(default=logging.INFO):
     }.get(raw, default)
 
 
-def setup(level=None, stderr=True):
-    """初始化运行日志（内存环形缓冲），重复调用安全。
+def setup(level=None, stderr=True, log_file=True, keep=_KEEP_DAYS):
+    """初始化运行日志（内存环形缓冲 + 按天切分的日志文件），重复调用安全。
 
     ``stderr`` 默认 True：源码运行时控制台能看到同样的内容；--windowed 打包
-    没有控制台，写入 stderr 的句柄无效但 logging 会吞掉，不影响内存缓冲。
+    没有控制台，写入 stderr 的句柄无效但 logging 会吞掉，不影响其它出口。
+
+    ``log_file=False`` 只保留内存缓冲（单测里不需要落盘时用）。
+    返回日志目录；文件日志不可用（目录建不出来）时返回 None。
     """
-    global _logger
+    global _logger, _file_handler
     with _INIT_LOCK:
         if _logger is not None:
-            return None
+            return (_file_handler._dir if _file_handler is not None else None)
+        lv = level if isinstance(level, int) else _level_from_env()
         logger = logging.getLogger("adbdc.runtime")
-        logger.setLevel(level if isinstance(level, int) else _level_from_env())
+        # logger 自身放到最宽，可见范围交给各 handler 的 level 决定：
+        # 内存 / 终端按 lv，文件按 lv —— 这样调 ADBDC_LOG_LEVEL=DEBUG 时
+        # 只影响输出通道，不需要重建 logger。
+        logger.setLevel(min(lv, logging.DEBUG))
         logger.propagate = False  # 不冒泡到 root，避免第三方库basicConfig改级别
         logger.addFilter(_SessionFilter())
         fmt = logging.Formatter(
@@ -160,22 +333,62 @@ def setup(level=None, stderr=True):
         # 首次初始化才清空缓冲：单测 / pywebview 重载反复 setup 时保留现场。
         _MEM.clear()
         handler = _MemoryHandler()
+        handler.setLevel(lv)
         handler.setFormatter(fmt)
         logger.addHandler(handler)
+
+        log_path = ""
+        if log_file:
+            fh = _open_file_handler(fmt, lv, keep)
+            if fh is not None:
+                _file_handler = fh
+                log_path = fh.current_path
+                logger.addHandler(fh)
+
         if stderr:
             try:
                 sh = logging.StreamHandler(sys.stderr)
+                sh.setLevel(lv)
                 sh.setFormatter(fmt)
                 logger.addHandler(sh)
             except Exception:  # noqa: BLE001, S110  没有 stderr 时静默跳过
                 pass
         _logger = logger
-        event("runtime", "started", mode="memory",
+        event("runtime", "started", mode=("memory+file" if log_path else "memory"),
               session=_SESSION, pid=os.getpid(), platform=sys.platform,
               frozen=bool(getattr(sys, "frozen", False)),
-              max_records=_MAX_RECORDS,
-              level=logging.getLevelName(logger.level))
-        return None
+              max_records=_MAX_RECORDS, log_file=log_path or "",
+              level=logging.getLevelName(lv))
+        return _file_handler._dir if _file_handler is not None else None
+
+
+def _open_file_handler(fmt, level, keep):
+    """建按天切分的文件 handler：用户目录不可写时回退临时目录，再不行就放弃。
+
+    文件日志是排障刚需（内存缓冲随进程消失），所以这里多做一次回退；
+    仍失败也绝不抛，只是退化成「仅内存」模式，业务完全不受影响。
+    """
+    candidates = [log_dir()]
+    with contextlib.suppress(Exception):
+        import tempfile
+        candidates.append(os.path.join(tempfile.gettempdir(),
+                                       "ADBDeviceCommander-logs"))
+    for d in candidates:
+        try:
+            os.makedirs(long_path(d), exist_ok=True)
+            fh = _DailyFileHandler(d, keep=keep)
+        except Exception:  # noqa: BLE001  该目录不可用，换下一个
+            continue
+        fh.setLevel(level)
+        fh.setFormatter(fmt)
+        return fh
+    return None
+
+
+def current_file():
+    """当前正在写的日志文件绝对路径（还没写盘 / 未初始化时为空串）。"""
+    fh = _file_handler
+    return (fh.current_path if fh is not None else "") or ""
 
 
 def recent(limit=None):
@@ -194,12 +407,20 @@ def count():
 
 
 def _fields_text(fields):
-    """拼 ``key=value`` 字段串；键名也过一遍脱敏，防调用方把 token 当 key。"""
+    """拼 ``key=value`` 字段串；键名也过一遍脱敏，防调用方把 token 当 key。
+
+    键名命中凭据名单（password / token …）时值整段打码：值单独看只是
+    ``hunter2`` 这样的普通文本，靠 redact 的正则识别不出来。
+    """
     parts = []
     for k, v in fields.items():
         if v is None:
             continue
-        parts.append(f"{redact(k, 64)}={redact(v)}")
+        key_text = redact(k, 64)
+        if _SECRET_KEY.match(str(k).strip()):
+            parts.append(f"{key_text}=***")
+        else:
+            parts.append(f"{key_text}={redact(v)}")
     return " ".join(parts)
 
 
@@ -304,10 +525,12 @@ def shutdown():
     注意：不清空 _MEM —— shutdown 后 recent() 仍能读到最后的内容，
     方便测试断言与退出前的最后诊断。
     """
-    global _logger
+    global _logger, _file_handler
     with _INIT_LOCK:
         if _logger is not None:
-            event("runtime", "stopped", mode="memory", buffered=len(_MEM))
+            event("runtime", "stopped",
+                  mode=("memory+file" if _file_handler is not None else "memory"),
+                  buffered=len(_MEM))
             for h in list(_logger.handlers):
                 with contextlib.suppress(Exception):
                     h.flush()
@@ -315,3 +538,4 @@ def shutdown():
                     h.close()
                 _logger.removeHandler(h)
         _logger = None
+        _file_handler = None

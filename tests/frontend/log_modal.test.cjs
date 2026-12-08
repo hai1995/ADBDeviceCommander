@@ -1,10 +1,11 @@
-/* jsdom 前端行为测试：运行日志改为程序内存记录
-   1) 配置页「运行日志」行不再提供「打开目录」，按钮改「查看日志」，
-      路径位显示「程序内存 · 本次运行 N 条」；
+/* jsdom 前端行为测试：运行日志（内存缓冲 + 按天文件）
+   1) 配置页「运行日志」行提供「查看日志」与「打开目录」，路径位显示
+      「日志文件 · 今日 N 条」，悬停可见当天文件完整路径；
    2) 日志弹窗（复用状态弹窗骨架）存在且默认隐藏；
    3) 点「查看日志」拉 runtime_log_recent 渲染行、更新提示、滚到底部；
    4) 复制按钮把全文写进剪贴板；点遮罩关闭弹窗；
-   5) 后端无日志时显示占位行。 */
+   5) 点「打开目录」用 runtime_log_info 返回的 dir 调 open_save_dir；
+   6) 后端无日志时显示占位行。 */
 const fs = require("fs");
 const path = require("path");
 const { JSDOM } = require("jsdom");
@@ -53,12 +54,18 @@ function boot(opts) {
     devices: [{ serial: "S1", model: "Pixel", state: "device", ok: true, checked: true }],
     logCount: 42,
     logLines: LOG_LINES,
+    logDir: "C:\\Users\\alice\\AppData\\Local\\ADBDeviceCommander\\logs",
   }, opts);
+  const openedDirs = [];
   w.pywebview = {
     api: new Proxy({}, {
       get(t, k) {
         if (k === "then") return undefined;
         return function () {
+          if (k === "open_save_dir") {
+            openedDirs.push(arguments[0]);
+            return Promise.resolve({ ok: true });
+          }
           if (k === "boot") return Promise.resolve({ version: "v", warnings: [], commands: [], adb: "adb" });
           if (k === "take_events") {
             evRound++;
@@ -69,7 +76,11 @@ function boot(opts) {
             return Promise.resolve(queue.splice(0, queue.length));
           }
           if (k === "runtime_log_info") {
-            return Promise.resolve({ ok: true, mode: "memory", count: state.logCount, max: 2000 });
+            return Promise.resolve({
+              ok: true, mode: "memory+file", count: state.logCount, max: 2000,
+              dir: state.logDir, file: state.logDir + "\\runtime-2026-12-08.log",
+              keep: 7,
+            });
           }
           if (k === "runtime_log_recent") {
             logRecentCalls++;
@@ -89,7 +100,7 @@ function boot(opts) {
     });
   } catch (e) {}
   w.eval(js);
-  return { w, d: w.document, written, calls: () => logRecentCalls };
+  return { w, d: w.document, written, calls: () => logRecentCalls, openedDirs };
 }
 
 async function openConfig(d) {
@@ -101,19 +112,27 @@ async function openConfig(d) {
 (async () => {
   console.log("=== 运行日志内存化测试 ===");
 
-  // ---- 1. 配置页运行日志行：按钮改「查看日志」，路径位显示内存信息 ----
+  // ---- 1. 配置页运行日志行：两个按钮 + 文件信息 ----
   {
-    const { d } = boot();
+    const { d, openedDirs } = boot();
     await sleep(500);
     await openConfig(d);
     const btn = d.getElementById("about-log-open");
     ok(!!btn, "「查看日志」按钮存在");
     ok(btn.textContent.indexOf("查看日志") !== -1, "按钮文案为「查看日志」");
-    ok(btn.textContent.indexOf("打开目录") === -1, "不再提供「打开目录」入口");
-    const shown = await waitFor(() => /程序内存/.test(d.getElementById("about-log-path").textContent), 3000, "路径位显示内存信息");
-    ok(shown, "路径位显示「程序内存 · 本次运行 N 条」: " + d.getElementById("about-log-path").textContent);
+    const dirBtn = d.getElementById("about-log-dir");
+    ok(!!dirBtn, "「打开目录」按钮存在");
+    ok(dirBtn.textContent.indexOf("打开目录") !== -1, "按钮文案为「打开目录」");
+    const shown = await waitFor(() => /日志文件/.test(d.getElementById("about-log-path").textContent), 3000, "路径位显示文件信息");
+    ok(shown, "路径位显示「日志文件 · 今日 N 条」: " + d.getElementById("about-log-path").textContent);
     ok(/42/.test(d.getElementById("about-log-path").textContent), "行数来自 runtime_log_info.count");
+    ok(/runtime-2026-12-08\.log/.test(d.getElementById("about-log-path").title), "悬停显示当天文件路径");
     ok(!d.getElementById("log-modal").classList.contains("hidden") === false, "日志弹窗默认隐藏");
+    // 点「打开目录」→ 用后端返回的 dir 调 open_save_dir
+    dirBtn.click();
+    await sleep(120);
+    ok(openedDirs.length === 1, "点「打开目录」调用了 open_save_dir");
+    ok(/ADBDeviceCommander[\\/]+logs$/.test(openedDirs[0] || ""), "打开的是日志目录而非程序目录: " + openedDirs[0]);
   }
 
   // ---- 2. 弹窗骨架齐全 ----

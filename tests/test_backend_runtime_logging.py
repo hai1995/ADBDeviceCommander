@@ -6,8 +6,8 @@
   * 全局错误：面向用户的 err/alert 状态自动记录且节流；
   * 前端上报 / 内存日志查看入口：让「界面没反应」也能在缓冲里找到证据。
 
-日志全部记录在进程内存的环形缓冲（core.runtime_log，不再落盘生成 logs
-目录），断言统一读 rl.recent()。
+日志同时记录在进程内存的环形缓冲（core.runtime_log）与按天切分的日志文件，
+断言统一读 rl.recent()（文件写入由 test_core_runtime_log 覆盖）。
 """
 import logging
 
@@ -122,14 +122,16 @@ def _settings_mixin():
     return m
 
 
-def test_runtime_log_info_reports_memory_mode(memlog):
-    """关于页展示入口：返回内存模式与当前缓冲行数，不再返回路径 / 目录。"""
+def test_runtime_log_info_reports_memory_and_file(memlog):
+    """配置页展示入口：返回缓冲行数 + 日志目录 / 当前文件（供「打开目录」）。"""
     info = _settings_mixin().runtime_log_info()
     assert info["ok"] is True
-    assert info["mode"] == "memory"
+    assert info["mode"] == "memory+file"
     assert info["count"] == memlog.count() > 0
     assert info["max"] == memlog._MAX_RECORDS
-    assert "path" not in info and "dir" not in info
+    assert info["dir"] == memlog.log_dir()
+    assert info["file"] == memlog.current_file()
+    assert info["keep"] == memlog._KEEP_DAYS
 
 
 def test_runtime_log_recent_returns_lines_and_text(memlog):

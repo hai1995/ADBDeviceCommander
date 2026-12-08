@@ -10012,3 +10012,54 @@ fallback）、perf/devinfo 解析（正则 + try/except）等兼容性关键区�
   `start-server` 且仍推 `adb_info`；server 不在时照常拉起；TCP 探测对真实监听端口
   返回 True、关闭后 False、非法端口回落不抛。
 - 全量 Python **2006 passed / 1 skipped**；pyflakes 干净；ruff 全绿。
+
+---
+
+# 第 21 轮（运行日志恢复落盘：按天分片 + 启动期细粒度埋点）
+
+## 触发
+
+用户现场：v2026.1208.0111 在部分电脑上「启动页一直转圈进不去」。拿到的
+`runtime.log` 停在 `dom_loaded`，之后**没有任何记录**——但因为第 20 轮把运行
+日志整体改成了进程内存环形缓冲，这份日志本身也是旧文件，无法回答「卡在桥接
+还是卡在 boot」。结论：运行日志不能只存内存，尤其是启动期与异常退出的现场。
+
+## 改动
+
+1. `core/runtime_log.py`
+   - 恢复文件落盘，并改为**按天分文件**：`runtime-YYYY-MM-DD.log`，写在
+     `%LOCALAPPDATA%\ADBDeviceCommander\logs`（其它平台 `$XDG_STATE_HOME`），
+     不再污染程序目录；目录不可写时自动回退系统临时目录，仍失败则退化为
+     仅内存，业务零影响。
+   - 单文件超过 32MB 自动切片（`-2.log` / `-3.log`…），只保留最近 7 个文件，
+     磁盘占用有上限；切片不依赖 `TimedRotatingFileHandler`（它不支持按大小切，
+     跨天改名在 Windows 上还可能失败）。
+   - 内存环形缓冲保留：设置页「查看日志」仍读它。
+   - 写盘全部走 `long_path()`（用户目录可能落在超长路径下，否则 Windows 静默丢日志）。
+   - 安全修复：字段名本身是凭据（`event(..., password=xxx)`）时值整段打码——
+     之前只有「文本里出现 key=value」才会被 redact 命中，单个值 `hunter2`
+     会明文落盘。
+   - `setup(log_file=False)` 可只开内存（单测用）；`current_file()` 暴露当天文件路径。
+2. `backend/controllers/settings.py`：`runtime_log_info` 返回 `dir / file / keep`；
+   新增 `open_log_dir`（复用 `open_save_dir` 打开日志目录）。
+3. 前端：配置页「运行日志」行新增「打开目录」，路径位显示「日志文件 · 今日 N 条」，
+   悬停可见当天文件完整路径；文案从「程序内存、关闭即清空」改为按天落盘说明。
+4. 细粒度埋点
+   - `main.py`：启动即记环境指纹（exe / 是否打包 / Python / 平台 / cwd /
+     程序目录 / 日志目录与文件 / WebView2 版本 / 命令行）与控制台编码；
+     窗口关闭、GUI 初始化失败均落日志；`dom_loaded` 后 60 秒看门狗——
+     前端仍未调 `boot()` 就记 `boot.frontend_stuck`（WARN）。
+   - `backend/controllers/base.py`：`boot()` 记 `boot.begin` / `session_ok`
+     （含建会话耗时）/ `booted_pushed`，把「boot 卡在建会话」与「前端没调 boot」
+     区分开。
+   - 前端：桥接就绪、`boot` 调用开始 / 结果（含 replayed / reason）上报后端日志。
+
+## 验证与守卫
+
+- 新增 `tests/test_core_runtime_log.py` 的 5 条：按天文件名 / `log_file=False`
+  不落盘 / 超限切片 / 只保留最近 N 个 / 目录不可写不抛；新增凭据字段打码断言。
+- 更新 `tests/test_backend_runtime_logging.py`（mode 与 dir/file/keep）、
+  `tests/frontend/log_modal.test.cjs`（两个按钮 + 打开目录调用）。
+- `tests/conftest.py` 用 `ADBDC_LOG_DIR` 把测试日志重定向到 `tmp_path`，
+  绝不写开发机 / CI 的用户目录。
+- 全量 Python **2016 passed / 1 skipped**；前端 128 个测试文件全过；ruff / pyflakes 干净。

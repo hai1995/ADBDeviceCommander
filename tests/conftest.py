@@ -35,6 +35,17 @@ from backend.controllers import (
 
 
 @pytest.fixture(autouse=True)
+def _isolate_runtime_log_dir(monkeypatch, tmp_path):
+    """运行日志的落盘目录重定向到临时目录。
+
+    core.runtime_log 现在会按天写日志文件（真实路径在用户目录）。测试若
+    顺着默认路径写，会污染开发机 / CI 的用户目录，也看不清用例自己写了
+    什么。ADBDC_LOG_DIR 是 core.runtime_log 的正式覆盖入口。
+    """
+    monkeypatch.setenv("ADBDC_LOG_DIR", str(tmp_path / "_runtime_logs"))
+
+
+@pytest.fixture(autouse=True)
 def _stub_logcat_uptime_probe(monkeypatch):
     """单元测试默认不真调 adb 探设备开机时长。
 

@@ -192,6 +192,7 @@
     aboutCmdTimeout: $("about-cmd-timeout"),
     aboutConfigPath: $("about-config-path"),
     aboutLogPath: $("about-log-path"), aboutLogOpen: $("about-log-open"),
+    aboutLogDir: $("about-log-dir"),
     // 配置页（设置 tab）：全局保存目录 + 自动打开总闸
     configDir: $("config-dir"), configDirPick: $("config-dir-pick"),
     configDirOpen: $("config-dir-open"),
@@ -285,6 +286,7 @@
   // 存一份是因为「分步加载」把部分恢复动作推迟到了切 tab 时才做
   // （见 TAB_PREPARE），那时 booted 载荷早已不在作用域里。
   let bootSettings = null;
+  let logDirPath = "";              // 运行日志文件所在目录（「打开目录」用）
   let lcSerial = null;              // 当前 logcat 监控设备
   let lcRunning = false;            // 是否正在监控（监控中不自动切设备）
   // 丢弃开关：点了停止（或设备被移除强停）后，总线上还在途的 append 事件
@@ -1629,6 +1631,9 @@
       els.overlay.classList.add("hidden");
     }
     api = window.pywebview.api;
+    // 启动阶段留痕：桥接就绪、boot 调用开始/结果，都进后端运行日志。
+    // 这是「启动慢 / 卡在 splash」类问题在**桥接可用但很慢**时的关键证据。
+    reportFrontend("info", "boot.bridge_ready", { hasApi: true });
     // 全局 JS 异常 / 未处理 Promise 拒绝：界面「点了没反应」时唯一的证据来源。
     // 只装一次，且只上报、不改变默认处理（浏览器控制台仍可看到）。
     window.addEventListener("error", (e) => {
@@ -1653,7 +1658,12 @@
          TypeError 把 start() 整个中断（同样是永久「连接中…」），先等它出现。 */
       await waitForApiMethod("boot", 8000);
       await initSaveDirDefault();
+      reportFrontend("info", "boot.call.begin");
       const res = await callApi(api.boot());
+      reportFrontend("info", "boot.call.result", {
+        ok: !!(res && res.ok), replayed: !!(res && res.replayed),
+        reason: (res && res.reason) || "",
+      });
       if (res && res.ok === false && res.reason === "shutting_down") {
         setPill("已退出", "err");
       } else if (!res) {
@@ -9700,9 +9710,15 @@
     _runtimeLogInfoLoaded = true;
     const res = await callApi(api.runtime_log_info());
     if (res && res.ok) {
-      els.aboutLogPath.textContent = `程序内存 · 本次运行 ${res.count} 条`;
-      els.aboutLogPath.title = "运行日志记录在程序内存的环形缓冲里（保留最近 "
-        + res.max + " 行），不在程序目录旁生成 logs 目录";
+      // 展示「今天记了多少条」+ 悬停看当天文件完整路径；用户真正要发回的是
+      // 磁盘上的文件（程序崩了内存缓冲就没了），所以路径必须能看到。
+      els.aboutLogPath.textContent = res.file
+        ? `日志文件 · 今日 ${res.count} 条`
+        : `程序内存 · 本次运行 ${res.count} 条`;
+      els.aboutLogPath.title = res.file
+        ? `${res.file}\n（按天分文件，保留最近 ${res.keep || 7} 个）`
+        : "运行日志（未启用文件日志）";
+      logDirPath = (res && res.dir) || "";
     } else {
       els.aboutLogPath.textContent = "程序内存";
     }
@@ -11820,10 +11836,23 @@
         callApi(api.open_save_dir(dir));
       });
     }
-    // 关于页「运行日志→查看日志」：日志在程序内存（环形缓冲），弹窗拉取
-    // 最近若干行供用户框选 / 复制发回，不再打开 logs 目录（已取消）。
+    // 关于页「运行日志→查看日志」：弹窗拉取最近若干行供用户框选 / 复制，
+    // 同时日志另有按天切分的文件落盘（程序异常退出后仍可取证的证据）。
     if (els.aboutLogOpen) {
       els.aboutLogOpen.addEventListener("click", () => { void openLogModal(); });
+    }
+    // 「打开目录」：直达日志文件所在目录，用户把当天文件发回即可。
+    if (els.aboutLogDir) {
+      els.aboutLogDir.addEventListener("click", () => {
+        if (logDirPath) { callApi(api.open_save_dir(logDirPath)); return; }
+        // 还没拿到目录（信息未加载完）：现查一次再打开，避免点了没反应。
+        void (async () => {
+          const res = await callApi(api.runtime_log_info());
+          logDirPath = (res && res.dir) || "";
+          if (logDirPath) callApi(api.open_save_dir(logDirPath));
+          else pushStatus("warn", "⚠ 运行日志目录未知，无法打开");
+        })();
+      });
     }
     // ---- 关于页 adb 多路径下拉 ----
     // 切换 / 增删都由后端统一入口处理：select 会「杀旧 server → 生效新 → 回测 → 刷设备」。

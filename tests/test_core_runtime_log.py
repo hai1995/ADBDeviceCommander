@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
 """core.runtime_log —— 运行日志基础设施守卫测试。
 
-重点守住三条不能退让的底线：
+重点守住四条不能退让的底线：
   1. 记日志永远不能把业务抛崩（__str__ 失败 / 格式化失败都要吞）；
   2. 凭据（token / password）不能进日志，连 traceback 里也不能；
-  3. setup 幂等 + 全程内存环形缓冲：**不创建任何目录 / 文件**
-     （用户反馈程序目录旁多出 logs 文件夹观感差，已整体取消落盘）。
+  3. setup 幂等 + 内存环形缓冲始终可用；
+  4. 文件日志按天分文件、单文件超限切片、只保留最近 N 个。
 """
 import logging
 
@@ -15,8 +15,9 @@ from core import runtime_log as rl
 
 
 @pytest.fixture(autouse=True)
-def _isolated_log():
-    """每个用例独占一份日志状态，不污染其它测试的模块单例。"""
+def _isolated_log(tmp_path, monkeypatch):
+    """每个用例独占一份日志状态与落盘目录，不污染其它测试的模块单例。"""
+    monkeypatch.setenv("ADBDC_LOG_DIR", str(tmp_path / "logs"))
     rl.shutdown()
     yield
     rl.shutdown()
@@ -40,16 +41,77 @@ def test_setup_is_idempotent():
     assert any("boot.second" in ln for ln in lines)
 
 
-def test_setup_creates_no_dirs_or_files(tmp_path):
-    """核心回归：日志只存内存，不在程序目录创建 logs 目录或 runtime.log。"""
-    before = set(tmp_path.iterdir())
-    rl.setup(stderr=False)
+def test_setup_writes_daily_log_file(tmp_path):
+    """文件日志：写到 ADBDC_LOG_DIR 指定的目录，按天命名，内容与内存一致。"""
+    log_dir = tmp_path / "logs"
+    assert rl.setup(stderr=False) == str(log_dir)
     rl.event("io", "probe", path=str(tmp_path))
     rl.error("io", RuntimeError("x"))
-    after = set(tmp_path.iterdir())
-    assert before == after, "setup / 记日志不得创建任何文件"
-    assert not (tmp_path / "logs").exists()
-    # 真正的价值断言：内容确实进了内存缓冲
+    files = list(log_dir.glob("runtime-*.log"))
+    assert len(files) == 1, "当天只应有一个日志文件: {}".format(files)
+    assert files[0].name.startswith("runtime-") and files[0].name.endswith(".log")
+    assert rl.current_file() == str(files[0])
+    content = files[0].read_text(encoding="utf-8")
+    assert "io.probe" in content
+    assert "io.error" in content
+    # 内存缓冲内容也在（两条通道互不影响）
+    assert "io.probe" in _text()
+
+
+def test_setup_without_file_keeps_memory_only(tmp_path):
+    """log_file=False：只记内存，不创建任何文件（单测 / 无盘环境用）。"""
+    log_dir = tmp_path / "logs"
+    rl.setup(stderr=False, log_file=False)
+    rl.event("io", "probe")
+    assert not log_dir.exists()
+    assert rl.current_file() == ""
+    assert "io.probe" in _text()
+
+
+def test_daily_file_rolls_over_by_size(tmp_path):
+    """单文件写满即切片：序号进文件名，旧片仍在（可事后拼接）。"""
+    d = tmp_path / "logs"
+    fh = rl._DailyFileHandler(str(d), keep=50, max_bytes=64 << 10)
+    fh.setFormatter(logging.Formatter("%(message)s"))
+    rec = logging.LogRecord("t", logging.INFO, __file__, 1,
+                            "x" * 1000, None, None)
+    for _ in range(200):
+        fh.emit(rec)
+    fh.close()
+    files = sorted(p.name for p in d.glob("runtime-*.log"))
+    assert len(files) >= 2, "超过 64KB 后应切出第二个文件: {}".format(files)
+    # 首片是不带序号的名字，后续片带 -2 / -3 …
+    assert any(name.endswith("-2.log") for name in files)
+
+
+def test_daily_file_prunes_old_files(tmp_path):
+    """只保留最近 keep 个文件：更早的日志自动清理，磁盘占用有上限。"""
+    d = tmp_path / "logs"
+    d.mkdir()
+    for i in range(1, 6):
+        (d / "runtime-2020-01-0{}.log".format(i)).write_text("old", encoding="utf-8")
+    import os
+    for i in range(1, 6):
+        os.utime(d / "runtime-2020-01-0{}.log".format(i), (1e9 + i, 1e9 + i))
+    fh = rl._DailyFileHandler(str(d), keep=3)
+    fh.setFormatter(logging.Formatter("%(message)s"))
+    fh.emit(logging.LogRecord("t", logging.INFO, __file__, 1, "new", None, None))
+    fh.close()
+    files = sorted(p.name for p in d.glob("runtime-*.log"))
+    assert len(files) == 3, "应只保留最近 3 个文件: {}".format(files)
+    assert not (d / "runtime-2020-01-01.log").exists()
+
+
+def test_file_handler_survives_unwritable_dir(tmp_path, monkeypatch):
+    """目录不可写时 setup 不能抛：退回「仅内存」模式，业务照常。"""
+    monkeypatch.setenv("ADBDC_LOG_DIR", str(tmp_path / "blocked"))
+
+    def _boom(*a, **kw):
+        raise OSError("denied")
+
+    monkeypatch.setattr(rl.os, "makedirs", _boom)
+    assert rl.setup(stderr=False) is None
+    rl.event("io", "probe")
     assert "io.probe" in _text()
 
 
@@ -103,6 +165,18 @@ def test_redact_masks_secrets_but_keeps_paths():
     assert "Bearer ***" in rl.redact("Authorization: Bearer abc.def")
     # 路径是排障关键信息，不能被误伤
     assert rl.redact(r"C:\Users\alice\Documents\out") == r"C:\Users\alice\Documents\out"
+
+
+def test_event_masks_secret_named_fields():
+    """字段名就是凭据时整段打码：password=hunter2 不能以明文落盘。"""
+    rl.setup(stderr=False)
+    rl.event("login", "try", password="hunter2", token="abc123", serial="S1")
+    text = _text()
+    assert "hunter2" not in text
+    assert "abc123" not in text
+    assert "password=***" in text
+    assert "token=***" in text
+    assert "serial=S1" in text, "非凭据字段保持原样"
 
 
 def test_redact_truncates_long_values():

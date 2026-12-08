@@ -1150,15 +1150,18 @@
               程序会自动改用默认目录并提示，文件里的原值保持不变。
             </div>
             <div class="about-row adb-cfg"><span>运行日志</span>
-              <b id="about-log-path" class="cfg-path" title="运行日志记录在程序内存（环形缓冲），不再在程序目录旁生成 logs 目录">—</b>
+              <b id="about-log-path" class="cfg-path" title="运行日志按天写入用户目录下的日志文件，程序关闭后仍保留">—</b>
               <button id="about-log-open" class="btn tiny" type="button" data-icon="folder"
-                      title="查看程序内存中记录的最近运行日志，可复制发回排查">查看日志</button>
+                      title="查看最近运行日志（内存缓冲），可复制发回排查">查看日志</button>
+              <button id="about-log-dir" class="btn tiny" type="button" data-icon="folder"
+                      title="打开日志文件所在目录（按天分文件，保留最近 7 个），把文件发回即可定位问题">打开目录</button>
             </div>
             <div class="about-note">
               运行日志记录启动各阶段、每次操作的结果与耗时、被程序主动降级 / 拒绝的动作，
-              以及界面抛出的异常——全部保存在程序内存的环形缓冲里（保留最近 2000 行，
-              不在程序目录生成 logs 目录，程序关闭即清空）。反馈问题时点「查看日志」
-              把内容复制发回即可；未捕获异常仍会另存 <code>crash_*.log</code>。
+              以及界面抛出的异常。日志同时写入<b>按天切分的文件</b>（位于用户目录下的
+              <code>ADBDeviceCommander\logs</code>，每天一个文件、单文件写满自动分片、
+              只保留最近 7 个），程序异常退出后仍可取证；「查看日志」展示本次运行的内存缓冲。
+              反馈问题时点「打开目录」把当天的日志文件发回即可。
             </div>
           </div>
         </div>

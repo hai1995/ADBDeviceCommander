@@ -36,7 +36,7 @@ _rlog.setup(stderr=not getattr(sys, "frozen", False))
 import contextlib
 
 from backend.controller import WebApi
-from core.constants import PROJECT_ROOT, unique_path
+from core.constants import PROJECT_ROOT, program_dir, unique_path
 from core.envcheck import (
     WEBVIEW2_CLIENT_GUID,
     WEBVIEW2_DOWNLOAD_URL,
@@ -742,6 +742,44 @@ def _report_gui_init_failure(exc):
         _show_native_error("ADB 设备指令台 · 启动失败", lines)
 
 
+def _log_startup_env():
+    """把「哪台机器、什么环境、日志落在哪」一次性写进运行日志。
+
+    现场排障第一步永远是确认这些：是否打包、程序目录在哪、WebView2 版本、
+    日志文件实际写到了哪里（目录不可写时会回退到临时目录）。这些信息一旦
+    缺失，「用户那边启动不了」就只能靠猜。
+    """
+    pv = []
+    with contextlib.suppress(Exception):
+        pv = _collect_pv_list()
+    _rlog.event(
+        "boot", "env",
+        exe=sys.executable,
+        frozen=bool(getattr(sys, "frozen", False)),
+        python=sys.version.split()[0],
+        platform=sys.platform,
+        pid=os.getpid(),
+        cwd=os.getcwd(),
+        program_dir=program_dir(),
+        log_dir=_rlog.log_dir(),
+        log_file=_rlog.current_file(),
+        webview2=",".join(pv) or "none",
+        argv=" ".join(sys.argv[1:]),
+    )
+
+
+def _console_encoding_snapshot():
+    """记录控制台 / 区域设置的关键项（中文 Windows 乱码类问题的证据）。"""
+    with contextlib.suppress(Exception):
+        _rlog.event(
+            "boot", "locale",
+            fs_encoding=sys.getfilesystemencoding(),
+            stdio=(getattr(sys.stdout, "encoding", "") or ""),
+            preferred=os.environ.get("PYTHONIOENCODING", ""),
+            lang=os.environ.get("LANG", ""),
+        )
+
+
 def main():
     # 启动分段耗时日志：把「双击 → 窗口出现」这条链路的每一步都打出来，
     # 以后再觉得慢时能一眼定位卡在 import webview、_preflight 还是 WebApi 构造。
@@ -758,6 +796,9 @@ def main():
     # 崩溃兜底最先注册：保证后续任何阶段（含后台线程）的未捕获异常都有日志
     _install_crash_hooks()
     _MARK("crash_hooks_done")
+    # 环境指纹 + 日志落点：只记一次，定位「某台机器专属问题」时先看这两行。
+    _log_startup_env()
+    _console_encoding_snapshot()
 
     # 必须在任何 import clr 之前（它发生在下面的 webview.start 里）：清掉
     # onedir 分发件从网络下载后带上的「来自网络」标记，否则 .NET Framework
@@ -880,6 +921,7 @@ def _launch(args, api, url, _T0=None):
         _report_gui_init_failure(exc)
         sys.exit(3)
     finally:
+        _rlog.event("runtime", "window_closed", pid=os.getpid())
         try:
             api.shutdown()
         except Exception as ex:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值

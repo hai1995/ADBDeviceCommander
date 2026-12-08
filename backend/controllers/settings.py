@@ -320,15 +320,23 @@ class SettingsMixin:
     def runtime_log_info(self):
         """运行日志的状态（设置→配置页展示）。
 
-        日志记录在进程内存的环形缓冲里（不再生成 logs 目录），这里返回
-        当前缓冲行数与容量，供前端展示「程序内存 · 本次运行 N 条」。
+        日志同时记在进程内存环形缓冲和按天切分的文件里；这里返回缓冲行数、
+        日志目录与当前文件路径，供前端展示「日志目录 · 今日 N 条」并支持
+        一键打开目录（现场排障时用户直接把文件发回）。
         """
         return {
             "ok": True,
-            "mode": "memory",
+            "mode": "memory+file",
             "count": _rlog.count(),
             "max": _rlog._MAX_RECORDS,
+            "dir": _rlog.log_dir(),
+            "file": _rlog.current_file(),
+            "keep": _rlog._KEEP_DAYS,
         }
+
+    def open_log_dir(self):
+        """在系统文件管理器里打开运行日志目录（未就绪时即时创建）。"""
+        return self.open_save_dir(_rlog.log_dir())
 
     def runtime_log_recent(self, limit=400):
         """读取环形缓冲里最近的运行日志行（旧→新），供「查看日志」弹窗展示。
