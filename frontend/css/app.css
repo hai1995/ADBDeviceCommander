@@ -720,6 +720,8 @@ input[type="checkbox"]:disabled { opacity: .45; cursor: not-allowed; }
 .status-modal-box { width: 88%; max-width: 1080px; max-height: 82%; }
 .status-modal-box .status-hint { margin-left: 12px; }
 .status-modal-box #status { margin: 10px 12px 12px; min-height: 210px; }
+/* 运行日志弹窗复用 status-modal 骨架，只补正文 #log-view 的排版 */
+.status-modal-box #log-view { margin: 10px 12px 12px; min-height: 210px; }
 .status-title {
   display: inline-flex; align-items: center; gap: 9px;
   font: 600 var(--fs-md)/1 var(--font-display); letter-spacing: .16em; color: var(--text-2);
@@ -736,8 +738,9 @@ input[type="checkbox"]:disabled { opacity: .45; cursor: not-allowed; }
 }
 .status-head .status-hint { color: var(--faint); font-weight: 400; font-size: var(--fs-sm); font-family: var(--font-mono); }
 .status-head .status-actions { margin-left: auto; display: flex; gap: 6px; }
-/* 状态栏 / 指令输出文本允许鼠标框选复制 */
+/* 状态栏 / 指令输出 / 运行日志文本允许鼠标框选复制 */
 .out.status, .out.status .line,
+.out.log-view, .out.log-view .line,
 .out.console, .out.console .line { user-select: text; -webkit-user-select: text; }
 
 /* ---------------- 共享设备栏（跨 tab 常驻） ---------------- */
@@ -1266,6 +1269,7 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
   min-height: 0;
 }
 .out.status { flex: 1; }  /* 填满状态弹窗正文 */
+.out.log-view { flex: 1; }  /* 填满运行日志弹窗正文（复用 status-modal 骨架） */
 /* 指令输出区：关闭滚动锚定，配合 JS 强制滚到底 */
 .out.console { overflow-anchor: none; }
 .out .line { white-space: pre-wrap; word-break: break-all; }

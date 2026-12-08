@@ -1150,13 +1150,15 @@
               程序会自动改用默认目录并提示，文件里的原值保持不变。
             </div>
             <div class="about-row adb-cfg"><span>运行日志</span>
-              <b id="about-log-path" class="cfg-path" title="运行日志的绝对路径（含启动 / 业务 / 前端异常）">—</b>
+              <b id="about-log-path" class="cfg-path" title="运行日志记录在程序内存（环形缓冲），不再在程序目录旁生成 logs 目录">—</b>
               <button id="about-log-open" class="btn tiny" type="button" data-icon="folder"
-                      title="在系统文件管理器中打开运行日志所在目录">打开目录</button>
+                      title="查看程序内存中记录的最近运行日志，可复制发回排查">查看日志</button>
             </div>
             <div class="about-note">
               运行日志记录启动各阶段、每次操作的结果与耗时、被程序主动降级 / 拒绝的动作，
-              以及界面抛出的异常。反馈问题时请把这里打开的 <code>runtime.log</code> 一并发回。
+              以及界面抛出的异常——全部保存在程序内存的环形缓冲里（保留最近 2000 行，
+              不在程序目录生成 logs 目录，程序关闭即清空）。反馈问题时点「查看日志」
+              把内容复制发回即可；未捕获异常仍会另存 <code>crash_*.log</code>。
             </div>
           </div>
         </div>
@@ -1239,6 +1241,23 @@
         </div>
       </div>
       <div id="status" class="out status"></div>
+    </div>
+  </div>
+
+  <!-- 运行日志弹窗：日志记录在程序内存（环形缓冲），点配置页「查看日志」打开。
+       结构复用 status-modal 的样式骨架；内容由后端 runtime_log_recent 返回，
+       打开时拉取一次，复制按钮把全文放进剪贴板供用户发回。 -->
+  <div id="log-modal" class="modal status-modal hidden">
+    <div class="modal-box status-modal-box">
+      <div class="modal-head status-head">
+        <span class="status-title">运行日志<span class="status-tag">LOG</span></span>
+        <span id="log-modal-hint" class="status-hint dim">程序内存环形缓冲 · 最新在底部 · 可框选复制</span>
+        <div class="status-actions">
+          <button id="log-modal-copy" class="btn tiny">复制</button>
+          <button id="log-modal-close" class="modal-x" type="button" title="关闭">×</button>
+        </div>
+      </div>
+      <div id="log-view" class="out log-view"></div>
     </div>
   </div>
 

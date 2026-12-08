@@ -27,10 +27,11 @@ _MODULE_T0 = time.perf_counter()
 
 # 运行日志必须最早初始化：启动期任何一步（含 PATH 同步 / 预检 / GUI 初始化）
 # 都可能出问题，日志没就绪就只能留一句用户看不懂的弹窗。core.runtime_log 只
-# 依赖标准库、初始化全程吞异常，放在这里不会拖慢启动，也不会因只读目录崩掉。
+# 依赖标准库、初始化全程吞异常，记录在进程内存的环形缓冲里（不在程序目录旁
+# 生成 logs 目录），放在这里不会拖慢启动，也永远不可能因写盘失败崩掉。
 from core import runtime_log as _rlog
 
-_RLOG_PATH = _rlog.setup(stderr=not getattr(sys, "frozen", False))
+_rlog.setup(stderr=not getattr(sys, "frozen", False))
 
 import contextlib
 

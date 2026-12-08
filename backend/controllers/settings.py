@@ -2,7 +2,6 @@
 
 import contextlib
 import socket
-import sys
 import threading
 import time
 
@@ -25,7 +24,7 @@ from backend.controller import (
 from core import runtime_log as _rlog
 from core import win_theme
 from core.devices import parse_devices
-from core.longpath import long_path, path_exists, path_isfile
+from core.longpath import path_exists, path_isfile
 
 # 前端上报节流：同一句错误 2s 内只落一条。前端事件处理器（尤其事件分发
 # safeHandleEvent）可能在坏数据洪流里每 400ms 抛一次，不节流会把真正的
@@ -319,33 +318,37 @@ class SettingsMixin:
         }
 
     def runtime_log_info(self):
-        """运行日志的位置（设置→关于页展示，便于用户把日志发回来排查）。"""
-        path = _rlog.log_path() or ""
+        """运行日志的状态（设置→配置页展示）。
+
+        日志记录在进程内存的环形缓冲里（不再生成 logs 目录），这里返回
+        当前缓冲行数与容量，供前端展示「程序内存 · 本次运行 N 条」。
+        """
         return {
-            "ok": bool(path),
-            "path": path,
-            "dir": os.path.dirname(path) if path else "",
+            "ok": True,
+            "mode": "memory",
+            "count": _rlog.count(),
+            "max": _rlog._MAX_RECORDS,
         }
 
-    def open_log_dir(self):
-        """在系统文件管理器打开运行日志目录（找不到日志时返回失败原因）。"""
-        path = _rlog.log_path() or ""
-        d = os.path.dirname(path) if path else ""
-        if not d or not os.path.isdir(long_path(d)):
-            self._push_status("err", "⚠ 运行日志尚未生成，无法打开目录")
-            return {"ok": False, "reason": "no_log_dir", "path": d}
+    def runtime_log_recent(self, limit=400):
+        """读取环形缓冲里最近的运行日志行（旧→新），供「查看日志」弹窗展示。
+
+        写入时已统一脱敏（凭据打码 / 字段截断），这里原样返回不再加工，
+        保证用户复制出去的内容与程序内记录完全一致。
+        """
         try:
-            if sys.platform.startswith("win"):
-                os.startfile(d)
-            elif sys.platform == "darwin":
-                subprocess.Popen(["open", d])
-            else:
-                subprocess.Popen(["xdg-open", d])
-            return {"ok": True, "path": d}
-        except Exception as ex:  # noqa: BLE001  打开失败只回原因，不影响主流程
-            _rlog.error("runtime_log", ex, scope_detail="open_dir", path=d)
-            self._push_status("err", f"⚠ 无法打开运行日志目录：{ex}")
-            return {"ok": False, "reason": "open_failed", "text": str(ex)}
+            n = int(limit)
+        except (TypeError, ValueError):
+            n = 400
+        n = max(0, min(n, _rlog._MAX_RECORDS))
+        lines = _rlog.recent(n)
+        return {
+            "ok": True,
+            "count": _rlog.count(),
+            "returned": len(lines),
+            "lines": lines,
+            "text": "\n".join(lines),
+        }
 
     def report_frontend_log(self, level, message, extra=None):
         """前端 JS 异常上报（window.onerror / unhandledrejection / 调用失败）。

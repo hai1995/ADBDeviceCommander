@@ -2,9 +2,10 @@
 """core.runtime_log —— 运行日志基础设施守卫测试。
 
 重点守住三条不能退让的底线：
-  1. 写日志永远不能把业务抛崩（写盘失败 / __str__ 失败都要吞）；
-  2. 凭据（token / password）不能落盘，连 traceback 里也不能；
-  3. setup 幂等 + 目录回退，程序目录只读时仍能写日志。
+  1. 记日志永远不能把业务抛崩（__str__ 失败 / 格式化失败都要吞）；
+  2. 凭据（token / password）不能进日志，连 traceback 里也不能；
+  3. setup 幂等 + 全程内存环形缓冲：**不创建任何目录 / 文件**
+     （用户反馈程序目录旁多出 logs 文件夹观感差，已整体取消落盘）。
 """
 import logging
 
@@ -21,46 +22,74 @@ def _isolated_log():
     rl.shutdown()
 
 
-def _read(path):
-    with open(path, encoding="utf-8") as f:
-        return f.read()
+def _text():
+    return "\n".join(rl.recent())
 
 
-def test_setup_is_idempotent(tmp_path):
-    p1 = rl.setup(log_dir=str(tmp_path), stderr=False)
-    p2 = rl.setup(log_dir=str(tmp_path / "ignored"), stderr=False)
-    assert p1 == p2
-    assert rl.log_path() == p1
-    # pytest 的日志捕获插件会在 logger 上挂自己的 handler；只断言我们自己
-    # 的 handler 不重复即可，不能假设整个 handler 列表的长度。
-    file_handlers = [h for h in rl._logger.handlers
-                     if isinstance(h, logging.handlers.RotatingFileHandler)]
-    assert len(file_handlers) == 1
+def test_setup_is_idempotent():
+    rl.setup(stderr=False)
+    rl.event("boot", "first")
+    rl.setup(stderr=False)
+    rl.event("boot", "second")
+    # 只有一份内存 handler，不会重复初始化 / 清空缓冲
+    mem_handlers = [h for h in rl._logger.handlers
+                    if isinstance(h, rl._MemoryHandler)]
+    assert len(mem_handlers) == 1
+    lines = rl.recent()
+    assert any("boot.first" in ln for ln in lines)
+    assert any("boot.second" in ln for ln in lines)
 
 
-def test_setup_falls_back_when_dir_unwritable(tmp_path, monkeypatch):
-    """程序目录写不进去时退回候选目录，而不是让程序启动失败。"""
-    blocked = tmp_path / "blocked"
-    blocked.write_text("占用这个路径，让 makedirs 失败", encoding="utf-8")
-    good = tmp_path / "good"
-    monkeypatch.setattr(
-        rl, "_candidate_dirs", lambda log_dir=None: [str(blocked), str(good)])
-    p = rl.setup(stderr=False)
-    assert p is not None
-    assert p.startswith(str(good))
-    rl.event("fallback", "ok")
-    assert "fallback.ok" in _read(p)
+def test_setup_creates_no_dirs_or_files(tmp_path):
+    """核心回归：日志只存内存，不在程序目录创建 logs 目录或 runtime.log。"""
+    before = set(tmp_path.iterdir())
+    rl.setup(stderr=False)
+    rl.event("io", "probe", path=str(tmp_path))
+    rl.error("io", RuntimeError("x"))
+    after = set(tmp_path.iterdir())
+    assert before == after, "setup / 记日志不得创建任何文件"
+    assert not (tmp_path / "logs").exists()
+    # 真正的价值断言：内容确实进了内存缓冲
+    assert "io.probe" in _text()
 
 
-def test_event_writes_structured_fields(tmp_path):
-    p = rl.setup(log_dir=str(tmp_path), stderr=False)
+def test_event_records_structured_fields():
+    rl.setup(stderr=False)
     rl.event("record", "start", level="WARNING", serial="abc:5555", count=3)
-    text = _read(p)
+    text = _text()
     assert "WARNING" in text
     assert "record.start" in text
     assert "serial=abc:5555" in text
     assert "count=3" in text
     assert rl._SESSION in text
+
+
+def test_recent_returns_snapshot_and_respects_limit():
+    rl.setup(stderr=False)
+    for i in range(10):
+        rl.event("loop", "tick", i=i)
+    all_lines = rl.recent()
+    assert len(all_lines) >= 10
+    tail = rl.recent(3)
+    assert len(tail) == 3
+    assert tail == all_lines[-3:]
+    assert rl.recent(0) == []
+    # 快照：外部改返回列表不影响缓冲
+    all_lines.pop()
+    assert len(rl.recent()) >= 10
+
+
+def test_memory_ring_buffer_capacity(monkeypatch):
+    """环形缓冲：超过上限时最旧的行被淘汰，新行保留。"""
+    from collections import deque
+    monkeypatch.setattr(rl, "_MEM", deque(maxlen=5))
+    rl.setup(stderr=False)
+    for i in range(8):
+        rl.event("loop", "tick", i=i)
+    lines = rl.recent()
+    assert len(lines) == 5
+    assert "i=7" in lines[-1]
+    assert not any("i=0" in ln for ln in lines), "最旧的行应被淘汰"
 
 
 def test_redact_masks_secrets_but_keeps_paths():
@@ -82,13 +111,13 @@ def test_redact_truncates_long_values():
     assert "截断" in out
 
 
-def test_error_masks_traceback(tmp_path):
-    p = rl.setup(log_dir=str(tmp_path), stderr=False)
+def test_error_masks_traceback():
+    rl.setup(stderr=False)
     try:
         raise ValueError("bad password=hunter2 ghp_" + "c" * 30)
     except ValueError as ex:
         rl.error("update", ex, host="github.com")
-    text = _read(p)
+    text = _text()
     assert "update.error" in text
     assert "ValueError" in text
     assert "hunter2" not in text
@@ -96,32 +125,45 @@ def test_error_masks_traceback(tmp_path):
     assert "Traceback" in text
 
 
-def test_timed_logs_duration_without_swallowing_exception(tmp_path):
-    p = rl.setup(log_dir=str(tmp_path), stderr=False)
+def test_timed_logs_duration_without_swallowing_exception():
+    rl.setup(stderr=False)
     with pytest.raises(ValueError):
         with rl.timed("diag", "collect", serial="s1"):
             raise ValueError("boom")
-    text = _read(p)
+    text = _text()
     assert "diag.collect.begin" in text
     assert "diag.error" in text
     assert "ms=" in text
 
 
-def test_event_accepts_string_level(tmp_path):
-    p = rl.setup(log_dir=str(tmp_path), stderr=False)
+def test_event_accepts_string_level():
+    rl.setup(stderr=False)
     rl.event("ui", "status", level="error", text="x")
-    assert "ERROR" in _read(p)
+    assert "ERROR" in _text()
 
 
-def test_event_before_setup_initializes_logs(tmp_path, monkeypatch):
+def test_event_before_setup_initializes_in_memory():
     """业务模块可能在 main() 之前记日志（如 import 期异常）：必须自动初始化。"""
-    monkeypatch.setenv("ADBDC_LOG_DIR", str(tmp_path))
     rl.event("early", "boot")
-    assert rl.log_path() is not None
-    assert "early.boot" in _read(rl.log_path())
+    assert rl.count() > 0
+    assert "early.boot" in _text()
 
 
-def test_logger_level_from_env(tmp_path, monkeypatch):
+def test_logger_level_from_env(monkeypatch):
     monkeypatch.setenv("ADBDC_LOG_LEVEL", "DEBUG")
-    rl.setup(log_dir=str(tmp_path), stderr=False)
+    rl.setup(stderr=False)
     assert rl._logger.level == logging.DEBUG
+
+
+def test_shutdown_keeps_recent_readable():
+    rl.setup(stderr=False)
+    rl.event("life", "cycle")
+    n = rl.count()
+    assert n > 0
+    rl.shutdown()
+    assert rl._logger is None
+    # shutdown 不清缓冲（会多一条 runtime.stopped 收尾事件）：recent() 仍能
+    # 读到最后内容，退出前后的现场不丢。
+    assert rl.count() >= n
+    assert "life.cycle" in _text()
+    assert "runtime.stopped" in _text()

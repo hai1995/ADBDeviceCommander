@@ -11,22 +11,29 @@ core.runtime_log —— 运行期细粒度日志（排查用户现场问题的�
   * 录屏 / 抓包 / 下载中途断了，事后只知道「没成功」，不知道哪一步、什么参数；
   * 前端 JS 抛错，WebView2 控制台无人可见，界面只是「点着没反应」。
 
-本模块把「运行过程中发生了什么」按统一格式、统一位置落盘，配合 main.py 的崩溃
-日志形成完整证据链。设计约束（很重要，改动时别破坏）：
+本模块把「运行过程中发生了什么」按统一格式记录在**进程内存的环形缓冲**里
+（不再在程序目录旁生成 ``logs/`` 目录、不写任何日志文件——用户反馈程序目录
+旁多出一个 logs 文件夹观感差，且日志本质是临时排障数据，程序关闭即随进程
+消失；崩溃兜底仍由 main.py 的 ``crash_*.log`` 负责，与本模块无关）。
+用户在「设置 → 配置 → 运行日志」点「查看日志」即可把缓冲内容读出来复制发回。
 
-  1. **绝不因为写日志而让程序崩掉或变慢**。初始化、写盘、轮转一律吞异常；
-     文件不可写时退回系统临时目录，再不行就只留 stderr。
+设计约束（很重要，改动时别破坏）：
+
+  1. **绝不因为记日志而让程序崩掉或变慢**。初始化、格式化一律吞异常；
+     格式化失败的那条直接丢弃，绝不影响业务。
   2. **绝不把凭据写进日志**。PAT / token / password / Authorization 等字段值
      一律打码；所有字段值截断到固定长度（避免 base64 文件、整段命令刷屏）。
+     虽然只存内存，但用户会把日志原文复制发出去，脱敏标准与落盘时代完全一致。
   3. **幂等**。多次 setup（源码运行 + 单测 + pywebview 重载）不会重复挂 handler，
-     也不会把上一份日志截断。
+     也不会把上一份缓冲清掉（setup 只在首次初始化时清空）。
   4. **不依赖本项目其它模块**。放在 core/ 最底层，main.py 可以在 import
      backend/core 业务模块之前就调用它；反过来不 import 它会造成循环依赖。
 
 对外 API
 --------
-``setup()``        初始化，返回日志文件路径（失败返回 None）；重复调用安全。
-``log_path()``     当前日志文件路径（没初始化成功返回 None）。
+``setup()``        初始化（重复调用安全）；不再返回文件路径（返回 None）。
+``recent(limit)``  读取环形缓冲里最近的日志行（默认全部，旧→新）。
+``count()``        当前缓冲里的行数。
 ``event()``        记一条结构化事件：``scope.action | key=value ...``。
 ``error()``        记异常（含 traceback），用于 catch 块。
 ``timed()``        上下文管理器，自动记开始 / 结束 / 耗时 / 异常。
@@ -34,26 +41,25 @@ core.runtime_log —— 运行期细粒度日志（排查用户现场问题的�
 """
 import contextlib
 import logging
-import logging.handlers
 import os
 import re
 import sys
 import threading
 import time
 import uuid
+from collections import deque
 
 _LOG_LEVEL_ENV = "ADBDC_LOG_LEVEL"
-_LOG_DIR_ENV = "ADBDC_LOG_DIR"
-_LOG_DIR_NAME = "logs"
-_LOG_FILE_NAME = "runtime.log"
-_MAX_BYTES = 2 * 1024 * 1024     # 单文件 2 MiB：长时间挂着 logcat 也不会撑爆磁盘
-_BACKUP_COUNT = 3                # 保留最近 3 份轮转日志，够还原「出问题前在做什么」
+_MAX_RECORDS = 2000              # 环形缓冲行数上限：够还原「出问题前在做什么」，
 _FIELD_LIMIT = 240               # 单字段值上限：命令回显 / base64 不能刷屏
-_SESSION = uuid.uuid4().hex[:8]  # 同一份日志里区分多次运行（重开程序不截断文件）
+_SESSION = uuid.uuid4().hex[:8]  # 同一次运行一个短 id，方便对齐多次启动的日志
+
+# 进程内共享的环形缓冲：deque 只在尾部 append / 头部淘汰，单条 append 在
+# CPython 里是原子的，多线程写无需额外加锁；读取端拿的是快照列表。
+_MEM = deque(maxlen=_MAX_RECORDS)
 
 _INIT_LOCK = threading.Lock()
 _logger = None
-_path = None
 
 
 # ---------------------------------------------------------------------------
@@ -112,6 +118,16 @@ class _SessionFilter(logging.Filter):
         return True
 
 
+class _MemoryHandler(logging.Handler):
+    """把格式化后的日志行追加进进程内环形缓冲（_MEM），永不写盘。"""
+
+    def emit(self, record):
+        try:
+            _MEM.append(self.format(record))
+        except Exception:  # noqa: BLE001, S110  单条格式化失败直接丢弃
+            pass
+
+
 def _level_from_env(default=logging.INFO):
     raw = (os.environ.get(_LOG_LEVEL_ENV) or "").strip().upper()
     return {
@@ -124,38 +140,16 @@ def _level_from_env(default=logging.INFO):
     }.get(raw, default)
 
 
-def _candidate_dirs(log_dir=None):
-    """日志目录候选，按优先级。程序目录可写时优先（方便用户整包发回）。"""
-    out = []
-    explicit = (str(log_dir).strip() if log_dir else "") or (
-        os.environ.get(_LOG_DIR_ENV) or "").strip()
-    if explicit:
-        out.append(explicit)
-    if getattr(sys, "frozen", False):
-        base = os.path.dirname(os.path.abspath(sys.executable))
-    else:
-        base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    out.append(os.path.join(base, _LOG_DIR_NAME))
-    import tempfile
-    out.append(os.path.join(tempfile.gettempdir(), "adbdc_logs"))
-    return out
-
-
-def setup(log_dir=None, level=None, stderr=True):
-    """初始化运行日志，返回文件路径；失败返回 None。重复调用安全。
+def setup(level=None, stderr=True):
+    """初始化运行日志（内存环形缓冲），重复调用安全。
 
     ``stderr`` 默认 True：源码运行时控制台能看到同样的内容；--windowed 打包
-    没有控制台，写入 stderr 的句柄无效但 logging 会吞掉，不影响文件落盘。
+    没有控制台，写入 stderr 的句柄无效但 logging 会吞掉，不影响内存缓冲。
     """
-    global _logger, _path
+    global _logger
     with _INIT_LOCK:
         if _logger is not None:
-            return _path
-        # 局部导入：core.longpath 是纯标准库、无副作用，但本模块刻意保持
-        # 「只依赖标准库」以便 main.py 在任何业务模块之前就能初始化日志。
-        # 程序装在深层目录（归档路径 / 长用户名）时 os.makedirs 与文件打开
-        # 都要走 long_path，否则日志目录静默建不出来 —— 最需要日志时没日志。
-        from core.longpath import long_path
+            return None
         logger = logging.getLogger("adbdc.runtime")
         logger.setLevel(level if isinstance(level, int) else _level_from_env())
         logger.propagate = False  # 不冒泡到 root，避免第三方库basicConfig改级别
@@ -163,21 +157,11 @@ def setup(log_dir=None, level=None, stderr=True):
         fmt = logging.Formatter(
             "%(asctime)s %(levelname)-5s [%(session)s/%(threadName)s] %(message)s",
             datefmt="%Y-%m-%d %H:%M:%S")
-        chosen = None
-        for directory in _candidate_dirs(log_dir):
-            try:
-                os.makedirs(long_path(directory), exist_ok=True)
-                candidate = os.path.join(directory, _LOG_FILE_NAME)
-                handler = logging.handlers.RotatingFileHandler(
-                    long_path(candidate), maxBytes=_MAX_BYTES,
-                    backupCount=_BACKUP_COUNT,
-                    encoding="utf-8", errors="backslashreplace")
-                handler.setFormatter(fmt)
-                logger.addHandler(handler)
-                chosen = candidate
-                break
-            except Exception:  # noqa: BLE001  目录只读 / 磁盘满都继续试下一个候选
-                continue
+        # 首次初始化才清空缓冲：单测 / pywebview 重载反复 setup 时保留现场。
+        _MEM.clear()
+        handler = _MemoryHandler()
+        handler.setFormatter(fmt)
+        logger.addHandler(handler)
         if stderr:
             try:
                 sh = logging.StreamHandler(sys.stderr)
@@ -185,19 +169,28 @@ def setup(log_dir=None, level=None, stderr=True):
                 logger.addHandler(sh)
             except Exception:  # noqa: BLE001, S110  没有 stderr 时静默跳过
                 pass
-        if not logger.handlers:
-            return None
-        _logger, _path = logger, chosen
-        event("runtime", "started", path=chosen or "stderr-only",
+        _logger = logger
+        event("runtime", "started", mode="memory",
               session=_SESSION, pid=os.getpid(), platform=sys.platform,
               frozen=bool(getattr(sys, "frozen", False)),
+              max_records=_MAX_RECORDS,
               level=logging.getLevelName(logger.level))
-        return chosen
+        return None
 
 
-def log_path():
-    """当前运行日志文件路径（没初始化成功返回 None）。"""
-    return _path
+def recent(limit=None):
+    """读取环形缓冲里最近的日志行（旧→新），最多 ``limit`` 行；未初始化为空。"""
+    with _INIT_LOCK:
+        lines = list(_MEM)
+    if limit is not None and limit >= 0:
+        lines = lines[-limit:] if limit else []
+    return lines
+
+
+def count():
+    """当前缓冲里的日志行数。"""
+    with _INIT_LOCK:
+        return len(_MEM)
 
 
 def _fields_text(fields):
@@ -211,7 +204,7 @@ def _fields_text(fields):
 
 
 def event(scope, action, level=logging.INFO, **fields):
-    """记一条结构化事件。scope/action 用点号分隔便于 grep，如 ``record.start``。
+    """记一条结构化事件。scope/action 用点号分隔便于检索，如 ``record.start``。
 
     ``level`` 可传 ``logging.WARNING`` 等整数，也可传 ``"warn"/"error"`` 字符串。
     """
@@ -236,9 +229,9 @@ def _exc_text(exc):
     """格式化 traceback 并**整体脱敏**后返回。
 
     不能直接用 ``exc_info=`` 交给 logging：那样 traceback 原文会绕过 redact
-    落盘，而异常消息里带 token / password 是现场最常见的情况之一（例如更新
-    接口把带签名的 URL 塞进 HTTPError）。这里先把整段文本红掉再当普通消息写，
-    代价是日志行前缀只出现在首行，可读性完全够用。
+    进入缓冲，而异常消息里带 token / password 是现场最常见的情况之一（例如
+    更新接口把带签名的 URL 塞进 HTTPError）。这里先把整段文本红掉再当普通
+    消息写，代价是日志行前缀只出现在首行，可读性完全够用。
     """
     try:
         import io
@@ -306,15 +299,19 @@ class timed:
 
 
 def shutdown():
-    """关闭 handler 并释放引用（进程退出 / 单测隔离用；正常退出可不调）。"""
-    global _logger, _path
+    """关闭 handler 并释放引用（进程退出 / 单测隔离用；正常退出可不调）。
+
+    注意：不清空 _MEM —— shutdown 后 recent() 仍能读到最后的内容，
+    方便测试断言与退出前的最后诊断。
+    """
+    global _logger
     with _INIT_LOCK:
         if _logger is not None:
-            event("runtime", "stopped", path=_path or "stderr-only")
+            event("runtime", "stopped", mode="memory", buffered=len(_MEM))
             for h in list(_logger.handlers):
                 with contextlib.suppress(Exception):
                     h.flush()
                 with contextlib.suppress(Exception):
                     h.close()
                 _logger.removeHandler(h)
-        _logger, _path = None, None
+        _logger = None

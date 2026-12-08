@@ -21,6 +21,9 @@
     tickerSeqA: $("ticker-seq-a"), tickerSeqB: $("ticker-seq-b"),
     tickerCount: $("ticker-count"),
     statusModal: $("status-modal"), statusModalClose: $("status-modal-close"),
+    logModal: $("log-modal"), logModalClose: $("log-modal-close"),
+    logModalCopy: $("log-modal-copy"), logModalHint: $("log-modal-hint"),
+    logView: $("log-view"),
     cmdInput: $("cmd-input"), overlay: $("overlay"),
     keepInput: $("keep-input"),
     tabs: $("tabs"), tabSlider: $("tab-slider"),
@@ -910,6 +913,54 @@
   }
   function closeStatusModal() {
     if (els.statusModal) els.statusModal.classList.add("hidden");
+  }
+
+  /* ---------------- 运行日志弹窗（配置页「查看日志」展开） ----------------
+     日志记录在程序内存的环形缓冲里（后端 core.runtime_log，不再生成 logs
+     目录）。打开时向后端拉最近若干行，逐行渲染成 .line（与状态区同一套
+     可框选样式）；复制按钮在「有框选 → 只复制选区，否则复制全文」。 */
+  async function openLogModal() {
+    if (!els.logModal || !els.logView) return;
+    els.logView.textContent = "";
+    const res = await callApi(api.runtime_log_recent(500));
+    const lines = (res && res.ok && Array.isArray(res.lines)) ? res.lines : [];
+    const frag = document.createDocumentFragment();
+    for (const ln of lines) {
+      const d = document.createElement("div");
+      d.className = "line";
+      d.textContent = ln;
+      frag.appendChild(d);
+    }
+    if (!lines.length) {
+      const d = document.createElement("div");
+      d.className = "line dim";
+      d.textContent = "（缓冲里还没有日志）";
+      frag.appendChild(d);
+    }
+    els.logView.appendChild(frag);
+    if (els.logModalHint) {
+      els.logModalHint.textContent = (res && res.ok)
+        ? `程序内存环形缓冲 ${res.count} 条 · 显示最近 ${lines.length} 条 · 最新在底部`
+        : "程序内存环形缓冲 · 最新在底部 · 可框选复制";
+    }
+    els.logModal.classList.remove("hidden");
+    els.logView.scrollTop = els.logView.scrollHeight;   // 打开即看最新
+    if (els.logModalClose) els.logModalClose.focus();
+  }
+  function closeLogModal() {
+    if (els.logModal) els.logModal.classList.add("hidden");
+  }
+  function copyLogView() {
+    if (!els.logView) return;
+    // 与状态区一致：用户框选了就只复制选区，否则复制全部行
+    const sel = window.getSelection && window.getSelection();
+    const picked = (sel && sel.toString()
+      && sel.anchorNode && els.logView.contains(sel.anchorNode))
+      ? sel.toString() : "";
+    const text = picked || Array.from(els.logView.querySelectorAll(".line"))
+      .map((d) => d.textContent).join("\n");
+    if (!text) { flashCopy(false); return; }
+    copyToClipboard(text);
   }
   // 指令输出区：任何新内容都默认滚动到底部（forceScroll=true）
   // kind 决定配色：cmd 是用户下的命令（accent），err 是报错，info 是程序在命令流
@@ -9685,9 +9736,12 @@
     if (_runtimeLogInfoLoaded || !els.aboutLogPath) return;
     _runtimeLogInfoLoaded = true;
     const res = await callApi(api.runtime_log_info());
-    if (res && res.ok && res.path) {
-      els.aboutLogPath.textContent = res.path;
-      els.aboutLogPath.title = res.path;
+    if (res && res.ok) {
+      els.aboutLogPath.textContent = `程序内存 · 本次运行 ${res.count} 条`;
+      els.aboutLogPath.title = "运行日志记录在程序内存的环形缓冲里（保留最近 "
+        + res.max + " 行），不在程序目录旁生成 logs 目录";
+    } else {
+      els.aboutLogPath.textContent = "程序内存";
     }
   }
 
@@ -11803,11 +11857,10 @@
         callApi(api.open_save_dir(dir));
       });
     }
-    // 关于页「运行日志→打开目录」：用户反馈问题时把 runtime.log 一起发回
+    // 关于页「运行日志→查看日志」：日志在程序内存（环形缓冲），弹窗拉取
+    // 最近若干行供用户框选 / 复制发回，不再打开 logs 目录（已取消）。
     if (els.aboutLogOpen) {
-      els.aboutLogOpen.addEventListener("click", () => {
-        callApi(api.open_log_dir());
-      });
+      els.aboutLogOpen.addEventListener("click", () => { void openLogModal(); });
     }
     // ---- 关于页 adb 多路径下拉 ----
     // 切换 / 增删都由后端统一入口处理：select 会「杀旧 server → 生效新 → 回测 → 刷设备」。
@@ -12088,6 +12141,14 @@
     // 监控面板，比内容弹窗更常用，误开之后必须能零成本关掉。
     els.statusTicker.addEventListener("click", openStatusModal);
     els.statusModalClose.addEventListener("click", closeStatusModal);
+    // 运行日志弹窗：与状态弹窗同一套交互（按钮 / 点遮罩 / Esc 关闭，复制）
+    if (els.logModalClose) els.logModalClose.addEventListener("click", closeLogModal);
+    if (els.logModalCopy) els.logModalCopy.addEventListener("click", copyLogView);
+    if (els.logModal) {
+      els.logModal.addEventListener("click", (e) => {
+        if (e.target === els.logModal) closeLogModal();
+      });
+    }
     els.statusModal.addEventListener("click", (e) => {
       if (e.target === els.statusModal) closeStatusModal();
     });
@@ -12175,6 +12236,7 @@
         settleConfirm(false);
         return;
       }
+      if (els.logModal && !els.logModal.classList.contains("hidden")) { closeLogModal(); return; }
       if (!els.statusModal.classList.contains("hidden")) { closeStatusModal(); return; }
       // 无线调试 / 设备信息：同样是「点开就想随手关掉」的查看类弹窗
       if (els.wifiModal && !els.wifiModal.classList.contains("hidden")) { wifiClose(); return; }
