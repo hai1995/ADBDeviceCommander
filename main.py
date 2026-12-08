@@ -463,6 +463,34 @@ def _make_boot_mark(t0):
     return mark
 
 
+def _arm_boot_watchdog(api):
+    """dom_loaded 后若前端长时间没调 boot()，主动在运行日志留一条证据。
+
+    现场：用户机器上 WebView2 被 EDR/杀软拖慢、或 pywebview 桥接未注入时，
+    前端会一直停在启动 splash（转圈）——boot() 根本没被调用，后端日志停在
+    dom_loaded 就再没动静，无从判断是「桥接没就绪」还是「boot 卡死」。这条
+    看门狗 60 秒后查一次 state.booted，未就绪即落一条 WARNING，把静默卡死
+    变成可定位的证据。看门狗自身全程吞异常，绝不反过来影响启动。
+    """
+    import threading
+
+    def _check():
+        try:
+            booted = bool(getattr(getattr(api, "state", None), "booted", False))
+        except Exception:  # noqa: BLE001  看门狗自身绝不把启动搞挂
+            booted = True
+        if not booted:
+            _rlog.event(
+                "boot", "frontend_stuck", level="WARNING",
+                message="dom_loaded 后 60s 前端仍未调用 boot()："
+                        "pywebview 桥接未就绪或启动流程卡死")
+
+    with contextlib.suppress(Exception):
+        timer = threading.Timer(60.0, _check)
+        timer.daemon = True
+        timer.start()
+
+
 def _process_age_seconds():
     """进程创建到现在过了多少秒；取不到返回 None（非 Windows）。
 
@@ -826,7 +854,10 @@ def _launch(args, api, url, _T0=None):
         # （shown → loaded）。没有这两点，日志停在 window_created，无法定位。
         with contextlib.suppress(Exception):
             window.events.shown += lambda: _MARK("window_shown")
-            window.events.loaded += lambda: _MARK("dom_loaded")
+            def _on_dom_loaded():
+                _MARK("dom_loaded")
+                _arm_boot_watchdog(api)
+            window.events.loaded += _on_dom_loaded
 
         # 采用原生标题栏：启动即最大化（maximized=True），用户可随时用原生标题栏
         # 的「还原」按钮将窗口缩小为可自由调整的大小——不再需要自绘标题栏与

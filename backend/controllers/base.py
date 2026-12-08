@@ -329,6 +329,8 @@ class WebApiBase:
         """前端加载完成后调用：加载命令、建立会话、启动自动轮询、首刷设备。"""
         if self.state.shutting_down:
             return {"ok": False, "reason": "shutting_down"}
+        _t0 = time.perf_counter()
+        _rlog.event("boot", "begin", level="INFO")
         if self.state.booted:
             # 页面重载 / 前端重试 boot（例如上一次响应超时）：booted 事件只在
             # 首次启动时下发过一次、早已被消费，这里若只回 already_booted，
@@ -351,7 +353,13 @@ class WebApiBase:
                 # 的「起始位置」(C:\Users\...)，与 exe 目录不一致 —— prompt 因此
                 # 显示错路径，相对路径命令也会跑错位置。
                 start_dir=program_dir())
+            _rlog.event("boot", "session_ok", level="INFO",
+                        ms=round((time.perf_counter() - _t0) * 1000, 1))
+        else:
+            _rlog.event("boot", "session_reused", level="DEBUG")
         self._push_boot_events(self._boot_extras(payload))
+        _rlog.event("boot", "booted_pushed", level="INFO",
+                    ms=round((time.perf_counter() - _t0) * 1000, 1))
         self._start_auto_refresh()
         # 首刷设备（后台线程，失败也会自行广播错误状态）
         # （注意：以下副作用只在首次 boot 执行，重发路径不重复）
