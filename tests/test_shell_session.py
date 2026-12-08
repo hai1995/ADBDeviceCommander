@@ -207,6 +207,19 @@ def test_powershell_init_sets_utf8_decoding():
     assert "Out-File:Encoding" in script
 
 
+def test_cd_stmt_escapes_single_quotes():
+    """cd 语句用单引号串 + 单引号翻倍转义，路径里的 `'` / `$` 不改变语义。
+
+    程序目录由用户安装位置决定，可能含 `'` / `$` 等特殊字符。旧实现用双引号
+    拼接：路径带 `"` 会截断字符串、带 `$` 会被 PowerShell 当变量展开，导致
+    cd 到错误目录。
+    """
+    stmt = ShellSession._cd_stmt("C:\\Users\\O'Brien\\$dir")
+    assert stmt == "Set-Location -LiteralPath 'C:\\Users\\O''Brien\\$dir'"
+    # 单引号串内 `$dir` 是普通字符，不会被 PowerShell 变量展开
+    assert "$dir" in stmt
+
+
 def test_stdout_decoded_as_utf8(sess):
     """回显按 UTF-8 解码：init 已把 PowerShell 输出设为 UTF-8，读侧必须匹配，
     否则纯中文输出回显到指令台会乱码（写侧 UTF-8 / 读侧 GBK 的经典不匹配）。"""

@@ -94,8 +94,11 @@ class ShellSession:
         cd 到 start_dir（通常是程序根目录），让 prompt 显示的路径与用户
         直觉一致。子类（测试里用的 sh）按需 override。
         """
-        # PowerShell 的 Set-Location 接受 UNC / 带空格路径都无压力
-        return 'Set-Location -LiteralPath "%s"' % (path or "")
+        # 用单引号字符串 + 单引号翻倍转义：PowerShell 单引号串不做变量展开、也
+        # 不把反引号当转义，路径里的 `$` / 反引号 / 双引号都不会改变语义。旧实现
+        # 用双引号拼接，路径里带 `"` 会截断字符串、带 `$` 会被当变量展开，最终
+        # cd 到错误目录。Set-Location -LiteralPath 接受 UNC / 带空格路径都无压力。
+        return "Set-Location -LiteralPath '{}'".format((path or "").replace("'", "''"))
 
     def __init__(self, output_callback=None, on_dir_change=None,
                  start_dir=None):
