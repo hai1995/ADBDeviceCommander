@@ -10406,6 +10406,43 @@ ruff / pyflakes 全绿；`ui_feedback_fixes` 28、`ui_inspector` 116、`log_moda
 `tests/test_core_runtime_log.py` **25 passed**；`boot_stuck_connection` **10 通过 /
 0 失败**；ruff / pyflakes 全绿；全量 pytest / 前端套件见提交记录。
 
+---
+
+# 第 33 轮（纠正方向：撤回启动「异常界面/自愈」假设，补依赖版本证据）
+
+## 结论先行
+
+第 32 轮把现象当结论了：加遮罩、补注入、自动刷新，只是让失败更可见，**没有让
+新版像旧版一样直接启动**。本轮逐项核对后撤回这些行为改动，只保留被动诊断。
+
+## 已核对、可排除的方向
+
+- **js_api 反射内容**：用 `git archive` 取出 `v2026.1207.0911`、`v2026.1208.0111`
+  两个旧版本源码，按 pywebview `get_functions` 的同一套规则构造暴露表：
+  - 旧 1207：198 个方法；当前：199 个，唯一新增是 `runtime_log_recent`（无参数）；
+  - `file_svc.rename(serial, old, new)` 的参数名 `new` 在**旧版本就存在**，且
+    pywebview 的 `sanitize_params` 会把 `new` 改成 `new_`，不会产生 JS 语法错误。
+  因此「参数名 `new` 导致 api 创建失败」不成立（曾短暂这样判断，已撤回改名）。
+- **旧/新 exe 的 pywebview 版本**：从旧 0111 与新 0623 的 win64 包中提取，均为
+  `pywebview 6.2.1`；`finish.js` / `api.js` 内容完全一致。依赖版本差异不成立。
+- **页面加载链**：`index.html` 只有一个 `<script src="js/app.js">`；CSS 只有本地
+  woff2，无远程 @import；jsdom 加载完整 HTML + app.js 可正常进入 start()。
+
+## 本轮改动（仅证据，不改启动行为）
+
+- `index.html` `<head>` 增加内联 `window.__adbdcBootStage = "inline"`：即使
+  `app.js` 被拦截/未打包，也能区分「页面脚本没跑」与「桥接未就绪」。
+- `boot.env` 增加 `pywebview` / `pythonnet` / `clr-loader` 实际版本号，方便直接
+  对比「旧版能跑、新版不能跑」的依赖差异。
+- 撤回：自动 `location.reload()`、`inject_pywebview()` 补注入、`rename` 参数改名。
+- 保留（只读）：`bridge_probe` 记录 `api`/`boot`/`stage`/`err`；`pywebview` 自身
+  logger 接入运行日志；开始遮罩时收起 splash（避免提示被 z-index 盖住）。
+
+## 验证
+
+ruff / pyflakes 全绿；全量 pytest / 前端套件见提交记录。
+
+
 
 
 

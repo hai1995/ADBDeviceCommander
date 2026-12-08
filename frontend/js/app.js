@@ -1636,20 +1636,6 @@
     });
   }
 
-  /* 重新导航一次，让 pywebview 重走 finish.js 注入（window.pywebview.api 没建
-     出来时的唯一页面侧补救）。同一会话最多两次，超限返回 false 交给遮罩提示。 */
-  function bridgeReloadOnce() {
-    try {
-      const n = Number(window.sessionStorage.getItem("adbdcBridgeReloads") || 0);
-      if (!(n < 2)) return false;
-      window.sessionStorage.setItem("adbdcBridgeReloads", String(n + 1));
-      location.reload();
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
   async function start() {
     window.__adbdcBootStage = "start";
     // 桥接一直不来时遮罩上的「重新加载界面」：只刷新页面，不依赖后端能力。
@@ -1668,11 +1654,7 @@
       const sp = document.getElementById("boot-splash");
       if (sp) sp.setAttribute("data-faded", "1");
       els.overlay.classList.remove("hidden");
-      await waitForApi(10000);
-      // pywebview 对象已在、api 却始终没创建：多半是 finish.js 注入失败，
-      // 重新导航一次让宿主重走注入流程（每次会话最多两次，避免死循环）。
-      if (!hasApi() && window.pywebview && bridgeReloadOnce()) return;
-      if (!hasApi()) await waitForApi(600000); // 继续等 10 分钟
+      await waitForApi(600000); // 继续等 10 分钟
       if (!hasApi()) return;    // 确实没有桥接（如直接用浏览器打开），留在遮罩页
       els.overlay.classList.add("hidden");
     }

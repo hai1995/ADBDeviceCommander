@@ -472,9 +472,8 @@ def _probe_frontend_bridge(window):
         （pywebview 的 finish.js 注入失败——典型是 EDR / 管控 / 脚本异常）；
       * 桥接、api、boot 全就绪，问题在前端 boot() 或后端响应。
     以前只记 dom_loaded，无法区分。这里延迟 1 秒在子线程里执行一次
-    evaluate_js（避免卡 GUI 线程），把阶段标记、错误、api/boot 类型全部落盘；
-    若发现「pywebview 在、api 不在」，再补一次 pywebview 官方注入流程。
-    探针只写日志/自愈，任何失败都不改变启动流程。
+    evaluate_js（避免卡 GUI 线程），把阶段标记、错误、api/boot 类型全部落盘。
+    探针只写日志，不改变启动流程。
     """
     def _run():
         try:
@@ -489,15 +488,8 @@ def _probe_frontend_bridge(window):
                 "err: (window.__adbdcLastError || ''),"
                 "chromeWebview: typeof (window.chrome && window.chrome.webview),"
                 "readyState: document.readyState})")
-            text = str(raw or "")
-            _rlog.event("boot", "bridge_probe", result=text[:400])
-            info = {}
-            with contextlib.suppress(Exception):
-                import json
-                info = json.loads(raw) if isinstance(raw, str) else {}
-            if (info.get("pywebview") == "object"
-                    and info.get("api") == "undefined"):
-                _reinject_bridge(window)
+            _rlog.event("boot", "bridge_probe",
+                        result=str(raw or "")[:400])
         except Exception as e:  # noqa: BLE001  探测失败本身就是证据
             _rlog.event("boot", "bridge_probe", level="WARNING",
                         message="evaluate_js 失败：" + str(e)[:300])
@@ -506,32 +498,6 @@ def _probe_frontend_bridge(window):
         import threading
         t = threading.Thread(target=_run, name="boot-bridge-probe", daemon=True)
         t.start()
-
-
-_BRIDGE_REINJECTED = False
-
-
-def _reinject_bridge(window):
-    """pywebview 的 finish.js 注入失败时，补跑一次它自己的注入流程。
-
-    现象：探针看到 ``window.pywebview`` 是 object，但 ``window.pywebview.api``
-    一直是 undefined（finish.js 没执行/被拦）。此时页面脚本层面无从补救，
-    只能在宿主侧把 pywebview 的注入再走一遍——它内部会重新 evaluate api.js 与
-    finish.js。只尝试一次，失败只记日志（pywebview 自身的 traceback 也已经
-    接到运行日志里）。
-    """
-    global _BRIDGE_REINJECTED
-    if _BRIDGE_REINJECTED:
-        return
-    _BRIDGE_REINJECTED = True
-    try:
-        from webview.util import inject_pywebview
-        _rlog.event("boot", "bridge_reinject", level="WARNING",
-                    message="window.pywebview 存在但 api 缺失，重新执行桥接注入")
-        inject_pywebview(window.gui, window)
-    except Exception as e:  # noqa: BLE001  补救失败不影响主流程
-        _rlog.event("boot", "bridge_reinject_failed", level="WARNING",
-                    message=str(e)[:300])
 
 
 
@@ -836,6 +802,19 @@ def _report_gui_init_failure(exc):
         _show_native_error("ADB 设备指令台 · 启动失败", lines)
 
 
+def _pkg_version(name):
+    """读取已安装包的版本号（源码运行 / 打包态都可用），失败返回空串。
+
+    启动排障必须能对比「旧版能跑、新版不能跑」到底差在哪个依赖：
+    旧 exe 内置的 pywebview / pythonnet 版本与本次构建一致与否，
+    只靠 traceback 是看不出来的。
+    """
+    with contextlib.suppress(Exception):
+        from importlib.metadata import version
+        return version(name)
+    return ""
+
+
 def _log_startup_env():
     """把「哪台机器、什么环境、日志落在哪」一次性写进运行日志。
 
@@ -858,6 +837,9 @@ def _log_startup_env():
         log_dir=_rlog.log_dir(),
         log_file=_rlog.current_file(),
         webview2=",".join(pv) or "none",
+        pywebview=_pkg_version("pywebview"),
+        pythonnet=_pkg_version("pythonnet"),
+        clr_loader=_pkg_version("clr-loader"),
         argv=" ".join(sys.argv[1:]),
     )
 

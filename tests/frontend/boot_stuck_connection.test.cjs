@@ -149,8 +149,6 @@ const statusOf = (window) => {
     });
     const { window } = dom;
     window.pywebview = {};            // 只有宿主对象，api 始终没创建
-    // 预置成已重试两次：本用例只验证提示可见，不触发 jsdom 不支持的导航
-    window.sessionStorage.setItem("adbdcBridgeReloads", "2");
     Object.defineProperty(window.document, "readyState",
                           { value: "complete", configurable: true });
     window.eval(js);

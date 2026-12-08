@@ -7,6 +7,10 @@
   <!-- 字体：Chakra Petch（展示/界面）+ JetBrains Mono（终端/数字）+ Noto Sans SC（中文）。
        font-display:swap 保证 CDN 不可用时先渲染回退字体，不白屏。 -->
   <link rel="stylesheet" href="css/app.css">
+  <!-- 最早阶段的探针：app.js 若被安全软件拦截/未打包，这里仍会执行，
+       后端 boot.bridge_probe 读到 stage=inline 即可断定「页面脚本没跑起来」，
+       而不是 pywebview 桥接问题。 -->
+  <script>window.__adbdcBootStage = "inline";</script>
 </head>
 <body>
   <!-- 启动 splash：WebView2 一旦把 HTML 骨架渲染出来就会看到它 —— 不等 app.css /
