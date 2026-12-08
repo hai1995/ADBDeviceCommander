@@ -15,15 +15,16 @@ core.runtime_log —— 运行期细粒度日志（排查用户现场问题的�
 
   1. **进程内存的环形缓冲**（``_MEM``，最近 ``_MAX_RECORDS`` 行）——设置页
      「查看日志」直接读它，界面内即可复制发回，无需找文件；
-  2. **按天切分的日志文件**——写到用户目录（Windows 为
-     ``%LOCALAPPDATA%\\ADBDeviceCommander\\logs``），每天一个
-     ``runtime-YYYY-MM-DD.log``，单文件写满再切分，只保留最近
-     ``_KEEP_DAYS`` 个文件。这是「程序卡在启动页 / 运行中异常退出」这类
-     事后才反馈的问题的唯一证据：内存缓冲随进程消失，而文件留得下来。
+  2. **按天切分的日志文件**——优先写到程序目录下的 ``logs/``
+     （``runtime-YYYY-MM-DD.log``），现场排障时打开运行目录就能看到；
+     程序目录不可写（Program Files / 只读分发）时回退用户目录
+     （Windows 为 ``%LOCALAPPDATA%\\ADBDeviceCommander\\logs``）。每天一个
+     文件，单文件写满再切分，只保留最近 ``_KEEP_DAYS`` 个文件。这是「程序
+     卡在启动页 / 运行中异常退出」这类事后才反馈的问题的唯一证据：内存缓冲
+     随进程消失，而文件留得下来。
 
-刻意**不放在程序目录旁**：程序可能被放在只读目录（企业分发、受管目录），
-且用户反馈程序旁多出一个 logs 文件夹观感差。用户把日志目录里的文件发回
-即可完成现场排障。崩溃兜底仍由 main.py 的 ``crash_*.log`` 负责。
+程序目录旁的日志既方便用户直接找到，也不影响只读安装场景——写不进去就退回
+用户目录。崩溃兜底仍由 main.py 的 ``crash_*.log`` 负责。
 
 设计约束（很重要，改动时别破坏）：
 
@@ -170,16 +171,19 @@ class _MemoryHandler(logging.Handler):
             pass
 
 
-def log_dir():
-    """运行日志的落盘目录（跟随系统用户目录，不污染程序目录）。
+def _program_dir():
+    """程序自身所在目录（exe 旁目录 / 开发态项目根）。
 
-    Windows：``%LOCALAPPDATA%\\ADBDeviceCommander\\logs``；其它平台：
-    ``$XDG_STATE_HOME/adbdc/logs``（缺省 ``~/.local/state/adbdc/logs``）。
-    环境变量 ``ADBDC_LOG_DIR`` 优先（单测隔离 / 现场临时改目录用）。
+    不 import core.constants：runtime_log 是最底层模块，main.py 在导入业务模块
+    之前就要调用 setup()，反向依赖会形成循环；这里用与 program_dir() 相同的规则。
     """
-    override = (os.environ.get(_LOG_DIR_ENV) or "").strip()
-    if override:
-        return override
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _user_log_dir():
+    """用户目录下的日志目录（程序目录不可写时的回退）。"""
     if sys.platform.startswith("win"):
         base = (os.environ.get("LOCALAPPDATA") or "").strip() \
             or os.path.expanduser("~")
@@ -187,6 +191,27 @@ def log_dir():
     base = (os.environ.get("XDG_STATE_HOME") or "").strip() \
         or os.path.join(os.path.expanduser("~"), ".local", "state")
     return os.path.join(base, "adbdc", "logs")
+
+
+def log_dir():
+    """运行日志的落盘目录：优先程序目录下的 ``logs/``，不可写时回退用户目录。
+
+    放程序目录旁是现场排障的直接诉求：用户打开运行目录就能看到今天的日志，
+    不必再去 %LOCALAPPDATA% 里翻。Program Files / 只读分发等场景下建目录会
+    失败，此时仍回退用户目录，写日志本身绝不拖垮程序。环境变量
+    ``ADBDC_LOG_DIR`` 优先级最高（单测隔离 / 现场临时改目录用）。
+    """
+    override = (os.environ.get(_LOG_DIR_ENV) or "").strip()
+    if override:
+        return override
+    for d in (os.path.join(_program_dir(), "logs"), _user_log_dir()):
+        try:
+            os.makedirs(long_path(d), exist_ok=True)
+            return d
+        except Exception:  # noqa: BLE001  该目录不可用，换下一个
+            continue
+    # 两个目录都建不出来：返回用户目录，由 _open_file_handler 继续回退临时目录。
+    return _user_log_dir()
 
 
 class _DailyFileHandler(logging.Handler):
@@ -383,7 +408,7 @@ def setup(level=None, stderr=True, log_file=True, keep=_KEEP_DAYS):
 
 
 def _open_file_handler(fmt, level, keep):
-    """建按天切分的文件 handler：用户目录不可写时回退临时目录，再不行就放弃。
+    """建按天切分的文件 handler：首选目录不可写时回退临时目录，再不行就放弃。
 
     文件日志是排障刚需（内存缓冲随进程消失），所以这里多做一次回退；
     仍失败也绝不抛，只是退化成「仅内存」模式，业务完全不受影响。

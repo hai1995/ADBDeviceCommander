@@ -122,6 +122,41 @@ def test_setup_falls_back_when_log_dir_unwritable(tmp_path, monkeypatch):
         os.remove(path)
 
 
+def test_default_log_dir_prefers_program_dir(tmp_path, monkeypatch):
+    """默认把日志放在程序目录的 logs/ 下——用户打开运行目录就能看到。
+
+    回归：日志原先只写 %LOCALAPPDATA%，用户在「运行目录」里找不到日志，
+    现场排障时以为程序根本没记日志。
+    """
+    monkeypatch.delenv("ADBDC_LOG_DIR", raising=False)
+    monkeypatch.setattr(rl, "_program_dir", lambda: str(tmp_path / "app"))
+    monkeypatch.setattr(rl, "_user_log_dir", lambda: str(tmp_path / "user"))
+
+    d = rl.log_dir()
+
+    assert d == str(tmp_path / "app" / "logs")
+    assert os.path.isdir(d), "应实际创建程序目录下的 logs/"
+    # setup 也走同一目录，且真的能写文件
+    assert rl.setup(stderr=False) == d
+    rl.event("io", "program-dir")
+    path = rl.current_file()
+    assert path.startswith(d) and os.path.exists(path)
+    assert "io.program-dir" in open(path, encoding="utf-8").read()
+
+
+def test_default_log_dir_falls_back_when_program_dir_unwritable(tmp_path,
+                                                                monkeypatch):
+    """程序目录不可写（Program Files / 只读分发）时回退用户目录，不炸启动。"""
+    monkeypatch.delenv("ADBDC_LOG_DIR", raising=False)
+    blocked = tmp_path / "app"
+    blocked.write_text("not a dir", encoding="utf-8")
+    monkeypatch.setattr(rl, "_program_dir", lambda: str(blocked))
+    monkeypatch.setattr(rl, "_user_log_dir", lambda: str(tmp_path / "user"))
+
+    assert rl.log_dir() == str(tmp_path / "user")
+    assert rl.setup(stderr=False) == str(tmp_path / "user")
+
+
 def test_setup_survives_unwritable_dir(tmp_path, monkeypatch):
     """目录完全写不了时 setup 不能抛：退回「仅内存」模式，业务照常。"""
     monkeypatch.setenv("ADBDC_LOG_DIR", str(tmp_path / "blocked"))

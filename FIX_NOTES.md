@@ -10222,5 +10222,26 @@ fallback）、perf/devinfo 解析（正则 + try/except）等兼容性关键区�
 
 `ui_feedback_fixes` 26 通过、`ui_inspector` 116 通过；全量前端套件见提交记录。
 
+---
+
+# 第 27 轮（运行日志落到程序目录）
+
+## 改动
+
+- `core/runtime_log.py`：日志落盘目录改为**优先程序目录下的 `logs/`**
+  （`runtime-YYYY-MM-DD.log`，按天分片、保留 7 个），用户打开运行目录即可看到；
+  程序目录不可写（Program Files / 只读分发）时回退 `%LOCALAPPDATA%`，再不行回退
+  临时目录，写日志失败绝不影响启动。`ADBDC_LOG_DIR` 覆盖入口保持不变。
+  `_program_dir()` 在模块内部实现，避免 runtime_log 反向依赖 core.constants 造成
+  循环导入（main.py 在导入业务模块前就要 setup）。
+- `tests/test_core_runtime_log.py`：新增两条用例——默认写入程序目录 `logs/` 且
+  文件真实可读；程序目录不可写时回退用户目录。
+
+## 验证
+
+`tests/test_core_runtime_log.py` + `tests/test_backend_runtime_logging.py`
+**37 passed**；ruff / pyflakes 全绿；全量 pytest 见提交记录。
+
+
 
 
