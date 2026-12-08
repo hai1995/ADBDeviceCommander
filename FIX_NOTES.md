@@ -10181,3 +10181,24 @@ fallback）、perf/devinfo 解析（正则 + try/except）等兼容性关键区�
 
 `ruff` / `pyflakes` 全绿；全量 pytest 见本轮提交记录。
 
+---
+
+# 第 25 轮（上传队列界面重排）
+
+## 改动
+
+- `frontend/js/app.js`（`renderUploadQueue`）：每项从「单行挤 文件名/百分比/进度条/按钮」
+  改为两行卡片——上行「状态徽标 + 文件名 + 百分比胶囊」，下行「进度条 + 操作按钮」；
+  状态图形独立成 `.upload-badge`，按钮收进 `.upload-actions`。DOM 契约
+  （`.upload-item` / `.upload-name` / `.upload-meta` / `.upload-bar > i` /
+  `[data-uact]`）保持不变。
+- `frontend/css/app.css`：队列面板补顶部青色微光与分隔线；百分比改胶囊标签并按
+  状态着色；进度条加高光与更平滑的宽度过渡；失败/取消项隐藏空进度槽，让错误原因
+  与按钮占据视觉重心；面板与操作按钮统一为细线幽灵样式，不再堆叠重阴影。
+
+## 验证
+
+相关前端用例全过：`upload_progress_style` 14、`file_upload_queue` 18、
+`file_transfer_control` 20、`file_upload_path` 40；全量前端套件见提交记录。
+
+

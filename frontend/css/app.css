@@ -2298,47 +2298,136 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
 .file-batch .dim { color: var(--muted); font-size: var(--fs-md); margin-left: auto; font-family: var(--font-mono); }
 
 /* ---------------- 上传队列（进度 / 失败重试）----------------
-   有上传任务时才显示（hidden 属性），默认不占文件列表空间。每项一行：
-   文件名 + 状态 + 进度条；失败/完成项多出「重试 / 移除」。 */
+   有上传任务时才显示（hidden 属性），默认不占文件列表空间。
+   每项是一张两行小卡片：上行「状态徽标 + 文件名 + 百分比胶囊」，下行
+   「进度条 + 取消/移除/重试」。状态色只落在徽标、胶囊与左侧细轨上，
+   传输中的进度条用主题青做渐变，完成后转绿。 */
 .upload-queue {
   border: 1px solid var(--line); border-radius: var(--r-md);
-  background: var(--surface-1, var(--surface-2)); padding: 8px 10px;
-  max-height: 168px; overflow: auto; flex: 0 0 auto;
+  background:
+    linear-gradient(180deg, rgba(52, 224, 234, .045), transparent 42%),
+    var(--surface-2);
+  padding: 10px 12px 12px;
+  max-height: 248px; overflow: auto; flex: 0 0 auto;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .03);
 }
 .upload-queue[hidden] { display: none; }
-.upload-queue-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
-.upload-queue-title { font: 600 var(--fs-sm)/1 var(--font-display); letter-spacing: .1em; color: var(--text-2); }
-.upload-queue-head .btn { margin-left: auto; }
-.upload-queue-list { display: flex; flex-direction: column; gap: 5px; }
-.upload-item {
-  display: flex; align-items: center; gap: 10px;
-  padding: 5px 6px; border-radius: var(--r-sm, 4px);
-  font-size: var(--fs-md); border-left: 2px solid transparent;
+.upload-queue-head {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 8px;
+  padding-bottom: 8px; border-bottom: 1px solid var(--line);
 }
+.upload-queue-title {
+  display: inline-flex; align-items: center; gap: 7px;
+  font: 600 var(--fs-sm)/1 var(--font-display);
+  letter-spacing: .1em; color: var(--text-2);
+}
+.upload-queue-title::before {
+  content: ""; width: 6px; height: 6px; border-radius: 50%; flex: none;
+  background: var(--accent); box-shadow: 0 0 7px var(--accent-glow);
+}
+.upload-queue-title .dim {
+  color: var(--faint); font-family: var(--font-mono);
+  font-size: var(--fs-xs); letter-spacing: .02em;
+}
+.upload-queue-head .btn { margin-left: auto; }
+.upload-queue-head .btn.tiny {
+  min-height: 22px; padding: 2px 9px; font-size: var(--fs-xs);
+  background: transparent; border-color: var(--line); color: var(--muted);
+  box-shadow: none;
+}
+.upload-queue-head .btn.tiny:hover {
+  background: var(--surface-3); border-color: var(--line-strong); color: var(--text);
+}
+.upload-queue-list { display: flex; flex-direction: column; gap: 6px; }
+.upload-item {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  grid-template-areas:
+    "badge name meta"
+    "badge bar actions";
+  align-items: center; column-gap: 10px; row-gap: 5px;
+  padding: 7px 9px 7px 8px;
+  border: 1px solid transparent; border-left: 2px solid transparent;
+  border-radius: var(--r-sm);
+  background: rgba(126, 166, 204, .05);
+  font-size: var(--fs-md);
+  transition: background var(--dur-fast) ease;
+}
+.upload-item:hover { background: rgba(126, 166, 204, .09); }
 .upload-item.upload-uploading, .upload-item.upload-reading,
 .upload-item.upload-downloading { border-left-color: var(--accent); }
 .upload-item.upload-done { border-left-color: var(--ok); }
 .upload-item.upload-failed { border-left-color: var(--err); }
 .upload-item.upload-cancelled { border-left-color: var(--muted); }
-.upload-item.upload-cancelled .upload-name { color: var(--muted); }
+.upload-item .upload-badge {
+  grid-area: badge; align-self: center;
+  width: 24px; height: 24px; border-radius: 7px;
+  display: inline-flex; align-items: center; justify-content: center;
+  font: 700 12px/1 var(--font-mono);
+  color: var(--text-2); background: var(--surface-3);
+  border: 1px solid var(--line);
+}
+.upload-item.upload-uploading .upload-badge,
+.upload-item.upload-reading .upload-badge,
+.upload-item.upload-downloading .upload-badge {
+  color: var(--accent); background: var(--accent-soft);
+  border-color: rgba(52, 224, 234, .32);
+  box-shadow: 0 0 10px rgba(52, 224, 234, .12);
+}
+.upload-item.upload-done .upload-badge {
+  color: var(--ok); background: var(--ok-soft);
+  border-color: rgba(61, 220, 132, .32);
+}
+.upload-item.upload-failed .upload-badge {
+  color: var(--err); background: var(--err-soft);
+  border-color: rgba(255, 95, 107, .32);
+}
+.upload-item.upload-cancelled .upload-badge {
+  color: var(--muted); background: var(--surface-2);
+}
 .upload-item .upload-name {
-  flex: 0 1 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  grid-area: name; min-width: 0; max-width: none;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--text); font-weight: 500;
 }
-.upload-item.upload-done .upload-name { color: var(--ok); }
-.upload-item.upload-failed .upload-name { color: var(--err); }
-.upload-item .upload-meta { flex: 0 0 auto; min-width: 52px; text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.upload-item.upload-done .upload-name,
+.upload-item.upload-failed .upload-name { color: var(--text-2); }
+.upload-item.upload-cancelled .upload-name { color: var(--muted); }
+.upload-item .upload-meta {
+  grid-area: meta; justify-self: end;
+  min-width: 54px; padding: 2px 7px; border-radius: 999px;
+  text-align: center; font-family: var(--font-mono);
+  font-size: var(--fs-xs); font-variant-numeric: tabular-nums;
+  color: var(--text-2); background: var(--surface-3);
+  border: 1px solid var(--line);
+}
+.upload-item.upload-done .upload-meta {
+  color: var(--ok); background: var(--ok-soft);
+  border-color: rgba(61, 220, 132, .28);
+}
+.upload-item.upload-failed .upload-meta {
+  color: var(--err); background: var(--err-soft);
+  border-color: rgba(255, 95, 107, .28);
+}
+.upload-item.upload-cancelled .upload-meta { color: var(--muted); }
 .upload-item .upload-bar {
-  flex: 1 1 auto; height: 6px; border-radius: 3px; overflow: hidden;
-  background: rgba(126, 166, 204, .14); min-width: 40px;
+  grid-area: bar; height: 5px; border-radius: 999px; overflow: hidden;
+  background: rgba(126, 166, 204, .13); min-width: 0;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, .35);
 }
 .upload-item .upload-bar > i {
-  display: block; height: 100%; width: 0; border-radius: 3px;
+  display: block; height: 100%; width: 0; border-radius: 999px;
   background: linear-gradient(90deg, var(--accent-deep, var(--accent)), var(--accent));
-  transition: width .2s ease;
+  box-shadow: 0 0 8px rgba(52, 224, 234, .35);
+  transition: width .25s cubic-bezier(.22, .61, .36, 1);
 }
-.upload-item.upload-done .upload-bar > i { background: var(--ok); }
-.upload-item.upload-failed .upload-bar > i { background: var(--err); }
+.upload-item.upload-done .upload-bar > i {
+  background: var(--ok); box-shadow: 0 0 8px rgba(61, 220, 132, .28);
+}
+.upload-item.upload-failed .upload-bar > i { background: var(--err); box-shadow: none; }
+/* 失败/取消项不再显示空进度槽：错误原因与操作按钮才是重点。 */
+.upload-item.upload-failed .upload-bar,
+.upload-item.upload-cancelled .upload-bar { display: none; }
 /* 不确定态：push 已经开始但 adb 迟迟不吐百分比（部分 platform-tools 版本 / 部分
    设备就是这样，进度只在结束时给一句「1 file pushed」）。此时进度条停在最后收到的
    百分比上；若从未收到过则是空槽（宽度由 JS 给，见 renderUploadQueue）—— 绝不铺满，
@@ -2347,11 +2436,27 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
    完成态保持一致，界面更清爽，也不会让人误以为在循环加载。 */
 .upload-item.upload-stale .upload-bar > i {
   background: var(--accent);
+  box-shadow: none;
   transition: none;
 }
-.upload-item .upload-err { flex: 1 1 auto; color: var(--err); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.upload-item .btn.tiny { min-height: 22px; }
-.upload-item .btn.tiny[data-uact="cancel"] { color: var(--warn, var(--muted)); }
+.upload-item .upload-err {
+  grid-area: bar; min-width: 0;
+  color: var(--err); font-size: var(--fs-sm);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.upload-item .upload-actions {
+  grid-area: actions; justify-self: end; align-self: center;
+  display: inline-flex; align-items: center; gap: 4px;
+}
+.upload-item .upload-actions .btn.tiny {
+  min-height: 22px; padding: 2px 8px; font-size: var(--fs-xs);
+  background: transparent; border-color: var(--line); color: var(--text-2);
+  box-shadow: none;
+}
+.upload-item .upload-actions .btn.tiny:hover {
+  background: var(--surface-3); border-color: var(--line-strong); color: var(--text);
+}
+.upload-item .upload-actions .btn.tiny[data-uact="cancel"] { color: var(--warn, var(--muted)); }
 
 /* 防呆：传输进行中，会干扰传输的文件操作按钮临时置灰（不改动数据，只提示）。 */
 .btn.transfer-locked, label.btn.transfer-locked {

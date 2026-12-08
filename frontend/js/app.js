@@ -8232,11 +8232,21 @@
       row.dataset.task = t.id;
 
       const isDown = t.kind === "down";
-      const arrow = isDown ? "⬇ " : "⬆ ";
+      const arrow = isDown ? "⬇" : "⬆";
+      const glyph = t.status === "done" ? "✓"
+        : t.status === "failed" ? "✗"
+        : t.status === "cancelled" ? "⊘"
+        : t.status === "reading" ? "…" : arrow;
+      // 状态徽标：颜色由 .upload-item.upload-* 决定，图形只表达方向/结果。
+      const badge = document.createElement("span");
+      badge.className = "upload-badge";
+      badge.setAttribute("aria-hidden", "true");
+      badge.textContent = glyph;
+      row.appendChild(badge);
+
       const name = document.createElement("span");
       name.className = "upload-name";
-      name.textContent = (t.status === "done" ? "✓ " : t.status === "failed" ? "✗ "
-        : t.status === "cancelled" ? "⊘ " : arrow) + t.name;
+      name.textContent = t.name;
       name.title = t.remote || t.name;
       row.appendChild(name);
 
@@ -8272,13 +8282,16 @@
       bar.appendChild(fill);
       row.appendChild(bar);
 
+      if (t.error) {
+        const why = document.createElement("span");
+        why.className = "upload-err";
+        why.textContent = t.error;
+        row.appendChild(why);
+      }
+
+      const actions = document.createElement("span");
+      actions.className = "upload-actions";
       if (t.status === "failed" || t.status === "done") {
-        if (t.error) {
-          const why = document.createElement("span");
-          why.className = "upload-err";
-          why.textContent = t.error;
-          row.appendChild(why);
-        }
         const retry = document.createElement("button");
         retry.className = "btn tiny";
         retry.type = "button";
@@ -8286,7 +8299,7 @@
         retry.dataset.task = t.id;
         retry.textContent = "重试";
         retry.title = t.file ? "用已缓存的文件重新上传（无需重选）" : "重新上传";
-        row.appendChild(retry);
+        actions.appendChild(retry);
       }
       // 进行中的任务给「取消」：终止后端 adb 进程并清理半成品（见 file_transfer_cancel）。
       if (inFlight) {
@@ -8297,7 +8310,7 @@
         cancel.dataset.task = t.id;
         cancel.textContent = "取消";
         cancel.title = "终止本次传输并清理未完成的文件";
-        row.appendChild(cancel);
+        actions.appendChild(cancel);
       }
       const remove = document.createElement("button");
       remove.className = "btn tiny";
@@ -8305,7 +8318,9 @@
       remove.dataset.uact = "remove";
       remove.dataset.task = t.id;
       remove.textContent = "移除";
-      row.appendChild(remove);
+      remove.title = "从队列中移除这一项";
+      actions.appendChild(remove);
+      row.appendChild(actions);
       frag.appendChild(row);
     });
     els.uploadQueueList.textContent = "";
