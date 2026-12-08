@@ -778,7 +778,10 @@ def test_streaming_wav_header_clamps_32bit_size(tmp_path):
     with mr._lock:
         mr._data_bytes = 0xFFFFFFFF      # 正好上限，block_align=4 已对齐
     mr._write_wav()                       # 不应抛 struct.error
-    raw = (tmp_path / "mic_stream.wav").read_bytes()
+    # 只读 44 字节 WAV 头即可校验长度字段：文件是 4GB 级稀疏文件，read_bytes()
+    # 会把整段读进内存触发 MemoryError。
+    with open(tmp_path / "mic_stream.wav", "rb") as f:
+        raw = f.read(44)
     # data 被 block_align=4 对齐：0xFFFFFFFF → 0xFFFFFFFC；RIFF = 36+size 也
     # 一并 clamp 到上限（未 clamp 会溢出 struct.error）。
     aligned = 0xFFFFFFFF - (0xFFFFFFFF % 4)
