@@ -102,15 +102,34 @@ def _rejects_p_flag(reason):
         "unknown switch", "not support"))
 
 
+def _download_leaf(remote):
+    """远端路径的最后一段（POSIX 语义，保留反斜杠等 Windows 特殊字符）。
+
+    不能用 os.path.basename 直接判安全：Windows 上 ntpath 会把 `\\` 也当分隔符，
+    `..\\evil` 会先被它截成 `evil`，于是安全检查看到的是干净名字，而 adb 真正
+    落盘时仍按远端原文拼本地路径。
+    """
+    return str(remote or "").rstrip("/").rsplit("/", 1)[-1]
+
+
 def _download_base(remote):
-    """取下载落地文件名；远端是当前/上级目录时返回空串，由调用方拒绝。
+    """取下载落地文件名；远端是当前/上级目录或含 Windows 分隔符时返回空串。
 
     `/sdcard/..` 这类路径若照常落盘：`os.path.basename("..")` 得到 ".."，
     target 变成保存目录的父目录 —— 它必然「已存在」，最终会把父目录当成
     「下载成功」返回，甚至在改名阶段去动父目录。
+
+    设备端文件名**完全不可信**：Android 允许 `\\` 出现在文件名里，而 adb 在
+    Windows 上按远端最后一段拼本地路径时，`..\\evil` 会被 Windows 当成
+    `..\\evil` 两级路径 —— 文件被写到保存目录之外（可覆盖父目录里的同名文件）。
+    这里直接拒绝含 `\\` 的最后一段；正常 Android 文件几乎不会用反斜杠命名，
+    误伤面远小于越界写盘。
     """
-    base = os.path.basename(str(remote or "").rstrip("/")) or safe_name(remote)
-    return "" if base in (".", "..") else base
+    leaf = _download_leaf(remote)
+    base = os.path.basename(leaf) or safe_name(remote)
+    if base in (".", "..") or "\\" in leaf:
+        return ""
+    return base
 
 
 def _parse_push_progress(text):
@@ -496,7 +515,7 @@ class FileService:
     def download(self, serial, remote, local_dir):
         base = _download_base(remote)
         if not base:
-            return None, "无法下载：远端路径指向了当前/上级目录"
+            return None, "无法下载：远端路径不合法（指向当前/上级目录，或文件名含 Windows 路径分隔符）"
         target = os.path.join(local_dir, base)
         # adb pull 由 adb.exe 落盘，它**不认** \\?\ 前缀（见 core/longpath）：
         # 目标路径超过 260 字符时 adb 只会甩一句含糊的英文错误，文件还不会
@@ -549,7 +568,7 @@ class FileService:
         """
         base = _download_base(remote)
         if not base:
-            return None, "无法下载：远端路径指向了当前/上级目录"
+            return None, "无法下载：远端路径不合法（指向当前/上级目录，或文件名含 Windows 路径分隔符）"
         target = os.path.join(local_dir, base)
         if is_too_long(target):
             return None, explain_long_path(target)

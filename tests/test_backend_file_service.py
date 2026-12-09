@@ -1193,6 +1193,33 @@ def test_download_rejects_dot_current_and_parent(tmp_path):
         assert path is None and "上级目录" in err, (remote, path, err)
 
 
+def test_download_rejects_windows_separator_in_remote_name(tmp_path, monkeypatch):
+    """设备端文件名含 `\\` 时拒绝下载：adb 在 Windows 上会把 `..\\evil` 当成两级路径。
+
+    这是设备端可控输入驱动的越界写盘：保存目录里本该落地 `evil`，实际会被
+    adb 写到 `保存目录\\..\\evil`（父目录）。两个下载入口都必须在起 adb 之前拦住。
+    """
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        return type("R", (), {"stdout": "", "stderr": "", "returncode": 0})()
+
+    monkeypatch.setattr(fs_mod.subprocess, "run", fake_run)
+
+    def _no_popen(*a, **kw):
+        raise AssertionError("不应起 adb")
+
+    monkeypatch.setattr(fs_mod.subprocess, "Popen", _no_popen)
+    svc = FileService()
+    for remote in ("/sdcard/..\\evil.txt", "/sdcard/sub\\..\\evil.txt"):
+        path, err = svc.download("S1", remote, str(tmp_path))
+        assert path is None and "路径分隔符" in err, (remote, path, err)
+        path, err = svc.download_stream("S1", remote, str(tmp_path), task_id=None)
+        assert path is None and "路径分隔符" in err, (remote, path, err)
+    assert not any("pull" in c for c in calls), "危险路径不得下发 adb pull"
+
+
 def test_cancel_cleanup_excludes_preexisting_file(tmp_path, monkeypatch):
     """取消下载只能删本次产生的半成品，不能删用户原有的同名文件。"""
     keep = tmp_path / "a.txt"

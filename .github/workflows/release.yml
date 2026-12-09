@@ -42,9 +42,9 @@ on:
         required: false
         default: ""
 
-# 发版需要写权限（提交、打 tag、建 Release）
+# 默认只读；需要写仓库的 job 单独提权（最小权限）
 permissions:
-  contents: write
+  contents: read
 
 # 同一仓库一次只跑一个发版，避免连点产生交错的版本号
 concurrency:
@@ -61,6 +61,9 @@ jobs:
   # ---------------------------------------------------------------------------
   prepare:
     name: 递增版本号 + 打 tag + 生成说明
+    # 该 job 要提交版本号、打 tag、推送，必须写权限；其余 job 不需要。
+    permissions:
+      contents: write
     # 固定到 ubuntu-24.04（理由见 build.yml 同一处注释）：发版流程最不该
     # 被「镜像换代」这种与代码无关的变更打断。
     runs-on: ubuntu-24.04
@@ -238,6 +241,9 @@ jobs:
   windows:
     name: 打包 + 发版（Windows x64）
     needs: [prepare, test]
+    # 发布 Release / 更新 latest.json 需要写权限
+    permissions:
+      contents: write
     # 固定镜像，不跟 windows-latest：与 build.yml 的 windows job 同一理由。
     runs-on: windows-2022
     steps:

@@ -61,6 +61,36 @@ def test_split_path_no_separator():
     assert head == ""
 
 
+def test_split_path_expands_home():
+    """`~` 必须展开成用户主目录，否则 `~\\docs<Tab>` 永远列不出东西。"""
+    d, prefix, _sep, _head = pc.split_path("~/docs", "/tmp")
+    assert d == os.path.expanduser("~/")
+    assert prefix == "docs"
+
+
+def test_complete_keeps_directory_head(tmp_path):
+    """候选必须带目录前缀：前端整段替换 token，只回名称会把 `D:\\Data\\` 吃掉。"""
+    base = tmp_path / "Data"
+    (base / "Test").mkdir(parents=True)
+    token = str(base) + os.sep + "Te"
+    line = "cd " + token
+    r = pc.complete(line, len(line), str(tmp_path))
+    assert r["is_path"] is True
+    assert str(base) + os.sep + "Test" + os.sep in r["items"]
+
+
+def test_complete_keeps_quoted_directory_head(tmp_path):
+    """带引号的路径补全后仍要是一个完整字面量（前缀 + 右引号都不能丢）。"""
+    base = tmp_path / "Program Files"
+    (base / "Git").mkdir(parents=True)
+    token = '"' + str(base) + os.sep + 'Gi"'
+    line = "cd " + token
+    r = pc.complete(line, len(line), str(tmp_path))
+    assert r["is_path"] is True
+    want = '"' + str(base) + os.sep + "Git" + os.sep + '"'
+    assert want in r["items"]
+
+
 def test_split_path_quoted():
     d, prefix, _sep, head = pc.split_path('"C:\\Program Files\\Gi"', "x")
     assert d == "C:\\Program Files\\"

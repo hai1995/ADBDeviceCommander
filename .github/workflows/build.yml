@@ -185,11 +185,15 @@ jobs:
       - name: 版本号一致性（tag 与源码 VERSION 必须相同）
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
+        env:
+          # ref_name 来自 tag，tag 允许引号/分号等字符；绝不要把它直接插进
+          # PowerShell 脚本文本（${{ }} 在脚本解析前展开，等于代码注入）。
+          REF_NAME: ${{ github.ref_name }}
         run: |
           $m = Select-String -Path core/constants.py -Pattern '^VERSION = "([^"]+)"'
           if (-not $m) { throw "core/constants.py 里找不到 VERSION" }
           $ver = $m.Matches[0].Groups[1].Value
-          $tag = "${{ github.ref_name }}".TrimStart("v")
+          $tag = $env:REF_NAME.TrimStart("v")
           if ($ver -ne $tag) {
             throw "tag=$tag 与源码 VERSION=$ver 不一致：请先跑 python tools/bump_version.py --apply 再打 tag"
           }
@@ -232,10 +236,11 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           $m = Select-String -Path core/constants.py -Pattern '^VERSION = "([^"]+)"'
           $ver = $m.Matches[0].Groups[1].Value
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:REF_NAME
           # 显式列出附件名：用通配符会把「源码包」和「分发件」混在一起传两遍，
           # gh 会因同名重复而报错。
           $assets = @(

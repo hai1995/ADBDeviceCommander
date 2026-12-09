@@ -10730,3 +10730,48 @@ runtime.exited 10:11:19（用户等约 3.5 分钟后手动关窗）
 
 - `boot_stuck_connection`：18 通过 / 0 失败；前端全量 128 个测试文件 0 失败。
 - 全量 pytest：2063 passed, 1 skipped；`ruff check .` 全绿。
+
+---
+
+# 第 40 轮（路径补全吃前缀 + 下载反斜杠越界 + CI 最小权限）
+
+## 1. 路径补全把目录前缀吃掉（功能缺陷，用户可感）
+
+`core/path_complete.py` 只返回候选名称，前端却按 `start` 整段替换 token：
+`cd D:\Data\Te<Tab>` 会变成 `cd Test/`，已输入的 `D:\Data\` 与引号全部丢失。
+修复：`complete()` 用新增的 `_literal_head()` 取 token 原文里的目录前缀，拼回每个
+候选；整段带引号的路径再补回右引号。`split_path()` 同时展开 `~`，否则
+`~\docs<Tab>` 永远扫的是当前目录下的 `~`。前端测试的 mock 改为真实契约
+（候选自带前缀），断言同步为 `cd D:\Test/`。
+
+## 2. 设备文件名含 `\` 时下载越界写盘（安全，中危）
+
+`_download_base()` 在 Windows 上用 `os.path.basename()` 判安全，ntpath 会把
+`\` 当分隔符，`..\evil` 被截成 `evil`，检查通过；但 adb pull 仍按远端最后
+一段拼本地路径，Windows 把 `..\evil` 解析成上一级，文件落到保存目录之外，
+可覆盖父目录同名文件。设备端文件名完全不可信，Android 又允许 `\`。
+修复：新增 `_download_leaf()` 按 POSIX 语义取最后一段，凡含 `\` 直接拒绝，
+`download` 与 `download_stream` 都在起 adb 之前返回明确错误。
+
+## 3. CI/CD 加固（低危）
+
+- `release.yml` 顶层从 `contents: write` 收紧为 `read`，仅 `prepare`（提交/打
+  tag/推送）与 `windows`（建 Release）两个 job 单独提权，测试 job 只读。
+- `build.yml` 两处 `${{ github.ref_name }}` 直接插进 pwsh 脚本正文，改为经
+  `env: REF_NAME` 传入。tag 允许引号/分号等字符，工作流表达式的脚本注入是
+  GitHub 明确警告的模式；环境变量展开不会被重新解析成命令。
+
+## 4. CI/CD 远程记录复核
+
+- 最新 build（main `b4639ec`）：success。
+- 最新 release（`b3afc0a`）：cancelled，被后续 release 的 `concurrency`
+  正常取代，非失败。
+- 较早 build（`a4726be`）：failure，失败步骤为 Python 单测，当前 main 已修复且
+  复跑全绿，无遗留异常。
+
+## 5. 验证
+
+- 全量 pytest：2067 passed, 1 skipped。
+- 前端全量：128 个测试文件 0 失败；`cmd_tab_complete` 29 通过。
+- `pyflakes backend core tools tests`、`ruff check .` 全绿；两份 workflow YAML
+  可正常解析。

@@ -120,7 +120,7 @@ function typeInto(w, input, value) {
   console.log("\n[2] 路径补全：cd D:\\Te 按 Tab 调后端 + 回写候选");
   {
     const { window, doc, calls } = mkEnv({
-      completions: { is_path: true, items: ["Test/", "Temp/", "test.log"], start: 3 },
+      completions: { is_path: true, items: ["D:\\Test/", "D:\\Temp/", "D:\\test.log"], start: 3 },
     });
     const input = doc.getElementById("cmd-input");
     await waitFor(() => doc.getElementById("cmd-prompt").title !== "当前工作目录", 3000, "boot");
@@ -133,24 +133,24 @@ function typeInto(w, input, value) {
     ok(cc.args[1] === "cd D:\\Te".length, "传了光标位置");
     ok(cc.args[2] === "w1", "传了工作区 id");
     await sleep(30);
-    ok(input.value === "cd Test/", "回写第一个候选（实际：" + input.value + "）");
+    ok(input.value === "cd D:\\Test/", "回写第一个候选且保留目录前缀（实际：" + input.value + "）");
     ok(doc.getElementById("cmd-suggest") === null, "路径补全同样没有候选条");
   }
 
   console.log("\n[3] 连续 Tab 循环候选，不重复打后端");
   {
     const { window, doc, calls } = mkEnv({
-      completions: { is_path: true, items: ["Test/", "Temp/"], start: 3 },
+      completions: { is_path: true, items: ["D:\\Test/", "D:\\Temp/"], start: 3 },
     });
     const input = doc.getElementById("cmd-input");
     await waitFor(() => doc.getElementById("cmd-prompt").title !== "当前工作目录", 3000, "boot");
     typeInto(window, input, "cd D:\\Te");
     tabKey(window, input);
     await sleep(30);
-    ok(input.value === "cd Test/", "第一下 Tab 补 Test/");
+    ok(input.value === "cd D:\\Test/", "第一下 Tab 补 D:\\Test/");
     tabKey(window, input);
     await sleep(30);
-    ok(input.value === "cd Temp/", "第二下 Tab 循环到 Temp/（实际：" + input.value + "）");
+    ok(input.value === "cd D:\\Temp/", "第二下 Tab 循环到 D:\\Temp/（实际：" + input.value + "）");
     ok(calls.filter((c) => c.fn === "cmd_complete").length === 1,
       "循环候选不再打后端");
     ok(doc.getElementById("cmd-suggest") === null, "循环候选时也没有候选条");
@@ -208,14 +208,14 @@ function typeInto(w, input, value) {
   console.log("\n[8] Esc 清空输入（无候选条需要收起）");
   {
     const { window, doc } = mkEnv({
-      completions: { is_path: true, items: ["Test/"], start: 3 },
+      completions: { is_path: true, items: ["D:\\Test/"], start: 3 },
     });
     const input = doc.getElementById("cmd-input");
     await waitFor(() => doc.getElementById("cmd-prompt").title !== "当前工作目录", 3000, "boot");
     typeInto(window, input, "cd D:\\Te");
     tabKey(window, input);
     await sleep(30);
-    ok(input.value === "cd Test/", "先补全出内容");
+    ok(input.value === "cd D:\\Test/", "先补全出内容");
     input.dispatchEvent(new window.KeyboardEvent("keydown", {
       key: "Escape", bubbles: true, cancelable: true,
     }));

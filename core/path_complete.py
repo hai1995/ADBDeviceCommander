@@ -75,7 +75,7 @@ def looks_like_path(token):
 def split_path(token, cwd):
     """把路径 token 拆成 ``(dir_abs, prefix, sep, head)``。
 
-    * dir_abs —— 要扫描的目录（已绝对化）；
+    * dir_abs —— 要扫描的目录（已绝对化，`~` 会展开成用户主目录）；
     * prefix  —— 该目录下待匹配的名称前缀（大小写不敏感）；
     * sep     —— 补全目录项时追加的分隔符（Windows `\\`，其余 `/`）；
     * head    —— token 里最后一个分隔符及其之前的部分（含原文），前端据此
@@ -94,14 +94,30 @@ def split_path(token, cwd):
         head, prefix = "", t
     else:
         head, prefix = t[:pos + 1], t[pos + 1:]
-    # 绝对化目录部分：盘符 / UNC / 本机根路径原样用，其余相对 cwd
-    if not head:
+    # 绝对化目录部分：`~` 先展开成主目录；盘符 / UNC / 本机根路径原样用，
+    # 其余相对 cwd。不展开的话 `~\docs<Tab>` 永远列不出东西——PowerShell
+    # 自己会展开 `~`，但补全扫描发生在 Python 这一侧。
+    if head.startswith(("~/", "~\\")):
+        dir_abs = os.path.expanduser(head)
+    elif not head:
         dir_abs = cwd or os.getcwd()
     elif _is_absolute(head):
         dir_abs = head
     else:
         dir_abs = os.path.join(cwd or os.getcwd(), head)
     return dir_abs, prefix, sep, head
+
+
+def _literal_head(token):
+    """token 里最后一个路径分隔符及其之前的原文（保留引号，不做任何净化）。
+
+    与 split_path 的 head 区别：这里**不剥引号**，因为返回给前端的候选要能
+    直接整段替换用户输入的原 token。`"C:\\Program Files\\Gi` 的前缀必须仍是
+    `"C:\\Program Files\\`，否则替换后引号与目录全丢。
+    """
+    t = token or ""
+    pos = max(t.rfind("/"), t.rfind("\\"))
+    return t[:pos + 1] if pos >= 0 else ""
 
 
 def _is_absolute(path):
@@ -147,6 +163,10 @@ def complete(text, cursor, cwd):
 
     返回 ``{"is_path": bool, "items": [...], "start": int, "token": str}``。
 
+    items 是**可直接整段替换 token** 的完整候选：目录前缀（``D:\\Data\\``）会
+    原样拼回候选，前端按 start 替换 [start, cursor) 即可，不会把用户已输入的
+    目录吃掉。旧的「只回名称」契约会让 `cd D:\\Te<Tab>` 变成 `cd Test/`。
+
     职责划分（关键）：
       * **第一个词**且不带路径特征 → is_path=False，交给前端的命令名补全；
       * **后续词**（命令的参数位）一律尝试路径补全——`cd desk` 的 `desk` 是
@@ -163,4 +183,12 @@ def complete(text, cursor, cwd):
         return {"is_path": False, "items": [], "start": start, "token": token}
     dir_abs, prefix, sep, _head = split_path(token, cwd)
     items = list_candidates(dir_abs, prefix, sep)
+    head_text = _literal_head(token)
+    if head_text and items:
+        items = [head_text + it for it in items]
+        # 整段带引号的路径（含空格）：候选也要补回右引号，替换后才是一个
+        # PowerShell 能解析的字面量。只开了引号还没闭合时保持原样，用户继续输。
+        quote = token[:1]
+        if quote in ('"', "'") and token[-1:] == quote:
+            items = [it + quote for it in items]
     return {"is_path": True, "items": items, "start": start, "token": token}
