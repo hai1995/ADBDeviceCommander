@@ -10818,3 +10818,59 @@ runtime.exited 10:11:19（用户等约 3.5 分钟后手动关窗）
 
 新增「探测不确定时不得 start-server」用例；全量 pytest 2068 passed / 1 skipped，
 pyflakes / ruff 全绿。
+
+---
+
+# 第 42 轮（录制死亡收尾 + 性能切包/启停竞态 + 日志覆盖告警复原）
+
+## 1. MF 录制读线程死亡无人收尾（高）
+
+v36 起录屏全走 `MFCaptureService`，但 `AutoRefreshMixin._reap_dead_recordings`
+仍只问旧 `VideoRecorder.died_serials()`。MF 会话因续流耗尽 / 写入失败 / 读流
+异常自行结束后，`_error` 无人消费：
+
+- 界面永远停在「录制中」，实际已无帧写入；
+- `mf_capture._sessions` 一直非空，`_has_inflight_adb_sessions()` 永久为真，
+  压住 adb 自愈。
+
+修复：`MFCaptureSession` 新增 `_user_stop` 与 `failed`（读线程已结束、有错误、
+且不是用户停止）；服务新增 `failed_serials()` 只读快照；自动轮询把该列表与
+旧 `died_serials()` 合并去重后走同一条 `screen_record_stop` 收尾。
+
+## 2. 性能「跟随前台」切包后基线串包（中）
+
+`_apply_focus` 清空了 `_prev`，但 `_collect` 随后执行 `self._prev = cur`，而
+cur 的 frames/janky/proc 仍是切包前按旧包采的累计值。下一帧会用新包累计值减
+旧包累计值，得到假 FPS / 假卡顿。
+
+修复：`_apply_focus` 返回是否切包；切包时同时把 cur 的 frames/janky/jank_cum/
+proc 置 None，再作为新基线。切包后第一、二帧报「无数据」，第三帧起正常差分。
+
+## 3. perf_start 慢启动期间停止仍会发布会话（中）
+
+`perf_start` 建会话要跑 adb（慢设备数秒）。此间用户点停止，`perf_stop` 读不到
+尚未发布的 `_perfs` 直接返回；随后 start 把新会话写入，后台永久采样，前端
+epoch 已变、界面显示已停止。
+
+修复：新增 `_perf_gen` 世代号，`perf_stop` 必自增；`perf_start` 发布前比对，
+不一致则停掉刚建好的 monitor 并返回 `cancelled`，不写 `_perfs`。
+
+## 4. 「日志有缺口」告警是死代码（中）
+
+`_push_logcat_notes` 一直只读 `sess["logcat_notes"]`，但 MF 收尾从未写入该字段，
+带 logcat 录制掉线/重连后的缺口告警永远不出现。修复：`_mf_teardown` 在停止
+抓取、facts 落盘后调用 `_logcat_coverage_notes` 写入 `logcat_notes`。
+
+## 5. 审查后不改
+
+- `MF_RESTART_MAX=20`（约 1 小时）是既定的录制时长上限，不是异常：正常 180s
+  EOF 也计数属于设计，不改。
+- logcat 兼容模式重连时超过 2000 行历史会走「时钟回退」分支导致重复：需要
+  真机缓冲区行为验证，且改动可能丢掉真实回拨日志，本轮不冒险改。
+- 设备移除时 MF 会话不立即 cancel：修复 #1 后读线程会自行报错并被自动收尾，
+  无需再增加一条收尾路径。
+
+## 6. 验证
+
+新增 MF 死亡检测、用户停止排除、切包基线、慢启动停止、logcat notes 共 5 个
+用例；全量 pytest 2073 passed / 1 skipped，pyflakes / ruff 全绿。

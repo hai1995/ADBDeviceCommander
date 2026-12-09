@@ -113,6 +113,8 @@ class PerfMixin:
             self._push_status(
                 "warn", f"⚠ 性能监控最多同时监控 {PERF_MAX_DEVICES:d} 台设备，已忽略：{'、'.join(skipped)}")
         interval = self._perf_interval(interval_ms)
+        with self._perf_lock:
+            gen = self._perf_gen
         pkg = (pkg or "").strip()
         met = perf_normalize_metrics(metrics)
         started, infos, failed = {}, {}, {}
@@ -144,7 +146,16 @@ class PerfMixin:
                     "failed": failed}
         # 新会话就位后再关旧会话：启动失败时旧数据还在，用户不会白丢一段曲线。
         with self._perf_lock:
-            old, self._perfs = dict(self._perfs), started
+            stale = self._perf_gen != gen
+            if not stale:
+                old, self._perfs = dict(self._perfs), started
+        if stale:
+            # 启动耗时期间用户已点停止：绝不能把旧世代的新会话发布出去，
+            # 否则后台继续采样、界面却停在「已停止」，直到关窗才回收。
+            perf_stop_monitors(started.values())
+            return {"ok": True, "cancelled": True, "serial": serials[0],
+                    "interval": interval, "sessions": {}, "failed": failed,
+                    "metrics": list(met)}
         perf_stop_monitors(old.values())
         primary = serials[0] if serials[0] in started else next(iter(started))
         info = infos[primary]
@@ -174,6 +185,7 @@ class PerfMixin:
         serial 为空 = 全部停止；指定则只停那一台（对比时想先收掉一台的情况）。
         """
         with self._perf_lock:
+            self._perf_gen += 1
             if serial:
                 targets = ({serial: self._perfs[serial]}
                            if serial in self._perfs else {})

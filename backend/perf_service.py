@@ -644,7 +644,12 @@ class PerfMonitor:
                 "focus": focus}
 
     def _apply_focus(self, cur):
-        """用本次采样探到的前台包名刷新 pkg（仅跟随前台模式、且确实探到时）。"""
+        """用本次采样探到的前台包名刷新 pkg（仅跟随前台模式、且确实探到时）。
+
+        返回 True 表示本次确实切包。调用方必须同时丢弃 cur 里属于旧包的
+        frames/janky/proc：cur 是切包前按旧 pkg 采到的数据，若直接留作下一帧
+        基线，下一帧就会拿新包累计值减旧包累计值，算出假的 fps / 卡顿。
+        """
         focus = cur.get("focus") or ""
         if focus and _PKG_RE.match(focus) and focus != self.pkg:
             # 前台切换：本帧起改用新包取数，但 _prev 里的 frames/janky/proc 基线
@@ -661,6 +666,8 @@ class PerfMonitor:
                 prev["proc"] = None
             self.pkg = focus
             self.info["pkg"] = focus
+            return True
+        return False
 
     def _collect(self):
         """采一次样，返回 sample dict（失败返回 None）。"""
@@ -677,8 +684,14 @@ class PerfMonitor:
         now = time.time()
         prev = self._prev or {}
         cur = self._diff_state(sec)
-        if self.auto_pkg:
-            self._apply_focus(cur)
+        switched = self._apply_focus(cur) if self.auto_pkg else False
+        # cur 的 frames/janky/proc 是按**旧** pkg 采的；切包后不能把它留作
+        # 下一帧基线，否则下一帧会用新包累计值减旧包累计值（假 fps）。
+        if switched:
+            cur["frames"] = None
+            cur["janky"] = None
+            cur["jank_cum"] = None
+            cur["proc"] = None
         dt = (cur["t"] - prev.get("t", now)) if prev else self.interval
         mem = parse_meminfo(sec.get("MEM", ""))
         batt = parse_battery(sec.get("BATT", "")) or {}

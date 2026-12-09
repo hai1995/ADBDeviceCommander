@@ -141,6 +141,9 @@ class FakeMFCapture:
         self.calls.append(("stop_all",))
         return {s: ([p], "") for s, p in self._products.items()}
 
+    def failed_serials(self):
+        return []
+
     def cancel_all(self):
         self.calls.append(("cancel_all",))
         self._products = {}
@@ -1253,6 +1256,49 @@ def test_reap_dead_recordings_tears_down_and_resets_ui(monkeypatch, tmp_path):
     assert any("录屏中断" in t and "已保留已录片段" in t for t in texts), texts
     # 单文件续流无需事后合成：没有任何「已合成音视频」提示
     assert not any("合成音视频" in t for t in texts), texts
+
+
+def test_reap_detects_mf_session_failure(monkeypatch):
+    """MF 读线程自行报错退出也要触发死亡收尾。
+
+    回归：v36 全走 MF 后，`_reap_dead_recordings` 仍只问旧 `video.died_serials()`，
+    MF 会话的 `_error` 无人消费——界面永远「录制中」，`mf_capture._sessions`
+    一直非空还会永久压住 adb 自愈。
+    """
+    api = _make_api()
+    api._rec_session = _dead_rec_session(".")
+    spawned = []
+    monkeypatch.setattr(api.workers, "spawn",
+                        lambda key, fn, *a, **kw: spawned.append((key, fn, a, kw)))
+    api.mf_capture.failed_serials = lambda: ["A1"]
+
+    class FakeVideo:
+        def died_serials(self):
+            return []
+
+    api.video = FakeVideo()
+    api._reap_dead_recordings()
+
+    assert spawned and spawned[0][2] == (["A1"], []), spawned
+
+
+def test_mf_failed_serials_ignores_user_stop():
+    """用户自己点停止/取消造成的读线程结束，不得被当成意外死亡再收一次。"""
+    from types import SimpleNamespace
+
+    from backend.mf_capture_service import MFCaptureService, MFCaptureSession
+
+    native = SimpleNamespace(available=True)
+    failed = MFCaptureSession(native, "A1", ".", "a1", 1080, 1920)
+    failed._read_done.set()
+    failed._error = "读流失败"
+    stopped = MFCaptureSession(native, "B2", ".", "b2", 1080, 1920)
+    stopped._read_done.set()
+    stopped._error = "finalize 失败"
+    stopped._user_stop = True
+    svc = MFCaptureService(native=native)
+    svc._sessions = {"A1": failed, "B2": stopped}
+    assert svc.failed_serials() == ["A1"]
 
 
 def test_reap_limit_hit_is_reported_as_normal_end(tmp_path):
@@ -3173,6 +3219,35 @@ def test_perf_start_monitors_all_selected_devices(monkeypatch):
     assert stopped["samples"] == 2
     assert sorted(stopped["sessions"]) == ["A1", "B2"]
     assert all(m.stopped for m in api._perfs.values())
+
+
+def test_perf_stop_during_slow_start_does_not_publish(monkeypatch):
+    """start 还在建会话时点停止，start 返回后不得再把会话发布出去。
+
+    回归：perf_stop 读不到尚未发布的 _perfs，直接返回；随后 perf_start
+    把新会话写进 _perfs，后台永久采样，而前端 epoch 已变、界面显示已停止。
+    """
+    api = _make_api()
+    monkeypatch.setattr(api.devices, "selected_serials", lambda: ["A1"])
+    entered, release = threading.Event(), threading.Event()
+
+    class _Slow(_FakePerfMon):
+        def start(self):
+            entered.set()
+            release.wait(3)
+            self.started = True
+            return True, ""
+
+    patch_ctrl(monkeypatch, "PerfMonitor", _Slow)
+    result = {}
+    t = threading.Thread(target=lambda: result.update(api.perf_start(None, 1000)))
+    t.start()
+    assert entered.wait(3), "PerfMonitor.start 未被调用"
+    api.perf_stop()          # 启动会话尚未发布
+    release.set()
+    t.join(3)
+    assert result.get("cancelled") is True, result
+    assert api._perfs == {}, "停止后不得遗留后台采样会话"
 
 
 def test_perf_poll_accepts_per_device_cursor(monkeypatch):

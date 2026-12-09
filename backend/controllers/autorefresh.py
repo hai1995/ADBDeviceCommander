@@ -87,15 +87,26 @@ class AutoRefreshMixin:
         if self.workers.is_running("rec-reap-dead"):
             return
         died = self.video.died_serials()
+        # [v36 MF 补漏] 同源录制的读线程出错后会自行结束，不经过旧 VideoRecorder
+        # 的 died_serials()。不把这类会话取出来，界面会永远停在「录制中」，且
+        # `_sessions` 一直非空会永久压住 adb 自愈。failed_serials 只读不清，真正
+        # 收尾仍走 screen_record_stop → stop_all。
+        mf_failed_fn = getattr(self.mf_capture, "failed_serials", None)
+        try:
+            mf_failed = (mf_failed_fn() if mf_failed_fn else []) or []
+        except Exception:  # noqa: BLE001  故障检测失败不能拖垮自动轮询
+            mf_failed = []
+        # 去重且保持顺序：同一台设备只收尾一次。
+        dead = list(dict.fromkeys(list(died) + list(mf_failed)))
         # 「跑到分段上限后自己结束」与「被外力打断」在本地表现完全一样（adb 客户端
         # 自己退出），但结论相反：前者视频完整、只是录到头了，后者才需要重录。
         # 分开取标记，才能给用户不同的话。替身没有该方法时按「没有」处理。
         fn = getattr(self.video, "limit_serials", None)
         hit_limit = fn() if fn else []
-        if not died and not hit_limit:
+        if not dead and not hit_limit:
             return
         self.workers.spawn(
-            "rec-reap-dead", self._teardown_dead_recordings, died, hit_limit)
+            "rec-reap-dead", self._teardown_dead_recordings, dead, hit_limit)
 
     def _teardown_dead_recordings(self, serials, hit_limit=()):
         """（后台 worker）收尾自行退出的录屏：与手动停止同一条完整路径。

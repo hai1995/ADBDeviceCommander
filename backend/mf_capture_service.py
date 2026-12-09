@@ -113,6 +113,10 @@ class MFCaptureSession:
         self._proc = None
         self._handle = 0
         self._stop = threading.Event()
+        # 是否是「用户主动停止 / 取消」。用于区分读线程自然结束与异常结束：
+        # 用户停止时 _error 可能为空、也可能带着收尾错误，但绝不能反过来被
+        # 自动死亡收尾当成「意外中断」再收一次。
+        self._user_stop = False
         self._read_thread = None
         self._err_thread = None
         # [修复-真机 overflow] 音频排空定时器：独立于视频帧，周期把 native 音频
@@ -442,6 +446,17 @@ class MFCaptureSession:
             pass
 
     # ---- 停止 / 取消 ---------------------------------------------------
+    @property
+    def failed(self):
+        """读线程已自行结束且记录了错误（用户没点停止）。
+
+        这种情况必须由 controller 自动收尾：否则 `_sessions` 永远留着，
+        `_has_inflight_adb_sessions()` 会一直为真、压住 adb 自愈，界面也
+        永远停在「录制中」。
+        """
+        return bool(self._error and self._read_done.is_set()
+                    and not self._user_stop)
+
     def _stop_producers(self):
         """[多设备收尾根治 v31·阶段1] 停 adb 进程 + 停音频定时器 + 等读线程退出。
 
@@ -450,6 +465,7 @@ class MFCaptureSession:
         被设备 B（尤其卡死重启那台）仍在投递的 write_video 顶过 60s——真机 2 台
         设备收尾 249s 仍丢成片即此病根。单设备 stop() 行为完全不变。
         """
+        self._user_stop = True
         self._stop.set()
         self._stop_drain()          # 先停音频排空定时器，再 finalize
         # [收尾根治 v27] 停定时器后立刻撤销 worker 队列里尚未执行的 drain。
@@ -810,6 +826,7 @@ class MFCaptureSession:
 
     def cancel(self):
         """取消：停 adb → native discard（不发布）→ 删临时文件。"""
+        self._user_stop = True
         self._stop.set()
         self._stop_drain()          # 先停音频排空定时器，再 discard
         self._close_proc()
@@ -1010,6 +1027,16 @@ class MFCaptureService:
         _rlog.event("mf", "start_done", count=len(started),
                     degraded=bool(self.degrade_note))
         return True, "", firsts
+
+    def failed_serials(self):
+        """返回「读线程已因错误自行结束」的在线会话 serial。
+
+        只读快照，不清会话：真正的收尾走 stop_all（由 controller 的自动
+        死亡收尾调用），避免这里消费掉错误后会话仍挂在 `_sessions` 里。
+        """
+        with self._lock:
+            pairs = list(self._sessions.items())
+        return [s for s, sess in pairs if getattr(sess, "failed", False)]
 
     def stop_all(self):
         """[多设备收尾根治 v31] 三阶段收尾，返回 {serial: ([路径], 错误)}。

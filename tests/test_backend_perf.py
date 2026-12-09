@@ -929,6 +929,37 @@ def test_focus_switch_resets_per_pkg_diff_baseline():
     assert auto._prev["stat"] == {"total": 100, "idle": 60}, "整机 stat 与包无关，应保留"
 
 
+def test_collect_focus_switch_drops_old_pkg_baseline(monkeypatch):
+    """[回归] 切包后的下一帧不能拿新包累计值减旧包累计值。
+
+    `_apply_focus` 清的是 `_prev`（旧包），但 `_collect` 随后执行
+    `self._prev = cur`，而 cur 的 frames/janky/proc 仍是切包前按旧包采的。
+    不把 cur 的这三项也清掉，下一帧就会用新包累计值减旧包累计值，算出
+    亿级假 FPS / 假卡顿。
+    """
+    auto = svc.PerfMonitor("adb", "S1", 1.0, "")
+    auto.pkg = "com.a.app"
+    auto._prev = {"t": 1.0, "stat": {"total": 100, "idle": 60},
+                  "proc": {"utime": 50, "stime": 10},
+                  "frames": 1000, "janky": 10, "jank_cum": 1.0,
+                  "focus": "com.a.app"}
+
+    def raw(focus, frames):
+        return (_RAW.replace("Total frames rendered: 1000",
+                             f"Total frames rendered: {frames}")
+                + "@@FOCUS\n  mCurrentFocus=Window{8f u0 " + focus + "/Main}\n")
+
+    raws = iter([raw("com.b.app", 5000)])
+    monkeypatch.setattr(auto, "_run", lambda *a, **k: _Proc(next(raws)))
+    s = auto._collect()                   # 切包帧：A -> B
+    assert auto.pkg == "com.b.app"
+    assert s["fps"] is None, f"切包当帧不得拿 A/B 差值算 FPS：{s['fps']}"
+    assert s["jank"] is None
+    assert s["app_cpu"] is None
+    assert auto._prev["frames"] is None, "cur 里旧包的帧基线也必须清空"
+    assert auto._prev["proc"] is None
+
+
 def test_focus_unchanged_keeps_diff_baseline():
     """前台包没变时不重置基线，否则每帧都会误清、fps 永远采不到。"""
     auto = svc.PerfMonitor("adb", "S1", 1.0, "")

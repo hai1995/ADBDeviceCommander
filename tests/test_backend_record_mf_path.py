@@ -182,6 +182,26 @@ def test_stop_uses_mf_teardown(monkeypatch, tmp_path):
     assert api._rec_session == {}
 
 
+def test_mf_teardown_writes_logcat_coverage_notes(monkeypatch, tmp_path):
+    """收尾必须把 logcat 覆盖度结论写进 sess，_push_logcat_notes 才播得出来。
+
+    回归：`_logcat_coverage_notes` 早已实现，但 MF 收尾从未调用它，
+    `sess["logcat_notes"]` 恒不存在——带日志录制掉线后的「日志有缺口」
+    强提醒永远是死代码。
+    """
+    api = _api(monkeypatch, tmp_path)
+    api.mf_capture = FakeMFCapture(available=True)
+    api._stop_logcat_captures = lambda sess: None
+    api._logcat_coverage_notes = lambda sess, cap_map: [("warn", "日志有缺口")]
+    sess = {
+        "dir": str(tmp_path), "ts": "ts1", "with_mic": False,
+        "with_zip": False,
+        "logcat_captures": {"SER1": str(tmp_path / "logcat_SER1.txt")},
+    }
+    api._mf_teardown(sess)
+    assert sess["logcat_notes"] == [("warn", "日志有缺口")]
+
+
 def test_mf_stop_no_video_reports_failure_not_fake_success(monkeypatch, tmp_path):
     """[真失败根治 v28] MF 收尾没产出任何视频，只有 logcat txt 时，
     完成提示绝不能谎报「✓ 录屏已完成：1 个文件已保存」。

@@ -267,6 +267,12 @@ class RecordMixin:
         # 读到尚未写入的 facts。native 收尾（stop_all）本身耗秒级，与其等等
         # 落盘并行意义不大，故放在最前面串行等待。
         self._stop_logcat_captures(sess)
+        # [日志覆盖告警复原] _push_logcat_notes 一直只读 sess["logcat_notes"]，
+        # 但 MF 收尾从未写入该字段 —— 带 logcat 录制掉线/重连后的「日志有缺口」
+        # 强提醒因此永远不出现。必须在抓取停止、facts 落盘之后算。
+        if (sess or {}).get("logcat_captures"):
+            sess["logcat_notes"] = self._logcat_coverage_notes(
+                sess, sess.get("logcat_captures") or {})
         results = self.mf_capture.stop_all()   # {serial: ([路径], 错误)}
         files = []
         # [真失败根治 v28] 视频成片与 logcat 等附带文件分开记：完成提示必须按

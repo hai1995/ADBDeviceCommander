@@ -112,6 +112,10 @@ class WebApiBase:
         # 会话对象在 perf_start 时创建，perf_stop / shutdown 时收尾。
         self._perfs = {}                        # serial -> PerfMonitor
         self._perf_lock = threading.Lock()
+        # start/stop 世代：perf_start 建会话要跑 adb（慢设备数秒），若用户
+        # 在此期间点了停止，旧实现会在 stop 返回后仍把新会话发布出去，
+        # 后台永久采样而界面已显示停止。start 发布前比对该值，不一致就丢弃。
+        self._perf_gen = 0
         # Monkey 压力测试：serial -> 运行会话（proc / 统计 / 输出尾部）。每台
         # 一条独立 Popen + 读线程；关闭窗口时 _monkey_cleanup 兜底收尾。
         self._monkey_runs = {}
