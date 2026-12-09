@@ -2007,6 +2007,46 @@ def test_open_local_file_blocks_uppercase_executable(monkeypatch, tmp_path):
     api.workers.shutdown(timeout=2.0)
 
 
+@pytest.mark.parametrize("ext", [
+    # 脚本组件 / Scriptlet：打开即由 scrobj.dll 执行文件内的脚本
+    ".sct", ".wsc", ".ws",
+    # 设置 / ClickOnce / 应用包：打开即交给安装器或应用宿主
+    ".settingcontent-ms", ".application", ".appref-ms", ".vsto", ".air",
+    ".msix", ".msixbundle", ".appx", ".appxbundle",
+    # 外壳处理器：可让本机主动连接设备指定的 UNC / WebDAV 地址
+    ".search-ms", ".library-ms", ".scf", ".website",
+    # 其它会加载可执行内容的类型
+    ".diagcab", ".gadget", ".xll", ".jnlp", ".theme", ".themepack",
+    ".chm", ".pyc", ".pyz",
+])
+def test_open_local_file_blocks_script_host_and_installer_extensions(
+        monkeypatch, tmp_path, ext):
+    """设备文件名换成脚本宿主 / 安装器扩展名时，同样只能打开所在目录。
+
+    回归：旧白名单只列了 exe/bat/ps1/lnk 等常见类型，`.sct` / `.wsc`
+    （scrobj.dll 直接执行脚本）、`.settingcontent-ms`、`.application`
+    （ClickOnce）等仍会被 os.startfile 直接执行 —— 与 `report.pdf.exe`
+    是同一条「设备端放文件、用户点查看就中招」的链路。
+    """
+    api = _make_api()
+    f = tmp_path / ("report.pdf" + ext)
+    f.write_text("MZ", encoding="utf-8")
+    launched = []
+    monkeypatch.setattr(ctrl.os, "startfile",
+                        lambda p: launched.append(("startfile", p)), raising=False)
+    monkeypatch.setattr(ctrl.subprocess, "Popen",
+                        lambda cmd, **kw: launched.append(("popen", list(cmd))))
+
+    res = api.open_local_file(str(f))
+
+    assert res["ok"] is True and res.get("note") == "unsafe_ext", (ext, res)
+    argv = launched[0][1]
+    argv = [argv] if isinstance(argv, str) else list(argv)
+    assert str(f) not in argv, (ext, launched)
+    assert str(tmp_path) in argv, (ext, launched)
+    api.workers.shutdown(timeout=2.0)
+
+
 # ---------------------------------------------------------------------------
 # 交互式 adb shell：停止按钮必须保持可用
 # ---------------------------------------------------------------------------

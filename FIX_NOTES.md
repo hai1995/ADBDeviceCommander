@@ -10607,3 +10607,48 @@ support the context manager protocol | scope_detail=start_server
 - 受影响用例连跑 10 轮：30/30 通过；`test_backend_mf_native.py` 87 passed。
 - 全量 pytest：2038 passed, 1 skipped；`pyflakes backend core tools tests` 与
   `ruff check .`（CI 口径）全绿。
+
+---
+
+# 第 38 轮（安全检查：设备文件打开白名单缺口 + CI 发版脚本注入）
+
+## 远程 CI/CD 现状
+
+- release #100（2026-12-09 01:36）成功；build #546（同一提交的 push）成功。
+- 上一条 release #99 的失败是第 37 轮已修复的 `test_restart_cap_prevents_endless_respawn`
+  时序偶发，同一提交随后全绿，没有其它遗留异常。
+
+## 修复 1：`open_local_file` 的危险扩展名白名单不完整（安全）
+
+`backend/controllers/file.py` 的 `_UNSAFE_OPEN_EXTS` 只列了 exe/bat/ps1/lnk
+等常见类型，但 `view()` 会把**设备端文件名（含扩展名）**保留进 pull 落地的
+临时文件名，用户点「查看 → 打开本地文件」时 `os.startfile` 仍会直接执行：
+
+- `.sct` / `.wsc` / `.ws`：由 scrobj.dll 执行的脚本组件；
+- `.settingcontent-ms`、`.application` / `.appref-ms`（ClickOnce）、
+  `.msix` / `.appx` 等应用包：打开即交给脚本宿主或安装器；
+- `.search-ms` / `.library-ms` / `.scf` / `.website`：外壳处理器可让本机主动
+  连接设备指定的 UNC / WebDAV 地址（泄露 NTLM）；
+- `.diagcab` / `.gadget` / `.xll` / `.jnlp` / `.vsto` / `.air` / `.theme` /
+  `.chm` / `.pyc` / `.pyz` 等同样会加载可执行内容。
+
+现已补全为按「脚本宿主 / 安装器 / 外壳处理器」分组的白名单；命中时只打开
+所在文件夹（原行为不变），不影响 `.txt` / `.log` / `.png` / `.html` 等正常
+查看与性能报告自动打开。
+
+## 修复 2：release 工作流的 workflow_dispatch 输入可注入 shell（CI 安全）
+
+`${{ github.event.inputs.version }}` 被直接插值进 `run:` 脚本正文，输入
+`"; <命令>` 会被 shell 当命令执行（GitHub 明确警告的 script injection）。
+现将 `version`、任务输出 `version/tag` 统一改走 `env:` 环境变量再展开；
+同时新增「只允许从 main 触发」的守卫 —— `workflow_dispatch` 可在任意分支
+手动触发，而该工作流会提交、打 tag 并发布 Release，必须限定主干（也符合
+本项目单分支开发的约定）。
+
+## 回归
+
+- 新增参数化用例 `test_open_local_file_blocks_script_host_and_installer_extensions`
+  （24 种扩展名，逐个断言只打开所在目录、绝不把文件交给系统打开）。
+- `tests/test_backend_controller.py -k open_local_file`：30 passed。
+- 全量 pytest：2063 passed, 1 skipped；`pyflakes backend core tools tests` 与
+  `ruff check .`（CI 口径）全绿；release.yml 通过 YAML 解析校验。

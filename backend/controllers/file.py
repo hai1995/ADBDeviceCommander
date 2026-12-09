@@ -22,10 +22,22 @@ from core.longpath import long_path, path_getsize, path_isdir, path_isfile
 # 「查看」→「打开本地文件」就等于运行了未知程序。设备不可信，因此这些扩展名
 # 一律不自动执行，只打开所在文件夹。
 _UNSAFE_OPEN_EXTS = frozenset({
-    ".exe", ".com", ".scr", ".pif", ".bat", ".cmd", ".msi", ".msp",
-    ".cpl", ".reg", ".lnk", ".url", ".js", ".jse", ".vbs", ".vbe",
-    ".wsf", ".wsh", ".hta", ".ps1", ".psm1", ".jar", ".py", ".pyw", ".rb",
-    ".desktop", ".sh", ".bash", ".zsh", ".command",
+    # Windows 原生可执行 / 安装包
+    ".exe", ".com", ".scr", ".pif", ".bat", ".cmd", ".msi", ".msp", ".msu",
+    ".cpl", ".reg", ".lnk", ".url",
+    # 脚本宿主（WSH / PowerShell / HTA / Python / shell / Java）
+    ".js", ".jse", ".vbs", ".vbe", ".wsf", ".wsh", ".ws", ".hta",
+    ".ps1", ".psm1", ".py", ".pyw", ".pyc", ".pyo", ".pyz", ".pyzw",
+    ".rb", ".jar", ".jnlp", ".desktop", ".sh", ".bash", ".zsh", ".command",
+    # 脚本组件 / Scriptlet（scrobj.dll 直接执行文件里的脚本）
+    ".sct", ".wsc",
+    # ClickOnce / 应用包 / 安装器：打开即安装并运行
+    ".application", ".appref-ms", ".vsto", ".air",
+    ".msix", ".msixbundle", ".appx", ".appxbundle",
+    # Windows 外壳处理器：可借 UNC / WebDAV 让本机主动连接远端（泄露 NTLM）
+    ".settingcontent-ms", ".search-ms", ".library-ms", ".scf", ".website",
+    # 会加载可执行内容 / 自带脚本宿主的其它类型
+    ".diagcab", ".gadget", ".xll", ".theme", ".themepack", ".chm", ".hlp",
 })
 
 

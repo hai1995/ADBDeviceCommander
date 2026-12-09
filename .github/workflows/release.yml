@@ -73,15 +73,29 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           fetch-depth: 0
 
+      - name: 校验触发分支（只允许 main）
+        run: |
+          # workflow_dispatch 可以在任意分支上手动触发，而本工作流会提交、打 tag
+          # 并发布 Release。限定 main，避免从功能分支发出一版游离于主干之外的代码。
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::发版只能从 main 分支触发（当前 $GITHUB_REF）。请切换到 main 后再 Run workflow。"
+            exit 1
+          fi
+
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
 
       - name: 递增版本号（写入源码）
         id: bump
+        env:
+          # 用户输入只经环境变量进入 shell。直接写 "${{ github.event.inputs.version }}"
+          # 会被当成脚本正文（如 `"; rm -rf ...`），这是 GitHub 明确警告的
+          # script injection；环境变量展开不会被重新解析成命令。
+          VERSION_INPUT: ${{ github.event.inputs.version }}
         run: |
-          if [ -n "${{ github.event.inputs.version }}" ]; then
-            python tools/bump_version.py --apply --set "${{ github.event.inputs.version }}"
+          if [ -n "$VERSION_INPUT" ]; then
+            python tools/bump_version.py --apply --set "$VERSION_INPUT"
           else
             python tools/bump_version.py --apply
           fi
@@ -96,10 +110,14 @@ jobs:
           echo "- 新版本号：$VER" >> "$GITHUB_STEP_SUMMARY"
 
       - name: 提交并推送 tag
+        env:
+          # 同样走环境变量：VERSION 来自源码文本，理论上也可能被写成命令片段。
+          NEW_VERSION: ${{ steps.bump.outputs.version }}
+          NEW_TAG: ${{ steps.bump.outputs.tag }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          TAG="${{ steps.bump.outputs.tag }}"
+          TAG="$NEW_TAG"
           for f in core/constants.py main.py README.md; do
             [ -f "$f" ] && git add "$f"
           done
@@ -117,12 +135,12 @@ jobs:
                && [ "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$HEAD_SHA" ]; then
               echo "版本号与本 tag 一致，复用已存在的 $TAG（源码内容相同）"
             else
-              echo "::error::版本号 ${{ steps.bump.outputs.version }} 与当前源码一致，未产生新提交，也没有指向当前提交的 tag。"
+              echo "::error::版本号 $NEW_VERSION 与当前源码一致，未产生新提交，也没有指向当前提交的 tag。"
               echo "::error::最常见的原因是同一分钟内触发了两次发版（版本号精确到分钟）。请等下一分钟再触发，或显式填写一个更大的 version。"
               exit 1
             fi
           else
-            git commit -m "release: v${{ steps.bump.outputs.version }}"
+            git commit -m "release: v$NEW_VERSION"
             git tag "$TAG"
             BRANCH=$(git rev-parse --abbrev-ref HEAD)
             git push origin "$BRANCH" --tags
@@ -283,9 +301,12 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 与 prepare 同理：任务输出经环境变量进入脚本，不做字符串插值。
+          VER: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          $ver = "${{ needs.prepare.outputs.version }}"
-          $tag = "${{ needs.prepare.outputs.tag }}"
+          $ver = $env:VER
+          $tag = $env:TAG
           $assets = @(
             "dist/ADBDeviceCommander_v${ver}_win64.zip",
             "dist/ADBDeviceCommander_v${ver}.zip",
