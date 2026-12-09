@@ -521,36 +521,55 @@ def _arm_boot_watchdog(api):
     """
     import threading
 
-    def _check():
+    def _is_booted():
         try:
-            booted = bool(getattr(getattr(api, "state", None), "booted", False))
+            return bool(getattr(getattr(api, "state", None), "booted", False))
         except Exception:  # noqa: BLE001  看门狗自身绝不把启动搞挂
-            booted = True
-        if booted:
+            return True
+
+    def _check():
+        if _is_booted():
             return
         log_file = ""
         with contextlib.suppress(Exception):
             log_file = _rlog.current_file()
         _rlog.event(
             "boot", "frontend_stuck", level="WARNING",
-            message="dom_loaded 后 60s 前端仍未调用 boot()：pywebview 桥接未就绪"
-                    "或启动流程卡死（安全软件拦截 WebView2 / 受控目录 / Runtime 异常）",
+            message="dom_loaded 后 60s 前端仍未完成 boot()：pywebview 桥接未就绪"
+                    "或启动流程卡顿（安全软件拦截 WebView2 / 受控目录 / 慢机器）。"
+                    "前端仍在自动重试，最长等待 10 分钟。",
             exe=sys.executable, program_dir=program_dir(), log_file=log_file)
         # 只在打包态弹原生窗：源码运行时开发者看控制台与日志就够了。
-        if not getattr(sys, "frozen", False):
-            return
-        _show_native_error(
-            "ADB 设备指令台 · 界面引擎未启动",
-            ["程序窗口已打开，但界面与后台的连接在 60 秒内没有建立。",
-             "常见原因：",
-             "· 安全软件（EDR / 杀毒 / 桌面管控）拦截了 WebView2；",
-             "· 程序运行在受控或临时目录（例如 UniAccessAgentDownloadData）；",
-             "· WebView2 Runtime 损坏或版本异常。",
-             "建议按顺序尝试：",
-             "1. 把程序目录和 msedgewebview2.exe 加入安全软件白名单；",
-             "2. 把程序复制到普通目录（如 D:\\Apps\\ADB设备指令台）再运行；",
-             "3. 安装 / 修复 Microsoft Edge WebView2 Runtime。",
-             "日志文件：" + (log_file or "（未生成，请查看程序目录 logs 文件夹）")])
+        # 弹窗只做排查指引，不关闭程序；前端仍会在 10 分钟预算内持续重试 boot()。
+        if getattr(sys, "frozen", False):
+            _show_native_error(
+                "ADB 设备指令台 · 界面引擎仍在启动",
+                ["程序窗口已打开，界面与后台的连接在 60 秒内还没建立。",
+                 "程序会在后台继续自动重试（最长 10 分钟），可以先不必关闭窗口。",
+                 "若长时间仍无响应，常见原因：",
+                 "· 安全软件（EDR / 杀毒 / 桌面管控）拦截了 WebView2；",
+                 "· 程序运行在受控或临时目录（例如 UniAccessAgentDownloadData）；",
+                 "· 首次运行 WebView2 冷启动慢，或 Runtime 损坏 / 版本异常。",
+                 "建议按顺序尝试：",
+                 "1. 把程序目录和 msedgewebview2.exe 加入安全软件白名单；",
+                 "2. 把程序复制到普通目录（如 D:\\Apps\\ADB设备指令台）再运行；",
+                 "3. 安装 / 修复 Microsoft Edge WebView2 Runtime。",
+                 "日志文件：" + (log_file or "（未生成，请查看程序目录 logs 文件夹）")])
+        # 首轮告警后继续观察：恢复则记录耗时，10 分钟仍未 boot 才记 give_up。
+        t_wait = time.monotonic()
+        deadline = t_wait + 540.0
+        while time.monotonic() < deadline:
+            time.sleep(15)
+            if _is_booted():
+                _rlog.event(
+                    "boot", "frontend_recovered", level="INFO",
+                    message="watchdog 告警后前端完成 boot()，启动已恢复",
+                    waited_s=round(time.monotonic() - t_wait + 60.0, 1))
+                return
+        _rlog.event(
+            "boot", "frontend_stuck_giveup", level="ERROR",
+            message="dom_loaded 后约 10 分钟前端仍未完成 boot()：请按提示排查"
+                    "安全软件 / 受控目录 / WebView2 Runtime")
 
     with contextlib.suppress(Exception):
         timer = threading.Timer(60.0, _check)

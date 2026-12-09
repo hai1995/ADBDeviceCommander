@@ -10652,3 +10652,67 @@ support the context manager protocol | scope_detail=start_server
 - `tests/test_backend_controller.py -k open_local_file`：30 passed。
 - 全量 pytest：2063 passed, 1 skipped；`pyflakes backend core tools tests` 与
   `ruff check .`（CI 口径）全绿；release.yml 通过 YAML 解析校验。
+
+---
+
+# 第 39 轮（清理冗余分支 + 慢机器启动预算 10 分钟）
+
+## 1. 冗余分支审查与移除
+
+远程只剩 `main` 与 `trae/agent-Xj4g6V`（tip `4760fe5`，2026-12-08 10:29）。
+逐项核对后确认可删：
+
+- 不是 `main` 的祖先，也没有任何开放的 PR（1~5 号 PR 全部 closed，且 head 不是它）；
+- `git diff --name-status main origin/trae/agent-Xj4g6V` 没有任何「只在分支存在」
+  的文件；该分支 tip 的唯一改动（移除 Tab 补全候选浮层）在 `main` 中已存在
+  （`_cmdRenderSuggest` / `_suggestItems` 在 main 均已删除）；
+- 其余差异全部是 main 后续 20+ 轮的修复/整理，属于被主干取代的旧实现。
+
+已通过 GitHub API 删除该 ref（HTTP 204），复核远程分支只剩 `main`。
+
+## 2. 现场日志：慢机器上「窗口出来了但没启动」
+
+用户回传 `runtime-2026-12-09.log`（v2026.1209.0136，受控目录）：
+
+```
+window_created  1.34s
+window_shown   36.02s      ← WebView2 冷启动 / EDR 扫描
+dom_loaded     47.99s
+bridge_probe   stage=boot-call, apiFns=112,
+               err="unhandledrejection: api.scrcpy_probe is not a function"
+frontend_stuck dom_loaded 后 60s 前端仍未调用 boot()
+runtime.exited 10:11:19（用户等约 3.5 分钟后手动关窗）
+```
+
+结论：仅「把等待调到 10 分钟」不够，原实现还有两个会让它在慢机器上直接放弃的
+缺口：
+
+1. `start()` 只等 `boot` 方法 8s，失败后只重试 **一次**（3s）；慢机器上桥接
+   方法晚于 8s 挂上，或单次调用迟迟不落定，就再没有下一次机会。
+2. `probeScrcpy()`、`loadRuntimeLogInfo()` 在启动早期直接调用
+   `api.xxx()`，方法尚未注入时抛 `xxx is not a function`，留下未处理拒绝
+   （日志里的 err 就是前者）；scrcpy 状态行也不会在 boot 后补探测。
+
+## 3. 改动
+
+- `frontend/js/app.js`
+  - 启动预算 `BOOT_BUDGET_MS = 10min`：预算内循环「等 boot 方法（首轮 8s、
+    之后每次 5s 切片）→ 调 boot（单次 20s 超时）→ 失败按 3s/6s/…/15s 退避」，
+    每轮刷新「启动重试中… / 已等待 Ns」；只有预算耗尽才收 splash、显示
+    「界面引擎连接超时」遮罩与「重新加载界面」。
+  - 新增 `bootConfirmed`（只由后端 booted 事件置真），与 5s「先放开按钮」的
+    `booted` 兜底区分，避免兜底把重试循环提前结束。
+  - `probeScrcpy()`、`loadRuntimeLogInfo()` 先判 `typeof liveApi().xxx ===
+    "function"`；`onBooted` 补一次 `probeScrcpy()`，状态行不再停在「未就绪」。
+- `main.py`：启动看门狗 60s 告警后不再「报一次就结束」，而是继续观察 10 分钟；
+  期间恢复记 `boot.frontend_recovered`（含等待秒数），10 分钟仍未 boot 才记
+  `boot.frontend_stuck_giveup`。原生提示文案改为「仍在后台自动重试（最长 10 分钟）」。
+- `tests/frontend/boot_stuck_connection.test.cjs`：新增 [F]（boot 方法 9s 后才
+  注入仍要启动、且无未处理拒绝）与 [G]（连续失败后必须继续重试，不能只有一次）。
+- `tests/test_backend_silent_failures.py`：豁免检查同时接受 `api.xxx(` 与
+  `liveApi().xxx(` 两种调用形式（启动期需要跟进桥接重新注入）。
+
+## 4. 回归
+
+- `boot_stuck_connection`：18 通过 / 0 失败；前端全量 128 个测试文件 0 失败。
+- 全量 pytest：2063 passed, 1 skipped；`ruff check .` 全绿。

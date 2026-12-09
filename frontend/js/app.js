@@ -300,6 +300,9 @@
   let api = null;
   let devices = [];
   let booted = false;
+  // 「后端确认 booted」与 booted 不同：booted 还会被 5s 兜底置真（只为先把
+  // 按钮放开），不能用来判断启动是否真的完成。启动重试循环只看这个。
+  let bootConfirmed = false;
   // 启动时随 booted 载荷下发的那份用户配置（config.json 的内容）。
   // 存一份是因为「分步加载」把部分恢复动作推迟到了切 tab 时才做
   // （见 TAB_PREPARE），那时 booted 载荷早已不在作用域里。
@@ -1101,6 +1104,11 @@
        固定 15s 会先报「请求超时」、随后后端又返回真实失败，两个错误叠加。
        后端每个 adb 步骤都有超时、promise 必然落定，故同样不限时。 */
   const API_TIMEOUT_S = 15;
+  /* 启动预算：慢机器（WebView2 冷启动 / EDR 扫描 / 受控目录）从「桥接对象
+     出现」到「消息真正送达后端」可能要几分钟。启动阶段不能只等 8s、失败后
+     只重试一次；这里在 10 分钟内持续重试 boot()，单次调用给 20s。 */
+  const BOOT_BUDGET_MS = 10 * 60 * 1000;
+  const BOOT_CALL_TIMEOUT_S = 20;
 
   /* 前端异常上报：WebView2 的控制台用户看不到，「点了没反应」在后端日志里
      也毫无痕迹，只有把 JS 异常写进统一运行日志才能串起完整时间线。
@@ -1700,27 +1708,69 @@
        恢复（用户实报的偶发症状）。 */
     startEventLoop();
     try {
-      /* 桥接对象就绪 ≠ 方法可调用。方法还没注入时直接 api.boot() 会抛
-         TypeError 把 start() 整个中断（同样是永久「连接中…」），先等它出现。 */
-      await waitForApiMethod("boot", 8000);
-      await initSaveDirDefault();
+      /* 慢机器 / 受控目录：WebView2 冷启动 + EDR 扫描会让「桥接对象出现」
+         与「消息真正送达后端」之间隔上几十秒甚至几分钟。启动阶段不能只等
+         8 秒、失败后只重试一次 —— 这里在 BOOT_BUDGET_MS（10 分钟）内持续：
+           · 每轮都重新等 boot 方法（注入可能迟到 / 被替换，见 liveApi）；
+           · 单次调用 20s 超时，超时只算「这轮没送到」，继续下一轮；
+           · 每轮上报等待时长，用户能看到「在重试」而不是一直转圈。
+         只有预算耗尽才判定失败并给出显式提示（遮罩 + 重新加载按钮）。 */
       window.__adbdcBootStage = "boot-call";
       reportFrontend("info", "boot.call.begin");
-      // 调 boot 前再取一次最新对象：注入若在此前刚被替换，也能落到新对象上。
-      const res = await callApi(liveApi().boot());
-      reportFrontend("info", "boot.call.result", {
-        ok: !!(res && res.ok), replayed: !!(res && res.replayed),
-        reason: (res && res.reason) || "",
-      });
-      if (res && res.ok === false && res.reason === "shutting_down") {
-        setPill("已退出", "err");
-      } else if (!res) {
-        /* 调用失败 / 超时：后端可能其实已经启动，只是这次响应丢了。
-           3 秒后重试一次 —— 后端 boot 幂等，已启动会重发 booted 载荷，
-           于是前端仍能回到「已就绪」，而不是干等在「连接中…」。 */
-        pushStatus("warn", "启动请求未完成，3 秒后自动重试…");
+      // 保存目录默认值（带 5s 超时、方法缺失时直接跳过），与旧流程一致。
+      await initSaveDirDefault();
+      const t0 = Date.now();
+      const deadline = t0 + BOOT_BUDGET_MS;
+      let attempts = 0;
+      let bootSent = false;   // 至少有一次 boot 响应成功（不等于 booted 事件已到）
+      while (!bootConfirmed && Date.now() < deadline) {
+        attempts += 1;
+        // 桥接对象就绪 ≠ 方法可调用：方法还没注入时直接调用会抛 TypeError。
+        // 第一轮等久一点（冷启动），之后每次 5s 切片，预算内继续等。
+        const methodOk = await waitForApiMethod("boot", attempts === 1 ? 8000 : 5000);
+        if (!methodOk) {
+          reportFrontend("warn", "boot method not injected yet", {
+            attempts, waited_s: Math.round((Date.now() - t0) / 1000),
+          });
+          continue;   // 预算内继续等，绝不对未定义方法发起调用
+        }
+        // 每轮都取最新对象：注入若被替换，旧引用上的方法会全部失效。
+        const res = await callApi(liveApi().boot(), BOOT_CALL_TIMEOUT_S);
+        if (res && res.ok === false && res.reason === "shutting_down") {
+          setPill("已退出", "err");
+          return;
+        }
+        if (res) {
+          bootSent = true;
+          reportFrontend("info", "boot.call.result", {
+            ok: true, replayed: !!res.replayed, attempts,
+            waited_s: Math.round((Date.now() - t0) / 1000),
+          });
+          break;
+        }
+        const waited = Math.round((Date.now() - t0) / 1000);
+        if (attempts === 1) {
+          pushStatus("warn", "启动请求未完成，正在自动重试（界面引擎可能较慢）…");
+        } else if (attempts % 3 === 0) {
+          pushStatus("warn", "启动仍在重试：已等待 " + waited + "s");
+        }
         setPill("启动重试中…", "warn");
-        setTimeout(() => { if (!booted) callApi(api.boot()); }, 3000);
+        reportFrontend("warn", "boot call retry", { attempts, waited_s: waited });
+        // 逐轮放缓但设上限：慢机能等到，又不至于把 IPC 打满。
+        await new Promise((r) => setTimeout(r, Math.min(3000 * attempts, 15000)));
+      }
+      if (!bootSent && !bootConfirmed) {
+        /* 10 分钟预算耗尽：收起 splash（否则它 z-index 最高，遮罩看不见），
+           显示「界面引擎连接超时」遮罩与「重新加载界面」，并留下最终证据。 */
+        const sp = document.getElementById("boot-splash");
+        if (sp) sp.setAttribute("data-faded", "1");
+        if (els.overlay) els.overlay.classList.remove("hidden");
+        setPill("启动超时", "err");
+        pushStatus("err", "界面引擎 10 分钟仍未建立连接：可点遮罩上的「重新加载界面」，"
+                        + "或按弹出提示排查安全软件 / WebView2。");
+        reportFrontend("error", "boot deadline exceeded", {
+          attempts, waited_s: Math.round((Date.now() - t0) / 1000),
+        });
       }
     } catch (e) {
       // 兜底：宁可给出「启动失败 + 真实原因」，也不能安静地停在「连接中…」
@@ -1798,6 +1848,7 @@
 
   function onBooted(p) {
     booted = true;
+    bootConfirmed = true;   // 后端确认启动完成（区别于 5s 兜底的 booted）
     // 桥接若在启动过程中被重新注入，这里把本地引用换成最新对象，后续调用不再失效。
     liveApi();
     window.__adbdcBootStage = "booted";
@@ -1851,9 +1902,10 @@
     // 上面若恢复的就是默认页（或 key 失效），restoreMainTab 会提前返回、不经过
     // switchMainTab，指示器还没定位。这里兜底瞬时归位一次，确保首屏就有滑动层。
     moveTabSlider(false);
-    // 备用投屏能力探测：bindUI 那次可能发生在桥接方法挂上之前（见 liveApi），
+    // 投屏能力探测：bindUI 那次可能发生在桥接方法挂上之前（见 liveApi），
     // boot 完成后补一次，状态行才不会一直停在「未就绪」。
     probeMirror();
+    probeScrcpy();
     // ---- 以下两件改由「切到对应 tab 时才做」（见 prepareTab / TAB_PREPARE）----
     //
     // ① 按包过滤的下拉要打设备（pm list packages -3），1~3 秒。此前它在 boot
@@ -6039,9 +6091,15 @@
   /* 探测本机 scrcpy 并把结果写在按钮旁边：找到 → 显示版本 + 路径（用户能确认
      用的是哪一份）；没找到 → 直接给出安装指引，而不是只标一句"未找到"。 */
   async function probeScrcpy() {
-    if (!hasApi()) { setScrcpyState("", "未就绪"); return; }
+    const cur = liveApi();
+    // 与 probeMirror 同理：启动早期 api 对象可能刚建出来、方法还没挂上，
+    // 直接调用会抛 "scrcpy_probe is not a function" 并留下未处理拒绝。
+    // 等 boot 完成后 onBooted 会补调一次，状态行不会停在「未就绪」。
+    if (!cur || typeof cur.scrcpy_probe !== "function") {
+      setScrcpyState("", "未就绪"); return;
+    }
     setScrcpyState("", "检测中…");
-    const res = await callApi(api.scrcpy_probe());
+    const res = await callApi(cur.scrcpy_probe());
     if (!res) { setScrcpyState("err", "检测失败：后端无响应"); return; }
     if (res.ok) {
       const ver = String(res.version || "").replace(/^scrcpy\s*/i, "").trim();
@@ -9800,8 +9858,13 @@
   let _runtimeLogInfoLoaded = false;
   async function loadRuntimeLogInfo() {
     if (_runtimeLogInfoLoaded || !els.aboutLogPath) return;
+    // 与 probeMirror / probeScrcpy 同理：启动早期方法可能还没挂上，
+    // 直接调用会留下 "runtime_log_info is not a function" 的未处理拒绝。
+    // 此时不置 loaded，下次进入「关于」页会再试。
+    const cur = liveApi();
+    if (!cur || typeof cur.runtime_log_info !== "function") return;
     _runtimeLogInfoLoaded = true;
-    const res = await callApi(api.runtime_log_info());
+    const res = await callApi(cur.runtime_log_info());
     if (res && res.ok) {
       // 展示「今天记了多少条」+ 悬停看当天文件完整路径；用户真正要发回的是
       // 磁盘上的文件（程序崩了内存缓冲就没了），所以路径必须能看到。
@@ -11942,12 +12005,20 @@
     // 「打开目录」：直达日志文件所在目录，用户把当天文件发回即可。
     if (els.aboutLogDir) {
       els.aboutLogDir.addEventListener("click", () => {
-        if (logDirPath) { callApi(api.open_save_dir(logDirPath)); return; }
+        const cur = liveApi();
+        if (logDirPath && cur && typeof cur.open_save_dir === "function") {
+          callApi(cur.open_save_dir(logDirPath)); return;
+        }
         // 还没拿到目录（信息未加载完）：现查一次再打开，避免点了没反应。
         void (async () => {
-          const res = await callApi(api.runtime_log_info());
+          const live = liveApi();
+          if (!live || typeof live.runtime_log_info !== "function") {
+            pushStatus("warn", "⚠ 界面尚未就绪，请稍后再试");
+            return;
+          }
+          const res = await callApi(live.runtime_log_info());
           logDirPath = (res && res.dir) || "";
-          if (logDirPath) callApi(api.open_save_dir(logDirPath));
+          if (logDirPath) callApi(live.open_save_dir(logDirPath));
           else pushStatus("warn", "⚠ 运行日志目录未知，无法打开");
         })();
       });

@@ -47,7 +47,7 @@ process.on("unhandledRejection", (e) => {
 const watchdog = setTimeout(() => {
   console.log("    (看门狗触发：疑似断言抛错导致未收尾)");
   process.exit(fail ? 1 : 0);
-}, 60000);
+}, 150000);
 
 const BOOTED = { kind: "booted", payload: {
   version: "v-test", warnings: [], adb: "adb", commands: [], settings: {},
@@ -198,6 +198,54 @@ const statusOf = (window) => {
     pending.push(BOOTED);
     ok(await waitFor(() => pillOf(window) === "已就绪", 6000, "已就绪"),
        "启动最终完成（实际：" + pillOf(window) + "）");
+    window.close();
+  }
+
+  console.log("\n[F] 慢机器：boot 方法 9s 后才注入，超过旧 8s 等待也必须启动");
+  {
+    let bootCalled = 0;
+    const pending = [];
+    const impl = {
+      default_save_dir: () => Promise.resolve({ dir: "" }),
+      take_events: () => Promise.resolve(pending.splice(0)),
+      save_settings: () => Promise.resolve({ ok: true }),
+    };
+    const window = mkEnv(() => impl);
+    // 旧实现只等 8s，随后对 undefined 调用 boot() 抛 TypeError 并结束；慢机器
+    // 上方法恰好晚于 8s 挂上（现场 33s 才 window_shown），必须继续等而不是放弃。
+    setTimeout(() => {
+      impl.boot = () => { bootCalled++; return Promise.resolve({ ok: true }); };
+    }, 9000);
+    ok(await waitFor(() => bootCalled > 0, 22000, "9s 后注入的 boot 仍被调用"),
+       "boot 方法晚于 8s 注入时仍会启动（实际调用 " + bootCalled + " 次）");
+    ok(!window.__adbdcLastError,
+       "慢注入期间没有未处理拒绝（实际：" + (window.__adbdcLastError || "无") + "）");
+    pending.push(BOOTED);
+    ok(await waitFor(() => pillOf(window) === "已就绪", 6000, "已就绪"),
+       "启动最终完成（实际：" + pillOf(window) + "）");
+    window.close();
+  }
+
+  console.log("\n[G] 连续失败：重试不能只有一次（10 分钟预算内持续重试）");
+  {
+    let attempts = 0;
+    const pending = [];
+    const window = mkEnv(() => ({
+      default_save_dir: () => Promise.resolve({ dir: "" }),
+      boot: () => {
+        attempts++;
+        // 前两次失败（模拟桥接尚未贯通），第三次成功
+        return attempts <= 2 ? Promise.reject(new Error("桥接未通"))
+                             : Promise.resolve({ ok: true, replayed: false });
+      },
+      take_events: () => Promise.resolve(pending.splice(0)),
+      save_settings: () => Promise.resolve({ ok: true }),
+    }));
+    ok(await waitFor(() => attempts >= 3, 18000, "第三次重试"),
+       "前两次失败后仍在预算内继续重试（实际尝试 " + attempts + " 次）");
+    pending.push(BOOTED);
+    ok(await waitFor(() => pillOf(window) === "已就绪", 6000, "已就绪"),
+       "重试成功后回到「已就绪」（实际：" + pillOf(window) + "）");
     window.close();
   }
 

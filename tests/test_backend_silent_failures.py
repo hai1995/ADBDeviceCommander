@@ -31,7 +31,7 @@ EXEMPT = {
     "apk_pick": "前端 pickApk 检查 res.ok === false 并弹警告",
     "appmgr_list": "前端 loadAppmgrPackages 检查 res.ok === false，用 pushStatus(warn) 显示 res.reason",
     "appmgr_action": "前端 onAppmgrAction 检查 res.ok === false，用 pushStatus(err) 显示 res.reason",
-    "boot": "前端启动流程检查返回，并有 3 秒自动重试",
+    "boot": "前端启动流程检查返回，并在 10 分钟预算内自动重试（liveApi().boot）",
     "device_info": "前端在弹窗里显示 res.reason",
     "export_commands": "前端 exportCmd 检查 data.ok",
     "export_commands_save": "前端 saveExportFile 检查 data.ok",
@@ -109,11 +109,14 @@ def test_exemptions_are_still_exemptions():
         if not found_backend:
             problems.append("%s：后端已没有这个方法，豁免作废" % name)
             continue
-        if ("api.%s(" % name) not in front:
+        # 两种调用写法都算：旧代码直接 api.xxx()；启动阶段为了跟进桥接重新注入，
+        # 改为 liveApi().xxx()（见前端 liveApi 注释），语义相同。
+        call_pat = r"(?:api|liveApi\(\))\.%s\(" % re.escape(name)
+        if not re.search(call_pat, front):
             problems.append("%s：前端已不再调用这个接口，豁免作废" % name)
             continue
         ok = False
-        for m in re.finditer(r"api\.%s\(" % re.escape(name), front):
+        for m in re.finditer(call_pat, front):
             block = front[m.start(): m.start() + 900]
             if any(tok in block for tok in _CHECK_TOKENS):
                 ok = True
