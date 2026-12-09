@@ -135,6 +135,21 @@ def test_appmgr_action_empty_output_nonzero_is_failure(api, monkeypatch):
     assert "退出码" in res["reason"]
 
 
+def test_appmgr_action_rejects_inflight_same_package(api, monkeypatch):
+    """同一 (设备,包) 连点不得并发下发 pm uninstall/clear。"""
+    calls = []
+    _patch_run(monkeypatch, lambda cmd, **kw: calls.append(cmd) or _R("Success"))
+    api._appmgr_inflight.add(("A1", "com.foo"))
+    res = api.appmgr_action("A1", "com.foo", "clear")
+    assert res["ok"] is False and "正在" in res["reason"]
+    assert not calls, "在途动作未结束时不能再起 adb"
+    # 正常动作结束后释放锁，后续仍可操作
+    api._appmgr_inflight.clear()
+    res = api.appmgr_action("A1", "com.foo", "clear")
+    assert res["ok"] is True
+    assert ("A1", "com.foo") not in api._appmgr_inflight
+
+
 def test_appmgr_action_timeout(api, monkeypatch):
     import subprocess
     def boom(*a, **k):

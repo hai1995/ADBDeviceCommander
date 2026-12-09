@@ -29,6 +29,7 @@ from core.constants import adb_popen_kwargs
 from core.longpath import long_path
 
 _OUTPUT_KEEP = 200        # 每台设备保留的输出尾部行数
+_INCIDENTS_READ_LIMIT = 4 * 1024 * 1024  # 导出时最多回读 4 MiB 崩溃栈
 _PUSH_INTERVAL = 0.8      # 状态广播最小间隔（秒），避免输出洪流刷屏
 _WATCH_INTERVAL = 0.5     # 定时自动停止看门狗检查间隔（秒）
 _EVENTS_RE = re.compile(r"Events injected:\s*(\d+)")
@@ -259,8 +260,15 @@ class MonkeyMixin:
         if not path:
             return []
         try:
-            with open(long_path(path), encoding="utf-8",
-                      errors="replace") as f:
+            # 只回读尾部：IncidentWriter 现已限制单段行数，但历史文件 / 反复
+            # 崩溃仍可能很大。整文件 read() 会直接把导出界面卡死甚至 OOM；
+            # 从末尾截取 4 MiB，开头不足一段的部分不影响后续完整崩溃段。
+            lpath = long_path(path)
+            size = os.path.getsize(lpath)
+            with open(lpath, encoding="utf-8", errors="replace") as f:
+                if size > _INCIDENTS_READ_LIMIT:
+                    f.seek(size - _INCIDENTS_READ_LIMIT)
+                    f.readline()        # 丢掉被截断的半行
                 lines = f.read().splitlines()
         except OSError:
             return []

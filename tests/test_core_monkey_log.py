@@ -78,6 +78,25 @@ def test_incident_writer_captures_anr_and_multiple(tmp_path):
     assert iw.incidents == 2
 
 
+def test_incident_writer_caps_each_incident(tmp_path):
+    """`--ignore-crashes` 时崩溃块后没有边界行，单段必须有行数上限。"""
+    p = str(tmp_path / "incidents.txt")
+    iw = ml.IncidentWriter(p, max_lines=5)
+    iw.feed("// CRASH: com.foo")
+    for i in range(20):
+        iw.feed(f"frame {i}")
+    # 截断后仍能识别下一段
+    iw.feed("// NOT RESPONDING: com.bar")
+    iw.feed("ANR stack")
+    iw.close()
+    with open(p, encoding="utf-8") as fh:
+        text = fh.read()
+    assert "----- [truncated] -----" in text
+    assert "frame 0" in text and "frame 4" not in text
+    assert "[anr] #2" in text and "ANR stack" in text
+    assert iw.incidents == 2
+
+
 def test_session_dir_safe(tmp_path):
     d = ml.session_dir(str(tmp_path), "192.168.1.5:5555", "20260101_120000")
     assert d.endswith("monkey_192.168.1.5_5555_20260101_120000")

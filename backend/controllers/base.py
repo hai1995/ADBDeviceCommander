@@ -179,6 +179,10 @@ class WebApiBase:
         # 待安装的本地安装包（apk_pick 选定，apk_install 使用）。只记路径：
         # 前端不需要也不应该把几百 MB 的字节搬过 js_api 桥。
         self._apk_path = ""
+        # 应用管理破坏性动作在途锁：同一 (serial, package) 不允许并发
+        # uninstall/clear/disable，避免连点产生多条 pm 命令互相打架。
+        self._appmgr_inflight = set()
+        self._appmgr_inflight_lock = threading.Lock()
         # 批量汇总（多设备一次点击各起一个 worker，全部到齐弹一条 toast）。
         self._apk_batch_lock = threading.Lock()
         self._apk_batch = None

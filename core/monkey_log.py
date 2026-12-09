@@ -114,13 +114,19 @@ class IncidentWriter:
     ``incidents`` 为已捕获段数（每个崩溃 / ANR 头记一段）。
     """
 
-    def __init__(self, path):
+    def __init__(self, path, max_lines=400):
         self.path = path
         os.makedirs(long_path(os.path.dirname(path) or "."), exist_ok=True)
         self._fh = open(long_path(path), "a", encoding="utf-8", buffering=1)
         self._in_incident = False
         self._incidents = 0
         self._kind = ""
+        # 单段上限：`--ignore-crashes` 时崩溃块后没有边界行，若一直追加，
+        # incidents.txt 会退化成近似全量日志（几小时可达数百 MB）。超过上限
+        # 就写一行截断标记并闭合，等下一个崩溃 / 边界重新开始。
+        self._max_lines = max(1, int(max_lines))
+        self._written = 0
+        self._truncated = False
 
     def feed(self, line):
         text = str(line)
@@ -133,9 +139,16 @@ class IncidentWriter:
                 self._in_incident = False
                 self._fh.write("\n")
                 self._fh.flush()
+            elif self._written >= self._max_lines:
+                if not self._truncated:
+                    self._fh.write("----- [truncated] -----\n")
+                    self._fh.flush()
+                    self._truncated = True
+                self._in_incident = False
             else:
                 self._fh.write(text.rstrip("\r\n") + "\n")
                 self._fh.flush()
+                self._written += 1
             return True
         return False
 
@@ -145,9 +158,12 @@ class IncidentWriter:
         self._in_incident = True
         self._incidents += 1
         self._kind = kind
+        self._written = 0
+        self._truncated = False
         self._fh.write(f"----- [{kind}] #{self._incidents} -----\n")
         self._fh.write(line.rstrip("\r\n") + "\n")
         self._fh.flush()
+        self._written = 1
 
     @property
     def incidents(self):

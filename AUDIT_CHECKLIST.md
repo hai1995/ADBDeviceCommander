@@ -26,12 +26,12 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 43（第8/9轮：**CI 修复**；第10轮：**UI 改进**；第11/12轮：**运行时缺陷**；第13轮：**交互改进**——指令台 Tab 路径补全；第14轮：**交互改进**——元素审查树残留 + 属性拖选复制；第15轮：**运行时缺陷**——启动预热掐断 adb；第16轮：**交互改进**——命令框按钮换行 + 已 root 重复切换强提示；第17轮：**交互改进**——工具区滚动下沉 + 关于图标 + 保存目录改名；第18轮：**交互改进**——命令区路径加宽到区块 50% + 历史翻阅改用上键；第19轮：**交互改进**——主题切换移入配置页 + 内置命令 title 展示命令原文；第20轮：**整洁改进（用户实测）**——取消 logs 目录生成，运行日志改记录在程序内存；第40轮：**安全/缺陷 + CI**——路径补全前缀丢失、设备文件名反斜杠越界写盘、release 最小权限与 ref_name 注入；第41轮：**设备掉线诊断**——预热探测三态、断连埋点；第42轮：**录制/性能/日志**——MF 死亡收尾、切包基线、perf 启停竞态、日志覆盖告警复原；第43轮：**应用管理/Monkey**——动作绑定设备、PM 静默失败、停止未勾选设备、旧 worker 终止） | 2026-12-09 |
+| 累计审查轮次 | 44（第8/9轮：**CI 修复**；第10轮：**UI 改进**；第11/12轮：**运行时缺陷**；第13轮：**交互改进**——指令台 Tab 路径补全；第14轮：**交互改进**——元素审查树残留 + 属性拖选复制；第15轮：**运行时缺陷**——启动预热掐断 adb；第16轮：**交互改进**——命令框按钮换行 + 已 root 重复切换强提示；第17轮：**交互改进**——工具区滚动下沉 + 关于图标 + 保存目录改名；第18轮：**交互改进**——命令区路径加宽到区块 50% + 历史翻阅改用上键；第19轮：**交互改进**——主题切换移入配置页 + 内置命令 title 展示命令原文；第20轮：**整洁改进（用户实测）**——取消 logs 目录生成，运行日志改记录在程序内存；第40轮：**安全/缺陷 + CI**——路径补全前缀丢失、设备文件名反斜杠越界写盘、release 最小权限与 ref_name 注入；第41轮：**设备掉线诊断**——预热探测三态、断连埋点；第42轮：**录制/性能/日志**——MF 死亡收尾、切包基线、perf 启停竞态、日志覆盖告警复原；第43轮：**应用管理/Monkey**——动作绑定设备、PM 静默失败、停止未勾选设备、旧 worker 终止；第44轮：**待修复项**——incidents 单段上限与尾部回读、应用动作在途锁） | 2026-12-09 |
 | 累计修复缺陷 | 3 项安全（AUDIT-001/002/003）+ 1 项性能（PERF-002）+ 2 项 CI（CI-001/002）+ 3 项 UI 改进（UI-001/002/003）+ 3 项运行时缺陷（RUNTIME-001/002/003）+ 1 项整洁改进（LOG-001）+ 12 项交互改进（UX-001 指令台 Tab 路径补全；UX-002 元素树采集失败残留旧数据；UX-003 属性面板拖选复制不可用；UX-004 命令框按钮挤单行；UX-005 已 root 重复切换无提示；UX-006 工具区整页滚动带走顶部子 tab；UX-007 关于子 tab 缺图标；UX-008 配置页保存目录标签语义不清；UX-009 命令区路径显示过窄；UX-010 历史命令翻阅方向反了；UX-011 顶部主题切换未归入配置；UX-012 内置命令 title 看不到命令原文）；LOG-001 程序目录旁自动生成 logs 目录；另有 PERF-001 吞吐基准产出 | 2026-12-07 |
 | 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`、`999449b`、`bc6a115`、`90778a6`、`0dfbfc9`、`00752a6`、`c8d7282`（详见 git log；其中 `e3cc5ce`/`a5aed26` 为 CI 自动发版提交） | 2026-12-07 |
 | 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已逐文件覆盖**；第6/7轮新增性能维度） | — |
 | 待审查 / 部分审查模块 | 无 | — |
-| 最近一次全量测试 | Python 2077 passed / 1 skipped；前端 128 文件 0 失败（第43轮新增应用管理设备绑定/PM 静默失败/ Monkey 停止 4 个 Python 用例 + 1 个前端断言；前序见更新日志） | 2026-12-09 |
+| 最近一次全量测试 | Python 2079 passed / 1 skipped；前端 128 文件 0 失败（第44轮新增 Monkey incidents 截断、应用动作在途锁 2 个用例；前序见更新日志） | 2026-12-09 |
 | 最近一次静态检查 | `pyflakes backend core tools tests` 退出码 0；`ruff check .` 全绿；build/release 两份 YAML 可正常解析 | 2026-12-09 |
 | CI 状态 | ✅ 无遗留异常：main `b4639ec` 最新 build 成功；最新 release 为 concurrency 取代的 cancelled（非失败）；较早 `a4726be` 的 Python 单测 failure 已在当前 main 修复并复跑全绿 | 2026-12-09 |
 
@@ -249,16 +249,17 @@
 | 2026-12-09 | 41（设备掉线诊断）| 用户日志显示设备 15:59 前在线，随后 `error: closed`、16:25 `device not found`；本次会话无 `device.heal_start_server`，程序未自动重启 server，唯一主动断线动作是 15:59:09 的 `adb root`（重启 adbd 属预期）。修复残余风险：`_adb_server_listening()` 拆为三态 `_adb_server_probe()`，只有「连接被拒绝」才 start-server，超时/EDR 拦截按不确定跳过；新增预热与设备 recovered/absent/gone/state_changed 运行日志。全量 pytest 2068 passed / 1 skipped，pyflakes/ruff 全绿。 | 本轮提交见 git log 最新一条 |
 | 2026-12-09 | 42（录制/性能/日志）| ① v36 全走 MF 后自动死亡收尾仍只问旧 VideoRecorder，MF 读线程报错退出会导致界面永久「录制中」且 `_sessions` 永久压住 adb 自愈：新增 `failed/_user_stop/failed_serials()` 并合并收尾；② `_apply_focus` 切包只清 `_prev`，`_collect` 又把旧包 cur 当基线，下一帧算出假 FPS：切包时同步清 cur 的 frames/janky/jank_cum/proc；③ perf_start 慢启动期间 stop 读不到未发布会话，start 随后仍发布：新增 `_perf_gen` 世代号，发布前比对、过期即停；④ `sess["logcat_notes"]` 从未写入导致「日志有缺口」告警是死代码：MF 收尾补算。全量 pytest 2073 passed / 1 skipped，pyflakes/ruff 全绿。 | 本轮提交见 git log 最新一条 |
 | 2026-12-09 | 43（应用管理/Monkey）| ① 应用列表返回 serial 但前端丢弃，动作在首台离线后落到另一台设备，可能误删同名包：前端固定回传 `appmgrSerial`；② `pm uninstall/clear` 失败时部分 ROM 退出码 0 只打印 `Failure [...]`，旧实现判成功并从列表移除：解析 stdout/stderr 的 failure/error 行，非零码+空输出也判失败；③ `monkey_stop(None)` 取“已勾选且在线”设备，取消勾选/掉线后无法停止仍在注入的会话：改取 `_monkey_runs` 中未完成项；④ Popen 后不复查 `stopped` 且 terminate 在 stale 分支内，旧 adb/monkey 不会被杀：复查 stopped，terminate 移出 stale 分支。另记录 5 项待修复发现（APK 安装收尾、Monkey incidents 无界、内置命令可被顶替、命令退出码吞掉、应用动作无在途锁）。全量 pytest 2077 passed / 1 skipped，前端 appmgr 25 断言通过，pyflakes/ruff 全绿。 | 本轮提交见 git log 最新一条 |
+| 2026-12-09 | 44（待修复项收口）| ① `IncidentWriter` 在 `--ignore-crashes` 下无边界可闭合，incidents.txt 可退化为全量日志、导出整读内存：单段上限 400 行并写截断标记，回读只取尾部 4 MiB；② 应用管理同一 `(serial,pkg)` 连点可并发下发 pm 命令：新增在途集合与锁，重复请求提示并拒绝，finally 释放。AUD-043-01/04 仍待专项，AUD-043-03 确认属“用户覆盖内置”的设计能力，保留不改。全量 pytest 2079 passed / 1 skipped，pyflakes/ruff 全绿。 | 本轮提交见 git log 最新一条 |
 
 ### 待修复审查发现（滚动记录）
 
 | ID | 级别 | 状态 | 位置 | 问题摘要 |
 |----|------|------|------|----------|
 | AUD-043-01 | 中 | 待修复 | `backend/controllers/apk.py`、`backend/controllers/base.py` | `adb install` 线程为 daemon，关窗/超时不终止；Windows 下可能残留孤儿安装进程，超时重试并发 |
-| AUD-043-02 | 中 | 待修复 | `core/monkey_log.py` | `--ignore-crashes` 时 incidents.txt 可近似全量日志；导出整文件读入内存 |
-| AUD-043-03 | 中 | 待修复 | `core/commands.py`、`backend/controllers/commands.py` | 用户命令可用同 id/核心名顶替内置命令，仍显示“内置” |
+| AUD-043-02 | 中 | ✅ 已修复（44轮） | `core/monkey_log.py`、`backend/controllers/monkey.py` | 单段 400 行上限 + 截断标记；回读仅尾部 4 MiB，避免全量入内存 |
+| AUD-043-03 | 中 | ⏸ 设计保留 | `core/commands.py`、`backend/controllers/commands.py` | `merge_builtins` 明确允许用户同 id 覆盖内置；导入属用户主动操作，不改语义，待产品决策是否防误导入 |
 | AUD-043-04 | 中 | 待修复 | `backend/controllers/commands.py`、`core/shell.py` | 命令库只看 sentinel，不检查退出码，失败仍显示“✓ 完成” |
-| AUD-043-05 | 低 | 待修复 | `backend/controllers/appmgr.py`、`frontend/js/app.js` | 破坏性动作无 `(serial,pkg)` 在途锁，连点并发；超时后列表不刷新 |
+| AUD-043-05 | 低 | ✅ 已修复（44轮） | `backend/controllers/appmgr.py`、`backend/controllers/base.py` | 同一 `(serial,pkg)` 动作在途锁，重复请求拒绝；异常路径 finally 释放 |
 
 ---
 

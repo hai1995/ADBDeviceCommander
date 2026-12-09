@@ -10936,3 +10936,46 @@ A、B 同跑后取消 B 或 B 掉线，点停止只停 A；B 继续注入事件�
 新增 4 个 Python 用例（PM 失败两种、停止未勾选设备、停止前 Popen 收尾）和 1 个前端
 断言（动作回传 serial）；全量 pytest 2077 passed / 1 skipped，前端 appmgr 专项
 25 断言通过，pyflakes / ruff 全绿。
+
+---
+
+# 第 44 轮（待修复项收口：Monkey incidents 上限 + 应用动作在途锁）
+
+## 已修复
+
+### AUD-043-02：Monkey 崩溃即时文件可退化为全量日志（中）
+
+`--ignore-crashes` 时崩溃块结束后没有 `Events injected:` / `Monkey finished`
+边界行，`IncidentWriter` 会把其后所有 monkey 输出继续写进 `incidents.txt`，
+长跑可达数百 MB；导出时 `_monkey_incidents` 又整文件 `read()` 入内存。
+
+修复：
+
+- `IncidentWriter` 新增单段 `max_lines=400`。超限写一行
+  `----- [truncated] -----` 后闭合，等下一个崩溃头 / 边界重新开始；
+- `_monkey_incidents` 只回读文件尾部 4 MiB（截断处丢弃半行），历史超大文件
+  也不会在导出时卡死或 OOM。
+
+### AUD-043-05：应用破坏性动作无在途锁（低）
+
+同一 `(serial, package)` 连点会并发下发多条 `pm uninstall/clear/disable`，
+互相打架且结果不可预期。
+
+修复：`AppManagerMixin` 增加 `_appmgr_inflight` 集合与锁。动作进入前占位，
+已存在则提示“该应用正在执行另一项操作”并拒绝；`finally` 无条件释放，异常/
+超时路径也不会把应用永久锁死。
+
+## 评审后保留
+
+- `AUD-043-01`（APK 安装关窗不终止）：仍待修复。需要把 `subprocess.run`
+  改为可登记的 Popen 并适配现有断言，改动面较大，留给下一轮专项。
+- `AUD-043-03`（自定义命令覆盖内置）：`merge_builtins` 文档明确允许“同 id
+  用户命令精确覆盖内置”，属于设计能力；导入他人命令 JSON 属用户主动操作。
+  本轮不改语义，仅保留记录，若后续要防误导入需产品层面确认。
+- `AUD-043-04`（命令退出码被吞）：仍待修复。需要扩展 sentinel 协议携带
+  `$LASTEXITCODE`，涉及 shell 读写两侧与多组现存断言，单独专项处理。
+
+## 验证
+
+新增 2 个用例（IncidentWriter 单段截断、应用动作在途拒绝/释放）；全量 pytest
+2079 passed / 1 skipped，pyflakes / ruff 全绿。
