@@ -1,6 +1,20 @@
 # 修复说明
 
-- **录屏停止收尾竞态修复（最新一轮）**：继续审查发现一处真实竞态 —— `LogcatCapture.stop()`
+- **booted 事件重放导致工作区翻倍（最新一轮）**：继续审查启动链路时发现一处慢机器
+  才容易撞上的真缺陷 —— 后端 `boot()` 在「已 booted」时会把同一份 booted 快照**重放**
+  一遍（`backend/controllers/base.py` 的 replay 分支，专治「响应丢了但事件其实到了」），
+  而前端 `onBooted` 里的 `restoreWorkspaces` **不是幂等的**：第二次执行会把
+  `config.json` 里 `cmd_workspaces` 保存的每个工作区再开一遍 —— tab 面板与后端会话
+  一起翻倍（最多一直撞到 8 个工作区上限），还会把主 tab / 活动工作区拽回启动时的位置。
+  触发场景正是慢机器：booted 事件先经 `take_events` 送达并套用，随即 `boot()` 的响应
+  超过 20s 超时 → 前端重试 → 后端重放。修复：`onBooted` 增加 `bootSnapshotApplied`
+  守卫，快照完整套用一次之后的重放只确认启动状态（`booted/bootConfirmed/pill`），
+  不再重建界面。新增 1 项前端回归测试：重放 booted 后工作区数量与面板数量保持不变
+  （未加守卫时实测从 2 变 3，可稳定复现）。全量 `pytest` 2063 passed / 1 skipped；
+  `ws_tabs` 前端 56 项全绿。本轮未改 native，版本号沿用 2026.1209.0404
+  （发版时由 `tools/bump_version.py` 统一递增）。
+
+- **录屏停止收尾竞态修复（上一轮）**：继续审查发现一处真实竞态 —— `LogcatCapture.stop()`
   是**异步**的：只置停止请求 + 终止 adb 进程，真正关闭 txt 文件句柄、写 `capture_facts`
   都在抓取 worker 的 `finally`（`logcat_service.py`）。而停止路径 `_mf_teardown` 调用 `stop()`
   后**不等落盘就直接打包**：① Windows 上 txt 句柄未关 → `_zip_paths` 打不开 → 用户勾了

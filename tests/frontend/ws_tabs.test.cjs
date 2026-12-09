@@ -319,6 +319,28 @@ const activePanel = (doc) => doc.querySelector(".tab[data-tab='cmd'] .ws-panel.a
        "cmd_active_ws 名字对不上 → 回退第一个工作区");
   }
 
+  console.log("\n[11] booted 事件重放（boot 超时重试）不得重复开工作区");
+  {
+    const settings = { cmd_workspaces: "默认,抓日志", cmd_active_ws: "默认" };
+    const { doc, push } = mkEnv(settings);
+    ok(await waitFor(() => wsTabs(doc).length === 2, 3000, "首次恢复 2 个"),
+      "启动按 config.json 恢复 2 个工作区（实际 " + wsTabs(doc).length + "）");
+    // 模拟慢机器：booted 事件已送达并套用，但 boot() 的响应超时 → 前端重试 →
+    // 后端认为已 booted，重放同一份快照（见 backend/controllers/base.py）。
+    push({ kind: "booted", payload: {
+      version: "v-test", warnings: [], commands: [], settings } });
+    // 同批再推一条哨兵事件：它出现在界面里 = 重放事件确实已被处理，
+    // 避免用固定 sleep 等待而把「还没处理」误判成「没有重复开」。
+    push({ kind: "console", payload: { kind: "out", text: "REPLAY_DRAINED" } });
+    ok(await waitFor(() => /REPLAY_DRAINED/.test(
+      doc.getElementById("console").textContent), 3000, "重放事件已处理"),
+      "重放的 booted 已被事件轮询处理（下面两条断言不是空等）");
+    ok(wsTabs(doc).length === 2,
+      "重放 booted 后仍是 2 个工作区（实际 " + wsTabs(doc).length + "；未幂等会变 3 个）");
+    ok(panels(doc).length === 2,
+      "工作区面板也不重复（实际 " + panels(doc).length + "）");
+  }
+
   console.log("\n结果：" + pass + " 通过 / " + fail + " 失败");
   process.exit(fail ? 1 : 0);
 })().catch((e) => {

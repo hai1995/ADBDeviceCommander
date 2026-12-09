@@ -303,6 +303,12 @@
   // 「后端确认 booted」与 booted 不同：booted 还会被 5s 兜底置真（只为先把
   // 按钮放开），不能用来判断启动是否真的完成。启动重试循环只看这个。
   let bootConfirmed = false;
+  // booted 快照是否已完整套用。boot() 的超时重试会让后端重放同一份 booted
+  // 事件（backend/controllers/base.py 的 replay 分支）；而 onBooted 里的
+  // restoreWorkspaces 不是幂等的 —— 重复套用会把 cmd_workspaces 里的工作区
+  // 再开一遍（面板与后端会话一起翻倍），并把主 tab / 活动工作区拽回启动时的
+  // 位置。慢机器上「事件先到、响应后超时重试」正是最容易撞上的场景。
+  let bootSnapshotApplied = false;
   // 启动时随 booted 载荷下发的那份用户配置（config.json 的内容）。
   // 存一份是因为「分步加载」把部分恢复动作推迟到了切 tab 时才做
   // （见 TAB_PREPARE），那时 booted 载荷早已不在作用域里。
@@ -1821,7 +1827,9 @@
     // 防止「boot 成功了但 booted 事件丢失/延迟」导致按钮永远 disabled。
     setTimeout(() => {
       if (!booted) {
-        booted = true;   // 防止 onBooted 后续被重复执行
+        // 只抑制本兜底重复触发：真正的 booted 事件仍照常交给 onBooted 处理
+        // （重复重放由 bootSnapshotApplied 去重，见 onBooted）。
+        booted = true;
         setPill("已就绪（延迟）", "warn");
         pushStatus("warn", "⚠ 启动初始化稍有延迟，已自动启用设备刷新按钮");
         if (els.btnRefresh) els.btnRefresh.disabled = false;
@@ -1847,6 +1855,15 @@
   }
 
   function onBooted(p) {
+    if (bootSnapshotApplied) {
+      // 后端重放的 booted（boot() 超时重试）：启动状态再确认一次，但绝不再套用
+      // 快照 —— 工作区恢复不幂等，重复执行会多开工作区 / 拽回旧 tab。
+      booted = true;
+      bootConfirmed = true;
+      liveApi();
+      window.__adbdcBootStage = "booted";
+      return;
+    }
     booted = true;
     bootConfirmed = true;   // 后端确认启动完成（区别于 5s 兜底的 booted）
     // 桥接若在启动过程中被重新注入，这里把本地引用换成最新对象，后续调用不再失效。
@@ -1917,6 +1934,7 @@
     // Logcat / 关于，上述两件事会在那一刻立刻发生（用户点开就看到内容，
     // 与之前无异）；停在别的页时则完全省掉。切到这两页时由 switchMainTab
     // 里的 prepareTab 接手。
+    bootSnapshotApplied = true;
   }
 
   // 后端下发的缓冲区选项（label -> 实际缓冲区名列表）重建下拉；
