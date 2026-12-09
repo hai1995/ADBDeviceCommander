@@ -10775,3 +10775,46 @@ runtime.exited 10:11:19（用户等约 3.5 分钟后手动关窗）
 - 前端全量：128 个测试文件 0 失败；`cmd_tab_complete` 29 通过。
 - `pyflakes backend core tools tests`、`ruff check .` 全绿；两份 workflow YAML
   可正常解析。
+
+---
+
+# 第 41 轮（设备反复掉线诊断：预热探测三态 + 断连埋点）
+
+## 1. 用户日志结论
+
+用户设备 `190D333158554304`（车机，型号 cei）在 13:31 启动后在线到 15:59，
+随后文件列表连续报 `error: closed`，16:25 `adb devices` 已查不到该设备，
+界面显示「短暂失联（重连中）· 已禁用」。
+
+- 运行日志中**没有** `device.heal_start_server` / `device.start_server_result`，
+  说明本次会话里程序没有自动重启 adb server。
+- 日志中唯一会主动断开设备的动作是 15:59:09 的 `adb root`（root 状态无法
+  确认时按用户指令下发）。`adb root` 会重启设备端 adbd，`error: closed` /
+  短暂 `not found` 是预期现象。
+- 若掉线前没有执行 root / 重启ADB，则 host 侧已看不到设备；本程序只每 5 秒
+  执行一次 `adb devices -l` 查询，不会拔 USB、不会杀 adbd、不会自动 root。
+
+## 2. 程序侧修复：预热探测改为三态
+
+`_adb_server_listening()` 原来把「连接超时 / 被 EDR 拦截」也当成「server 不在」，
+随后无条件 `adb start-server`，可能把正在服务的 server 杀掉，重新引入
+「一打开程序设备就掉线」。现改为 `_adb_server_probe()` 三态：
+
+- `listening`：明确在监听 → 跳过；
+- `down`：只有连接被拒绝才确定不在 → 拉起；
+- `unknown`：超时 / 权限 / 安全软件拦截 → 保守跳过，交给首刷 `adb devices`
+  自行拉起，绝不贸然杀掉可能正在服务的 server。
+
+并新增 `adb.prewarm_start_server` / `adb.prewarm_skip_start_server` 运行日志，
+下次可直接判断预热是否动了 server。
+
+## 3. 断连埋点
+
+`DeviceManager.refresh` 在 `recovered` / `newly_absent` / `gone` /
+`state_changed` 时补写运行日志，记录设备消失、重连、状态变化的准确时刻，
+不再只依赖前端状态栏。
+
+## 4. 验证
+
+新增「探测不确定时不得 start-server」用例；全量 pytest 2068 passed / 1 skipped，
+pyflakes / ruff 全绿。

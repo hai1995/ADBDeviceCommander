@@ -163,13 +163,19 @@ class DeviceManager:
                     # 差异播报：首次加载不播“新增”（一打开程序不冒提示）
                     if not first_load:
                         for s in plan["recovered"]:
+                            _rlog.event("device", "recovered", level="INFO",
+                                        serial=s)
                             self.bus.push("status", {
                                 "type": "info", "text": f"✓ 设备已重连：{s}"})
                         for s in plan["newly_absent"]:
+                            _rlog.event("device", "absent", level="WARNING",
+                                        serial=s)
                             self.bus.push("status", {
                                 "type": "warn",
                                 "text": f"⚠ 设备短暂失联：{s}（保留勾选，重连后自动恢复）"})
                         for s in plan["gone"]:
+                            _rlog.event("device", "gone", level="WARNING",
+                                        serial=s)
                             self.bus.push("status", {
                                 "type": "warn",
                                 "text": f"⚠ 设备已断开：{s}（已移除）"})
@@ -179,6 +185,9 @@ class DeviceManager:
                             self.bus.push("status", {
                                 "type": "info", "text": f"✓ 检测到新设备：{s}"})
                         for s in plan["state_changed"]:
+                            _rlog.event(
+                                "device", "state_changed", level="WARNING",
+                                serial=s, state=plan["states"].get(s, ""))
                             self.bus.push("status", {
                                 "type": "warn",
                                 "text": "⚠ 设备 {} 状态变为「{}」".format(s, state_label(plan["states"].get(s, "")))})

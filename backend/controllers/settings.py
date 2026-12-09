@@ -41,6 +41,30 @@ def _adb_path_key(path):
     return os.path.normcase(os.path.normpath(d))
 
 
+def _adb_server_probe(port=None):
+    """探测本机 adb server 状态：``listening`` / ``down`` / ``unknown``。
+
+    为什么不能简单返回 bool：`start-server` 只有在 server **确实不在**时才是
+    安全的。连接被拒绝可以确定「不在」；但超时 / 权限受限 / EDR 拦截等异常
+    只能说明「探测不了」，此时贸然 start-server 可能把别人正连着设备的 server
+    杀掉（在安全软件管控的机器上并不罕见）。三态让调用方能对「不确定」保守处理。
+    """
+    if port is None:
+        try:
+            port = int(os.environ.get("ANDROID_ADB_SERVER_PORT", "5037"))
+        except (TypeError, ValueError):
+            port = 5037
+    if not isinstance(port, int) or not 1 <= port <= 65535:
+        port = 5037
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+            return "listening"
+    except ConnectionRefusedError:
+        return "down"
+    except (OSError, ValueError):
+        return "unknown"
+
+
 def _adb_server_listening(port=None):
     """本机 adb server 是否已在监听（纯 TCP 探测，不执行任何 adb 子命令）。
 
@@ -52,21 +76,11 @@ def _adb_server_listening(port=None):
     在就不再多此一举；不在才拉起（冷启数百 ms）。
 
     端口取 ANDROID_ADB_SERVER_PORT（用户自定义过就跟着走），否则 5037。
-    探测本身失败（端口被占用 / 权限受限 / IPv6 only 等）一律返回 False，
-    回落到原有启动逻辑，不因探测异常而改变既有行为。
+    只有「连接被拒绝」才算明确不在；探测超时 / 受限等不确定情况按「在」处理，
+    宁可跳过预热，也不冒杀掉正在服务的 server 的风险（首刷 `adb devices`
+    会在 server 真不在时自行拉起）。
     """
-    if port is None:
-        try:
-            port = int(os.environ.get("ANDROID_ADB_SERVER_PORT", "5037"))
-        except (TypeError, ValueError):
-            port = 5037
-    if not isinstance(port, int) or not 1 <= port <= 65535:
-        port = 5037
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=0.3):
-            return True
-    except (OSError, ValueError):  # 连不上 / 超时 / 端口非法：当作不在
-        return False
+    return _adb_server_probe(port) == "listening"
 
 
 class SettingsMixin:
@@ -435,20 +449,27 @@ class SettingsMixin:
         用户机器上 adb server 往往已由 Android Studio / 手动 adb connect 启动、
         设备正连着。`start-server` 并非幂等 —— server 忙得 ACK 超时或客户端
         版本不一致时，adb 会先 kill 掉它再拉起，所有已连接的设备随之掉线。
-        这里先用纯 TCP 探测判断 server 在不在（见 _adb_server_listening）：
-        在则跳过，不在才拉起。首刷设备的 `adb devices -l` 本身也会拉起 server，
-        所以跳过不会影响可用性，只是把冷启成本留在后台线程。
+        这里先用纯 TCP 探测判断 server 在不在（见 _adb_server_probe）：
+        在则跳过，不在才拉起。**探测超时 / 被拦截等不确定情况也跳过**——
+        首刷设备的 `adb devices -l` 会在 server 真不在时自行拉起，
+        而贸然 start-server 可能把正在服务的 server 杀掉。
 
         boot 阶段的 adb 状态只是文件级查找（_adb_found），真实版本号在这里
         用 `adb version` 探测（后台线程，即使卡满超时也不挡界面）：探测到就
         写进 prefs 缓存（下次启动的 boot 直接展示），并推 adb_info 事件让
         前端关于页把缓存版本 / 路径替换成真实版本。
         """
-        if not _adb_server_listening():
+        state = _adb_server_probe()
+        if state == "down":
+            _rlog.event("adb", "prewarm_start_server", level="INFO",
+                        reason="port_closed")
             with contextlib.suppress(Exception):
                 subprocess.run(
                     [getattr(self.state, "adb_path", "") or "adb", "start-server"],
                     **adb_kwargs(10))
+        elif state == "unknown":
+            _rlog.event("adb", "prewarm_skip_start_server", level="WARNING",
+                        reason="probe_unknown")
         try:
             info = self._probe_adb()
         except Exception:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值

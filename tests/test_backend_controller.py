@@ -337,7 +337,7 @@ def test_prewarm_skips_start_server_when_server_alive(monkeypatch):
         return type("R", (), {"stdout": "", "stderr": "", "returncode": 0})()
 
     monkeypatch.setattr(settings_mod.subprocess, "run", fake_run)
-    monkeypatch.setattr(settings_mod, "_adb_server_listening", lambda port=None: True)
+    monkeypatch.setattr(settings_mod, "_adb_server_probe", lambda port=None: "listening")
     monkeypatch.setattr(
         SettingsMixin, "_probe_adb",
         lambda self: {"ok": True, "path": "adb",
@@ -362,7 +362,7 @@ def test_prewarm_starts_server_when_absent(monkeypatch):
         return type("R", (), {"stdout": "", "stderr": "", "returncode": 0})()
 
     monkeypatch.setattr(settings_mod.subprocess, "run", fake_run)
-    monkeypatch.setattr(settings_mod, "_adb_server_listening", lambda port=None: False)
+    monkeypatch.setattr(settings_mod, "_adb_server_probe", lambda port=None: "down")
     monkeypatch.setattr(
         SettingsMixin, "_probe_adb",
         lambda self: {"ok": False, "path": "adb", "version": ""})
@@ -371,6 +371,33 @@ def test_prewarm_starts_server_when_absent(monkeypatch):
     api._prewarm_adb_server()
     assert [c for c in calls if len(c) > 1 and c[1] == "start-server"], (
         "server 不在时必须拉起，否则首次截图要等冷启：%r" % (calls,))
+    api.shutdown()
+
+
+def test_prewarm_skips_start_server_when_probe_unknown(monkeypatch):
+    """探测超时 / 被 EDR 拦截时不要贸然 start-server（可能踢掉在服务的 server）。
+
+    只有「连接被拒绝」才能确定 server 不在；不确定时跳过预热，首刷
+    `adb devices` 会在 server 真不在时自行拉起。
+    """
+    import backend.controllers.settings as settings_mod
+
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        return type("R", (), {"stdout": "", "stderr": "", "returncode": 0})()
+
+    monkeypatch.setattr(settings_mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(settings_mod, "_adb_server_probe", lambda port=None: "unknown")
+    monkeypatch.setattr(
+        SettingsMixin, "_probe_adb",
+        lambda self: {"ok": True, "path": "adb", "version": "adb 1.0.41"})
+
+    api = WebApi(session_factory=FakeSession, auto_update=False)
+    api._prewarm_adb_server()
+    assert not [c for c in calls if len(c) > 1 and c[1] == "start-server"], (
+        "探测不确定时 start-server 可能杀掉正在服务的 server：%r" % (calls,))
     api.shutdown()
 
 
@@ -386,9 +413,11 @@ def test_adb_server_listening_probe():
     port = srv.getsockname()[1]
     try:
         assert settings_mod._adb_server_listening(port) is True
+        assert settings_mod._adb_server_probe(port) == "listening"
     finally:
         srv.close()
     assert settings_mod._adb_server_listening(port) is False
+    assert settings_mod._adb_server_probe(port) == "down"
     assert settings_mod._adb_server_listening(-1) is False   # 非法端口回落 5037
 
 
