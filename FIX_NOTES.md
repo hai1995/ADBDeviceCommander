@@ -10553,3 +10553,57 @@ api 对象、800ms 后全局换成带方法的新对象，要求 `boot` 仍被�
 
 
 
+
+---
+
+# 第 37 轮（release 发版失败：后台自愈串进了 screenrecord 续流计数）
+
+## 现场
+
+release（workflow_dispatch，`a4726be`）在「Python 单测」步骤失败：
+
+```
+FAILED tests/test_backend_mf_native.py::test_restart_cap_prevents_endless_respawn
+assert 5 <= (1 + 2)
+```
+
+同一提交的 push CI 却是绿的 —— 典型的时序偶发。日志里还伴着：
+
+```
+ERROR adbdc.auto_refresh device_error | TypeError: 'ExitProc' object does not
+support the context manager protocol | scope_detail=start_server
+```
+
+## 根因
+
+几个 mf 用例把模块级 `mcs.subprocess.Popen` 整体替换成 `_ExitProc`/`FakeProc`
+替身，并统计「反复拉起 screenrecord」的次数来验证续流上限。可同一进程里可能
+还活着一条 WebApi 的 `auto_refresh` 后台线程：它周期性
+`subprocess.run([adb, 'start-server'])`，而 `subprocess.run` 内部同样调用
+`subprocess.Popen` —— 于是：
+
+1. 返回的 `_ExitProc` 没有 `__enter__`，`subprocess.run` 抛 TypeError（日志里的
+   device_error 就是它，非生产缺陷）；
+2. 更关键：这次「非录制」的进程创建被计进了续流次数，`spawned["n"]` 从 3 涨到
+   5，上限断言 `<= 1 + 2` 偶发失败（release 挂、push CI 恰好没撞上）。
+
+## 改动
+
+`tests/test_backend_mf_native.py`：
+
+- 新增 `_is_screenrecord(cmd)`：只有命令里含 `screenrecord` 才归录制替身接管。
+- 新增 `_NullProc`：满足 `subprocess.run` 协议的「空进程」（`args` /
+  `communicate` / `poll` / `__enter__` / `__exit__`，返回码 0），后台自愈命令
+  走它，不计数、不抛 TypeError。
+- 三个计数用例（`test_read_loop_restarts_on_stream_eof`、
+  `test_restart_cap_prevents_endless_respawn`、
+  `test_restart_does_not_concat_stale_nal_with_new_process`）的 `fake_popen`
+  先按 `_is_screenrecord` 分流。
+
+## 验证
+
+- 新增压力复现：后台每 5ms 调一次 `subprocess.run(["adb","start-server"])`，
+  连跑 5 轮上限用例全部通过（旧实现会因计数污染失败）。
+- 受影响用例连跑 10 轮：30/30 通过；`test_backend_mf_native.py` 87 passed。
+- 全量 pytest：2038 passed, 1 skipped；`pyflakes backend core tools tests` 与
+  `ruff check .`（CI 口径）全绿。

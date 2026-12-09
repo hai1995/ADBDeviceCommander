@@ -1254,6 +1254,53 @@ class _ExitProc:
         pass
 
 
+class _NullProc:
+    """非 screenrecord 子进程替身（如后台 auto_refresh 的 adb start-server）。
+
+    mf 用例会临时替换模块级 ``mcs.subprocess.Popen``。若同一进程里还有
+    WebApi 的 auto_refresh 线程（或其它后台轮询）在跑，它会通过
+    ``subprocess.run([adb, 'start-server'])`` 走到被替换的 Popen：
+      * 返回 _ExitProc 之类缺少上下文协议的替身，会让 subprocess.run 抛
+        ``TypeError: 'ExitProc' object does not support the context manager
+        protocol``（release 日志里那条 device_error 来源）；
+      * 更关键的是，这类调用会被计进「screenrecord 续流次数」，使上限断言
+        偶发变成 5 次（v2026.1209 release 发版失败的真正原因）。
+    这里给一个满足 run() 协议、返回码 0 的空进程，让非录制命令不干扰计数。
+    """
+
+    returncode = 0
+
+    def __init__(self, args=None):
+        # subprocess.run 会读 process.args 组装 CompletedProcess
+        self.args = args if args is not None else []
+
+    def communicate(self, input=None, timeout=None):
+        return b"", b""
+
+    def poll(self):
+        return 0
+
+    def wait(self, timeout=None):
+        return 0
+
+    def terminate(self):
+        pass
+
+    def kill(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _is_screenrecord(cmd):
+    """只有 screenrecord 命令才该被替身接管并计入续流次数。"""
+    return isinstance(cmd, (list, tuple)) and "screenrecord" in cmd
+
+
 def test_h264_cmd_has_no_time_limit(monkeypatch):
     """screenrecord 必须走 180s 硬上限+续流，而非 --time-limit 自停。
 
@@ -1275,6 +1322,8 @@ def test_read_loop_restarts_on_stream_eof(monkeypatch, tmp_path):
     second_started = threading.Event()
 
     def fake_popen(cmd, **kw):
+        if not _is_screenrecord(cmd):
+            return _NullProc(cmd)            # 后台自愈等命令，不参与续流计数
         spawned["n"] += 1
         if spawned["n"] == 1:
             return _ExitProc([nal])          # 第一段：读完即"进程退出"
@@ -1308,6 +1357,8 @@ def test_restart_cap_prevents_endless_respawn(monkeypatch, tmp_path):
     nal = b"\x00\x00\x01\x65" + b"\xaa" * 16
 
     def fake_popen(cmd, **kw):
+        if not _is_screenrecord(cmd):
+            return _NullProc(cmd)          # 后台自愈等命令，不参与续流计数
         spawned["n"] += 1
         if spawned["n"] == 1:
             return _ExitProc([nal])    # 首段有数据：start() 首帧成功
@@ -1454,6 +1505,8 @@ def test_restart_does_not_concat_stale_nal_with_new_process(monkeypatch, tmp_pat
             pass
 
     def fake_popen(cmd, **kw):
+        if not _is_screenrecord(cmd):
+            return _NullProc(cmd)        # 后台自愈等命令，不参与续流计数
         spawned["n"] += 1
         if spawned["n"] == 1:
             return FirstProc()
