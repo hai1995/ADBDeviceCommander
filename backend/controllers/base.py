@@ -186,6 +186,10 @@ class WebApiBase:
         # 批量汇总（多设备一次点击各起一个 worker，全部到齐弹一条 toast）。
         self._apk_batch_lock = threading.Lock()
         self._apk_batch = None
+        # 在途 adb install 进程：安装可能跑几分钟，关窗时必须能主动 kill，
+        # 否则 Windows 上 adb.exe 会脱离父进程继续装（孤儿）。
+        self._apk_install_procs = set()
+        self._apk_proc_lock = threading.Lock()
         # ---- 快捷指令点击计数（「常用命令靠前」排序的数据来源，防抖落盘）----
         self._click_lock = threading.Lock()
         self._click_bumps = {}     # cmd_id -> 本次会话累计点击增量
@@ -516,6 +520,13 @@ class WebApiBase:
         # 取消（杀进程+wait+删半成品）后，传输线程能及时看到取消标记自然收尾。
         with contextlib.suppress(Exception):
             self.file_svc.cancel_all_transfers()
+        # 在途 APK 安装：kill adb install 进程，让安装 worker 立刻收尾。
+        # 与文件传输同理——daemon 线程被硬杀后，Windows 上的 adb.exe 不会
+        # 随父进程退出，会在后台继续装包。
+        cancel_apk = getattr(self, "_apk_cancel_installs", None)
+        if callable(cancel_apk):
+            with contextlib.suppress(Exception):
+                cancel_apk()
         # Monkey 压力测试：terminate 本地 adb 进程 + 通知设备端停止，必须在
         # workers.shutdown 之前（让读线程能自然看到管道断开并收尾）。
         cleanup = getattr(self, "_monkey_cleanup", None)

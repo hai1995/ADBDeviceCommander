@@ -246,6 +246,49 @@ def test_orphan_sentinel_regex():
     assert not _ORPHAN_SENTINEL_RE.match("__DONE_nothex__|x")  # 非 hex 标签
 
 
+def test_split_sentinel_rest_legacy_and_extended():
+    """sentinel 后缀解析：旧的两段格式（只有路径）必须继续兼容。"""
+    assert ShellSession._split_sentinel_rest(r"C:\Users\me") == (
+        r"C:\Users\me", None, None)
+    # 新格式：路径 | 成功标志(0/1) | 退出码
+    assert ShellSession._split_sentinel_rest(r"C:\Users\me|1|0") == (
+        r"C:\Users\me", True, 0)
+    assert ShellSession._split_sentinel_rest(r"C:\Users\me|0|7") == (
+        r"C:\Users\me", False, 7)
+    # 没有 native 命令时 $LASTEXITCODE 为空
+    assert ShellSession._split_sentinel_rest("/home/me|0|") == (
+        "/home/me", False, None)
+
+
+def test_run_reports_exit_status_from_sentinel():
+    """run() 到达 sentinel 只代表「跑完」；$? 为 False 时要能告诉调用方失败。"""
+    class MetaShSession(ShSession):
+        meta = (True, 0)
+
+        def _sentinel_stmt(self, tag):
+            ok, code = self.meta
+            return 'echo "%s|/tmp|%d|%d"' % (tag, 1 if ok else 0, code)
+
+    s = MetaShSession(output_callback=[].append)
+    try:
+        s.meta = (False, 7)
+        assert s.run("echo hi", timeout=5) is True
+        assert s.last_exit_ok is False
+        assert s.last_exit_code == 7
+        s.meta = (True, 0)
+        assert s.run("echo hi", timeout=5) is True
+        assert s.last_exit_ok is True and s.last_exit_code == 0
+    finally:
+        s.kill()
+
+
+def test_run_legacy_sentinel_defaults_to_success(sess):
+    """sh 替身输出旧格式（无退出码）时按成功处理，保持历史行为。"""
+    assert sess.run("echo ok", timeout=5) is True
+    assert sess.last_exit_ok is True
+    assert sess.last_exit_code is None
+
+
 def test_late_sentinel_is_not_echoed(sess):
     """超时后进程才吐出的 sentinel 行不能回显到指令台。
 

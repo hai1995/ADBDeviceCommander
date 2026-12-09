@@ -10979,3 +10979,60 @@ A、B 同跑后取消 B 或 B 掉线，点停止只停 A；B 继续注入事件�
 
 新增 2 个用例（IncidentWriter 单段截断、应用动作在途拒绝/释放）；全量 pytest
 2079 passed / 1 skipped，pyflakes / ruff 全绿。
+
+---
+
+# 第 45 轮（待修复项收口：APK 安装可终止 + 命令退出码如实播报）
+
+## 已修复
+
+### AUD-043-01：APK 安装关窗/超时留下孤儿 adb（中）
+
+安装原先在 daemon 线程里 `subprocess.run(timeout=300)`：关窗时线程被硬杀，
+Windows 上的 `adb.exe` 不随父进程退出，会在后台继续装包；超时重试理论上还
+可能与残留进程并发。
+
+修复：
+
+- `backend/controllers/apk.py` 新增 `_install_once()`：改用
+  `subprocess.Popen(stdout=PIPE, stderr=PIPE, **adb_popen_kwargs())` +
+  `communicate(timeout=300)`；超时显式 `kill()+wait()`，不再依赖 run 的内部
+  收尾；
+- `base.py` 初始化 `_apk_install_procs` 与锁；`shutdown()` 在
+  `workers.shutdown` 之前调用 `_apk_cancel_installs()` 统一 kill+wait，
+  让安装 worker 立即收尾；
+- 关窗与「刚 Popen 完」的竞态：登记后再复查 `state.shutting_down`，命中则
+  当场 kill，避免 shutdown 的遍历已经走完而进程没人收；
+- testOnly 包自动加 `-t` 重试的逻辑保持不变。
+
+### AUD-043-04：命令库只看 sentinel，失败仍显示「✓ 完成」（中）
+
+`run()` 只等 sentinel 出现，而 PowerShell 在 native 命令失败后仍会执行
+sentinel；命令库据此判成功，设备掉线 / 命令报错也显示「✓ 完成」。
+
+修复：
+
+- `core/shell.py` 的 sentinel 扩展为「路径|0/1|$LASTEXITCODE」：先用
+  `$__adc_ok=$?` 捕获成功标志（`Get-Location` 会重置 `$?`，必须先存），再拼
+  路径与退出码；
+- reader 解析后暂存 `_sentinel_meta[sentinel]`，`run()` 取走并写入
+  `last_exit_ok/last_exit_code`；超时 / 停止路径同样清理，避免泄漏；
+- 兼容旧的两段 sentinel（测试里的 sh 替身、联机旧会话）：无退出信息时
+  `ok=None`，调用方按成功处理，历史行为不变；
+- `backend/controllers/commands.py` 在每条非交互命令后检查
+  `sess.last_exit_ok`：失败逐条播报「✗ 命令失败（退出码 N）：命令」，序列结束
+  时显示「✗ 完成：N 条命令失败」而不是「✓ 完成」；交互式直通没有 sentinel，
+  不拿上一条的状态误判。
+
+## 评审后保留
+
+- `AUD-043-03`（自定义命令覆盖内置）：`merge_builtins` 文档明确允许“同 id
+  用户命令精确覆盖内置”，属设计能力；导入他人命令 JSON 属用户主动操作，
+  本轮不改语义，保留记录。
+
+## 验证
+
+新增 7 个用例：APK 关窗 kill、安装超时 kill、sentinel 新旧格式解析、`run()`
+读取退出状态、旧格式默认成功、命令失败播报、交互式忽略陈旧退出状态。
+全量 pytest 2086 passed / 1 skipped，前端 128 文件 0 失败，pyflakes / ruff
+全绿。

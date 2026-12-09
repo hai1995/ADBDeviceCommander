@@ -3774,6 +3774,41 @@ def test_interrupt_status_carries_session_reason():
     assert any("执行中断" in t and "超过 120 秒" in t for t in texts), texts
 
 
+def test_command_failure_is_not_reported_as_done():
+    """命令跑完但退出码非 0：不能显示「✓ 完成」。
+
+    回归：命令库只等 sentinel 出现，PowerShell 里 native 命令失败后仍会执行
+    sentinel，旧实现据此判成功 —— 用户看到「✓ 完成」，实际命令全失败了。
+    """
+    class FailExitSession(InteractiveSession):
+        last_exit_ok = False
+        last_exit_code = 3
+
+    sess = FailExitSession()
+    api = _make_api(session=sess)
+    _no_sleep(api)
+    api._run_entries(_entries(("adb devices", 0)), None)
+    texts = [p["text"] for p in _events_by_kind(api).get("status", [])]
+    assert any("命令失败" in t and "退出码 3" in t for t in texts), texts
+    assert any("✗ 完成" in t and "1 条" in t for t in texts), texts
+    assert not any(t == "✓ 完成" for t in texts), texts
+
+
+def test_interactive_command_ignores_stale_exit_status():
+    """交互式直通没有 sentinel / 退出码，不能拿上一条命令的状态误判失败。"""
+    class StaleFailSession(InteractiveSession):
+        last_exit_ok = False
+        last_exit_code = 1
+
+    sess = StaleFailSession()
+    api = _make_api(session=sess)
+    _no_sleep(api)
+    api._run_entries(_entries(("adb shell", 0)), None)
+    texts = [p["text"] for p in _events_by_kind(api).get("status", [])]
+    assert not any("命令失败" in t for t in texts), texts
+    assert any(t == "✓ 完成" for t in texts), texts
+
+
 def test_subshell_hints_go_to_console_not_status():
     """进 / 出子 shell 的提示要落在指令台里。
 

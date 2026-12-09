@@ -78,11 +78,36 @@ class ShellSession:
     def _sentinel_stmt(tag):
         """输出结束标记的语句（不含换行）。
 
-        末尾拼上当前路径，供 Python 侧维护 CMD 风格提示符（`<路径>> 命令`）。
+        末尾依次拼上当前路径、``$?``（0/1）、``$LASTEXITCODE``：第一段供
+        Python 侧维护提示符，后两段让调用方知道这条命令**是否真的成功**
+        （只看 sentinel 出现会把失败命令也当成功，见 commands.py）。``$?``
+        必须在任何其它语句之前捕获 —— ``Get-Location`` 本身也是一条命令，
+        执行后会把 ``$?`` 重新置为 True。
+
         提成方法是为了单测能换成 sh 的写法：Linux 上没有 powershell，但
         「裸子 shell 抢 stdin」的机制完全一样，可以真实复现卡死。
         """
-        return 'Write-Output ("{}|" + (Get-Location).Path)'.format(tag)
+        return ('$__adc_ok=$?; $__adc_code=$LASTEXITCODE; '
+                'Write-Output ("{}|" + (Get-Location).Path + "|"'
+                ' + [int]$__adc_ok + "|" + $__adc_code)').format(tag)
+
+    @staticmethod
+    def _split_sentinel_rest(rest):
+        """拆 sentinel 的后缀，返回 ``(path, ok, exit_code)``。
+
+        新格式为 ``path|0/1|退出码``；旧格式只有 ``path``（联机升级 / 测试里的
+        sh 替身都会产生），此时 ok/code 返回 None，调用方按「成功」处理，
+        保持与历史行为一致。
+        """
+        parts = rest.rsplit("|", 2)
+        if len(parts) == 3 and parts[1] in ("0", "1"):
+            raw = parts[2].strip()
+            try:
+                code = int(raw) if raw else None
+            except ValueError:
+                code = None
+            return parts[0], parts[1] == "1", code
+        return rest, None, None
 
     @staticmethod
     def _cd_stmt(path):
@@ -126,6 +151,13 @@ class ShellSession:
         self.current_dir = os.path.abspath(start_dir) if start_dir else os.getcwd()
         # 最近一次 run() 失败的原因（人话，供调用方拼进提示）。成功时清空。
         self.last_error = ""
+        # 最近一次非交互 run() 的退出状态：sentinel 到达只说明命令跑完了，
+        # 不代表它成功。ok=False 表示 PowerShell 的 $? 为 False（native 退出码
+        # 非 0 / cmdlet 报错）；code 是 $LASTEXITCODE（无 native 命令时为 None）。
+        self.last_exit_ok = True
+        self.last_exit_code = None
+        # sentinel -> (ok, code)：reader 解析到状态后暂存，run() 取走并清理。
+        self._sentinel_meta = {}
         self._start()
 
     def _start(self):
@@ -159,6 +191,7 @@ class ShellSession:
         self._eof.clear()
         self._abort.clear()
         self._pending = []
+        self._sentinel_meta = {}
         self.in_interactive_shell = False
         self.reader = threading.Thread(target=self._read_loop, daemon=True)
         self.reader.start()
@@ -180,6 +213,7 @@ class ShellSession:
             self._pending.remove((init_tag, init_ev))
         except ValueError:
             pass
+        self._sentinel_meta.pop(init_tag, None)
         # 若指定了 start_dir，主动 cd 过去 —— 打包态下进程 cwd 常是快捷方式
         # 的「起始位置」(C:\Users\...)，与 exe 目录不一致，prompt 因此显示错
         # 路径。靠 sentinel 回传路径，current_dir 与 prompt 同步更新。
@@ -198,6 +232,7 @@ class ShellSession:
                 self._pending.remove((cd_tag, cd_ev))
             except ValueError:
                 pass
+            self._sentinel_meta.pop(cd_tag, None)
 
     def _emit(self, text, kind="out"):
         """把一行面向用户的文本交给上层：**优先走回调**，没有回调才入队。
@@ -232,7 +267,12 @@ class ShellSession:
                         break
                     if t.startswith(s + "|"):
                         matched_ev = ev
-                        path = t[len(s) + 1:].strip()
+                        path, ok, code = self._split_sentinel_rest(
+                            t[len(s) + 1:])
+                        if ok is not None:
+                            # run() 在 done 置位后取走，避免影响下一条命令。
+                            self._sentinel_meta[s] = (ok, code)
+                        path = path.strip()
                         if path and path != self.current_dir:
                             self.current_dir = path
                             if self.on_dir_change:
@@ -295,6 +335,8 @@ class ShellSession:
             self._eof.clear()
             self._abort.clear()
             self.last_error = ""
+            self.last_exit_ok = True
+            self.last_exit_code = None
             self._pending.append((sentinel, done))
             # sentinel 后拼上执行完命令后的当前路径，用于刷新提示符
             payload = script + '\n' + self._sentinel_stmt(sentinel) + '\n'
@@ -332,7 +374,9 @@ class ShellSession:
             self._pending.remove((sentinel, done))
         except ValueError:
             pass
+        meta = self._sentinel_meta.pop(sentinel, None)
         if done.is_set() and not self._abort.is_set():
+            self.last_exit_ok, self.last_exit_code = meta or (True, None)
             return True
         # 失败原因按「最能解释现象的那个」定：超时已在上面记好，别再被覆盖成
         # 笼统的「已停止」——kill() 超时路径同样会置 _abort，顺序敏感。

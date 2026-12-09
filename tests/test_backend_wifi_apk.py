@@ -54,6 +54,35 @@ def _patch_run(monkeypatch, fn):
     monkeypatch.setattr(ctrl.subprocess, "run", fn)
 
 
+def _patch_popen(monkeypatch, fn):
+    """把 adb install 用的 Popen 换成按 ``fn(cmd)`` 返回输出的假进程。
+
+    安装从 subprocess.run 改为可登记/可 kill 的 Popen 后，测试不再走 run；
+    这里补齐 communicate/kill/wait/poll，断言方式（命令参数 + 输出解析）
+    保持不变。
+    """
+    class _FakePopen:
+        def __init__(self, cmd, **kw):
+            self.args = list(cmd)
+            self._r = fn(list(cmd)) or _R()
+            self.killed = False
+
+        def communicate(self, timeout=None):
+            return self._r.stdout or "", self._r.stderr or ""
+
+        def kill(self):
+            self.killed = True
+
+        def wait(self, timeout=None):
+            return self._r.returncode
+
+        def poll(self):
+            return self._r.returncode
+
+    monkeypatch.setattr(ctrl.subprocess, "Popen", _FakePopen)
+    return _FakePopen
+
+
 def _adb(calls, *prefix):
     """从收集到的调用里挑出以 prefix 开头的命令。
 
@@ -349,12 +378,12 @@ def test_apk_install_runs_per_device_with_flags(api, monkeypatch, tmp_path):
     calls = []
     lock = threading.Lock()
 
-    def fake_run(cmd, **kw):
+    def fake_popen(cmd):
         with lock:
             calls.append(cmd)
         return _R("Performing Streamed Install\nSuccess\n")
 
-    _patch_run(monkeypatch, fake_run)
+    _patch_popen(monkeypatch, fake_popen)
     res = api.apk_install(replace=True, downgrade=False, grant=False)
     assert res["ok"] is True and res["count"] == 2
     assert _wait(lambda: len(_installs(calls)) == 2)
@@ -369,12 +398,12 @@ def test_apk_install_runs_per_device_with_flags(api, monkeypatch, tmp_path):
 def test_apk_install_summary_reports_failures(api, monkeypatch, tmp_path):
     api._apk_path = _mk_apk(tmp_path)
 
-    def fake_run(cmd, **kw):
+    def fake_popen(cmd):
         if len(cmd) > 2 and cmd[2] == "B2":
             return _R("", "Failure [INSTALL_FAILED_INSUFFICIENT_STORAGE]")
         return _R("Success")
 
-    _patch_run(monkeypatch, fake_run)
+    _patch_popen(monkeypatch, fake_popen)
     api.apk_install()
     assert _wait(lambda: any("1 成功 / 1 失败" in t for t in _status_texts(api)))
 
@@ -385,14 +414,14 @@ def test_apk_install_retries_test_only_with_t(api, monkeypatch, tmp_path):
     calls = []
     lock = threading.Lock()
 
-    def fake_run(cmd, **kw):
+    def fake_popen(cmd):
         with lock:
             calls.append(list(cmd))
         if "-t" in cmd:
             return _R("Success")
         return _R("Failure [INSTALL_FAILED_TEST_ONLY]")
 
-    _patch_run(monkeypatch, fake_run)
+    _patch_popen(monkeypatch, fake_popen)
     api.devices.device_checked = {"A1": True}
     api.apk_install(serial="A1")
     assert _wait(lambda: len(_installs(calls)) == 2)
@@ -407,11 +436,11 @@ def test_apk_install_uses_prefs_defaults(api, monkeypatch, tmp_path):
     api._apk_path = _mk_apk(tmp_path)
     seen = []
 
-    def fake_run(cmd, **kw):
+    def fake_popen(cmd):
         seen.append(list(cmd))
         return _R("Success")
 
-    _patch_run(monkeypatch, fake_run)
+    _patch_popen(monkeypatch, fake_popen)
     api.devices.device_checked = {"A1": True}
     api.apk_install()
     assert _wait(lambda: _installs(seen))
@@ -497,13 +526,13 @@ def test_apk_install_rejects_second_batch_while_running(api, monkeypatch,
     calls = []
     lock = threading.Lock()
 
-    def fake_run(cmd, **kw):
+    def fake_popen(cmd):
         with lock:
             calls.append(list(cmd))
         gate.wait(5)                      # 卡住第一批，模拟「还在装」
         return _R("Success")
 
-    _patch_run(monkeypatch, fake_run)
+    _patch_popen(monkeypatch, fake_popen)
     first = api.apk_install()
     assert first["ok"] is True and first["count"] == 2
 
@@ -586,11 +615,82 @@ def test_apk_install_allowed_again_after_batch_finishes(api, monkeypatch,
                                                         tmp_path):
     """批次结束后必须能再装一次（拒绝逻辑不能变成永久锁）。"""
     api._apk_path = _mk_apk(tmp_path)
-    _patch_run(monkeypatch, lambda cmd, **kw: _R("Success"))
+    _patch_popen(monkeypatch, lambda cmd: _R("Success"))
     api.devices.device_checked = {"A1": True}
     assert api.apk_install()["ok"] is True
     assert _wait(lambda: api._apk_batch is None), "批次结束后账要清空"
     assert api.apk_install()["ok"] is True
+
+
+def test_apk_shutdown_kills_running_install(api, monkeypatch, tmp_path):
+    """关窗时必须 kill 在途 adb install，不能留孤儿进程继续装。
+
+    回归：安装曾是 subprocess.run（daemon 线程里阻塞 300s）。关窗后线程随
+    进程退出被硬杀，而 Windows 上 adb.exe 不随父进程退出 —— 用户在后台
+    继续被装包，且没有进度提示。改为登记 Popen 后，shutdown 主动 kill。
+    """
+    api._apk_path = _mk_apk(tmp_path)
+    api.devices.device_checked = {"A1": True}
+    release = threading.Event()
+    procs = []
+
+    class _BlockingPopen:
+        def __init__(self, cmd, **kw):
+            self.args = list(cmd)
+            self.killed = False
+            procs.append(self)
+
+        def communicate(self, timeout=None):
+            release.wait(5)               # 卡住，模拟安装还在进行
+            return "Success", ""
+
+        def kill(self):
+            self.killed = True
+            release.set()                 # 模拟 kill 后管道断开
+
+        def wait(self, timeout=None):
+            return -9
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(ctrl.subprocess, "Popen", _BlockingPopen)
+    assert api.apk_install()["ok"] is True
+    assert _wait(lambda: procs), "安装进程没有启动"
+    api.shutdown()
+    assert procs[0].killed is True, "关窗没有终止在途 adb install"
+    assert _wait(lambda: api._apk_batch is None), "批次账没有结清"
+
+
+def test_apk_install_timeout_kills_proc(api, monkeypatch, tmp_path):
+    """安装超时也必须 kill + wait，不能把 adb.exe 留在后台。"""
+    api._apk_path = _mk_apk(tmp_path)
+    api.devices.device_checked = {"A1": True}
+    procs = []
+
+    class _TimeoutPopen:
+        def __init__(self, cmd, **kw):
+            self.args = list(cmd)
+            self.killed = False
+            procs.append(self)
+
+        def communicate(self, timeout=None):
+            raise ctrl.subprocess.TimeoutExpired(self.args, timeout)
+
+        def kill(self):
+            self.killed = True
+
+        def wait(self, timeout=None):
+            return -9
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(ctrl.subprocess, "Popen", _TimeoutPopen)
+    api.apk_install()
+    assert _wait(lambda: procs and procs[0].killed), "超时没有 kill 安装进程"
+    assert _wait(lambda: any("安装超时" in t for t in _status_texts(api)))
+    assert _wait(lambda: api._apk_batch is None), "超时后批次账没有结清"
 
 
 # ---------------------------------------------------------------- 诊断包

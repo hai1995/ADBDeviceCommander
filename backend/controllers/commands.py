@@ -602,6 +602,7 @@ class CommandMixin:
             raw_cmds = [transform(c, serial) for c in raw_cmds]
         merged = merge_adb_shell_commands_detailed(raw_cmds)
         timeout = self._cmd_timeout()
+        failed = 0
         for cmd, end_idx in merged:
             if not cmd.strip():
                 continue
@@ -654,6 +655,14 @@ class CommandMixin:
                 reason = (getattr(sess, "last_error", "") or "").strip()
                 self._ws_status("info", "✗ 执行中断" + (f"：{reason}" if reason else ""))
                 return False
+            # sentinel 只说明命令跑完了，不代表它成功：PowerShell 的 $? 为
+            # False 时才判定失败（native 退出码非 0 / cmdlet 报错）。交互式
+            # 直通不写 sentinel，上一轮的 last_exit_ok 与本条无关，跳过。
+            if not interactive and getattr(sess, "last_exit_ok", True) is False:
+                failed += 1
+                code = getattr(sess, "last_exit_code", None)
+                detail = f"（退出码 {code}）" if code is not None else ""
+                self._ws_status("err", f"✗ 命令失败{detail}：{stripped}")
             delay = 0
             if not interactive and 0 <= end_idx < len(entries):
                 delay = int(entries[end_idx].get("delay", 0) or 0)
@@ -662,7 +671,10 @@ class CommandMixin:
                 # run(timeout=10) 会被误判超时杀掉整个会话，且占用 shell 影响
                 # 并发命令。改为 Python 侧可打断 sleep（不占会话、可被停止）。
                 self._interruptible_sleep(delay / 1000.0)
-        self._ws_status("info", "✓ 完成")
+        if failed:
+            self._ws_status("err", f"✗ 完成：{failed} 条命令失败")
+        else:
+            self._ws_status("info", "✓ 完成")
         return True
 
     def _cmd_timeout(self):
