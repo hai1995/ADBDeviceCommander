@@ -10874,3 +10874,65 @@ epoch 已变、界面显示已停止。
 
 新增 MF 死亡检测、用户停止排除、切包基线、慢启动停止、logcat notes 共 5 个
 用例；全量 pytest 2073 passed / 1 skipped，pyflakes / ruff 全绿。
+
+---
+
+# 第 43 轮（应用管理设备绑定/静默失败 + Monkey 停止与旧进程收尾）
+
+本轮审查范围：`backend/controllers/appmgr.py`、`apk.py`、`uielements.py`、
+`backend/controllers/monkey.py`、`core/monkey_log.py`、`backend/controllers/commands.py`、
+`core/commands.py`、`core/builtin_commands.py`。
+
+## 已修复
+
+### 1. 应用管理动作未绑定列表设备（高，数据误删）
+
+`appmgr_list` 返回了 `serial`，但前端丢弃；`appmgr_action` 在 serial 为空时重新取
+“当时第一台可用设备”。勾选 A、B 读列表后取消 A（或 A 短暂离线），再点卸载/清数据
+会落到 B；同名包在 B 上被误删。
+
+修复：前端新增 `appmgrSerial`，读取成功时记住列表设备，动作原样回传；失败时清空。
+后端已有白名单校验不变。
+
+### 2. PM 动作失败被当成功（高，界面假成功）
+
+`pm uninstall/clear` 失败时部分 ROM 退出码仍为 0，只在 stdout 打印
+`Failure [DELETE_FAILED_...]`；旧实现只看 returncode，界面显示“已卸载”并从列表移除。
+非零退出码 + 空输出也会落回成功。
+
+修复：动作返回后解析 stdout/stderr，行首 `failure/failed/error/exception` 或
+`Failure [` 判失败；非零码 + 空输出判失败；保留部分 ROM “非零但打印说明且成功”
+的既有兼容逻辑。
+
+### 3. Monkey“停止全部”漏掉未勾选/掉线设备（高，无法停止）
+
+`monkey_stop(None)` 用 `_target_serials()` 求目标，只含“已勾选且在线”的设备。
+A、B 同跑后取消 B 或 B 掉线，点停止只停 A；B 继续注入事件，之后再也停不下来。
+
+修复：serial 为空时直接取 `_monkey_runs` 中 `done=False` 的会话键，不再按可用性过滤；
+指定 serial 时仍只停该台。
+
+### 4. Monkey 旧 worker 不终止子进程（中，泄漏/继续注入）
+
+`Popen` 返回后只判断会话是否被新 token 取代，不复查 `stopped`；`finally` 中
+`proc.terminate()` 又在 `if not stale` 内。start 后立即 stop、或 stop 后立即 restart
+时，旧 adb/monkey 不会被杀，设备在“已停止”后仍继续注入事件。
+
+修复：Popen 后持锁复查 `stopped`，已停止则标记 stale 并退出读循环；`terminate()`
+移出 stale 分支，旧线程始终收尾自己的子进程，但不碰全局状态/报告。
+
+## 已记录、本轮未修复
+
+| ID | 级别 | 位置 | 问题 | 建议 |
+|----|------|------|------|------|
+| AUD-043-01 | 中 | `apk.py` install、`base.py` shutdown | 安装线程是 daemon，关窗/超时不终止 `adb install`；Windows 下 adb 成孤儿继续装，超时后重试可能并发 | 登记在途 install Popen，shutdown kill+wait；提供取消 |
+| AUD-043-02 | 中 | `core/monkey_log.py` IncidentWriter | `--ignore-crashes` 时崩溃块后无边界行，incidents.txt 近似全量日志；导出 `f.read()` 整文件入内存 | 给 incident 设行数上限或遇下一条事件行闭合；读取流式截断 |
+| AUD-043-03 | 中 | `core/commands.py` merge_builtins、`commands.py` 导入/保存 | 用户命令可用同 id/同核心名顶替内置命令，仍显示“内置”，点重启/root 实际执行他人命令 | 导入/保存拒绝或强制改写与 BUILTIN_COMMANDS 冲突的 id |
+| AUD-043-04 | 中 | `commands.py` run、`core/shell.py` | 只看 sentinel 是否出现，不检查 `$LASTEXITCODE`；设备掉线仍显示“✓ 完成”并继续后续命令 | sentinel 携带退出码，非 0 中断并如实播报 |
+| AUD-043-05 | 低 | `appmgr.py` action、`app.js` | 破坏性动作无 `(serial,pkg)` 在途锁，连点并发；15s 超时对大应用偏短，失败后列表不刷新 | 按 `(serial,pkg)` 去重并禁用按钮；超时后重读状态 |
+
+## 验证
+
+新增 4 个 Python 用例（PM 失败两种、停止未勾选设备、停止前 Popen 收尾）和 1 个前端
+断言（动作回传 serial）；全量 pytest 2077 passed / 1 skipped，前端 appmgr 专项
+25 断言通过，pyflakes / ruff 全绿。

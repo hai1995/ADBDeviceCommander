@@ -299,7 +299,9 @@ class MonkeyMixin:
                 **adb_popen_kwargs())
             with self._monkey_lock:
                 run = current_run()
-                if run is None:
+                if run is None or run.get("stopped"):
+                    # 用户在 Popen 返回前后点了停止：不能再把这个进程登记为
+                    # “运行中”，也不能继续读它的输出；finally 会 terminate。
                     stale = True
                     return
                 run["proc"] = proc
@@ -406,11 +408,13 @@ class MonkeyMixin:
                 if log_proc is not None and log_proc.poll() is None:
                     log_proc.terminate()
             # 已被新会话取代：本进程的 stop 由新会话自己负责，旧线程只管收尾
-            # 自己的 adb 子进程（若还活着），绝不碰全局状态。
+            # 自己的 adb 子进程（若还活着），绝不碰全局状态。因此 terminate
+            # 必须在 stale 分支之外执行：旧实现放在 if not stale 里，旧进程
+            # 会继续在设备上注入事件。
+            with contextlib.suppress(Exception):
+                if proc is not None and proc.poll() is None:
+                    proc.terminate()
             if not stale:
-                with contextlib.suppress(Exception):
-                    if proc is not None and proc.poll() is None:
-                        proc.terminate()
                 # 测试结束后自动在本设备日志目录落盘一份报告（尽力而为）。
                 # 放在收尾最后：分段日志已 close、崩溃即时文件已 flush，统计已定型。
                 with contextlib.suppress(Exception):
@@ -507,21 +511,24 @@ class MonkeyMixin:
         管道断开才退出，故两者都做。
         """
         if self.state.shutting_down:
+            self._push_status("warn", "⚠ 程序正在退出，无法停止 Monkey。")
             return {"ok": False, "reason": "shutting_down"}
         target = (serial or "").strip()
-        targets = [target] if target else self._target_serials(None)
-        if not targets:
-            self._push_status("warn", "⚠ 请先勾选设备再停止 Monkey。")
-            return {"ok": False, "reason": "请先勾选设备"}
-
         with self._monkey_lock:
-            running = [s for s in targets
-                       if s in self._monkey_runs
-                       and not self._monkey_runs[s].get("done", False)]
-        if not running:
+            if target:
+                run = self._monkey_runs.get(target)
+                targets = [target] if (run is not None
+                                       and not run.get("done", False)) else []
+            else:
+                # 停止的目标必须是**实际在跑**的会话，不能取“当前勾选且在线”
+                # 的设备：取消勾选或设备短暂掉线后，_target_serials 会漏掉它，
+                # monkey 却还在设备上持续注入事件，之后再也停不下来。
+                targets = [s for s, run in self._monkey_runs.items()
+                           if not run.get("done", False)]
+        if not targets:
             return {"ok": True, "stopped": [], "note": "没有正在运行的 monkey"}
 
-        return self._monkey_stop_batch(running)
+        return self._monkey_stop_batch(targets)
 
     def _monkey_stop_batch(self, running, auto=False):
         """对给定的在跑设备列表执行停止（手动调用 / 定时看门狗共用）。

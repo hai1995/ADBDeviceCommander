@@ -147,6 +147,7 @@ const watchdog = setTimeout(() => {
     await sleep(30);
     let a = calls.filter((c) => c.fn === "appmgr_action").pop();
     ok(a && a.args[2] === "launch" && a.args[1] === "com.foo.bar", "点「启动」直接下发 launch");
+    ok(a && a.args[0] === "A1", "动作回传列表所用设备的 serial，不取“当时第一台”");
     ok(doc.getElementById("confirm-modal").classList.contains("hidden"), "启动不弹确认框");
     // 清数据（破坏性）：先弹确认，点「否」不下发
     click(window, ops[2]);

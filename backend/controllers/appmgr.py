@@ -73,5 +73,17 @@ class AppManagerMixin:
             # 才报失败，否则视为成功（动作语义本身无需读取输出）。
             if detail and "success" not in detail.lower():
                 return {"ok": False, "reason": detail[:160]}
+        # [静默失败修复] pm uninstall/clear 在部分 ROM 上失败时退出码仍是 0，
+        # 只在 stdout 打印 Failure [...] / Failed。旧实现只看 returncode，界面
+        # 会显示「已卸载」并从列表移除，实际设备上应用还在。
+        out = ((r.stdout or "") + "\n" + (r.stderr or "")).strip()
+        lines = [ln.strip().lower() for ln in out.splitlines() if ln.strip()]
+        if any(ln.startswith(("failure", "failed", "error", "exception"))
+               for ln in lines) or "failure [" in out.lower():
+            return {"ok": False, "reason": out[:160] or "操作失败"}
+        # 非零退出码 + 空输出：不能再当成功（旧实现落到这里直接返回 ok）。
+        if getattr(r, "returncode", 0) != 0 and not out:
+            return {"ok": False,
+                    "reason": f"操作失败（退出码 {getattr(r, 'returncode', '?')}）"}
         return {"ok": True, "serial": target, "package": package,
                 "action": action, "label": appmgr_core.describe(action)}

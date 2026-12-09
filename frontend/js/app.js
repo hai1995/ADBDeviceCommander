@@ -4976,6 +4976,10 @@
   // 后端 core.appmgr.ACTIONS 是单一数据源，避免新增破坏性动作时这里漏同步。
   const APPMGR_DESTRUCTIVE_FALLBACK = { clear: 1, disable: 1, uninstall: 1 };
   let appmgrDestructive = APPMGR_DESTRUCTIVE_FALLBACK;
+  // [设备绑定] 列表实际读的是哪台设备：动作必须回传同一 serial，
+  // 否则用户取消勾选/首台短暂离线后，卸载/清数据会落到“当时第一台可用设备”，
+  // 同名包在另一台设备上被误删。空串表示旧后端未下发，退回原有“首台”语义。
+  let appmgrSerial = "";
 
   async function loadAppmgrPackages() {
     if (!els.appmgrLoad) return;
@@ -4986,10 +4990,12 @@
     if (!res) return;
     if (res.ok === false) {
       appmgrPackages = [];
+      appmgrSerial = "";
       renderAppmgrList();
       return pushStatus("warn", "⚠ 读取应用列表失败：" + (res.reason || "未知原因"));
     }
     appmgrPackages = res.packages || [];
+    appmgrSerial = res.serial || "";
     // 用后端权威清单替换本地兜底：数组转 set，便于 O(1) 查。
     // 后端没下发（老版本 / 异常数据）时保留兜底，行为与之前一致。
     if (Array.isArray(res.destructive_actions)) {
@@ -5053,7 +5059,7 @@
       });
       if (!yes) return;
     }
-    const res = await callApi(api.appmgr_action(null, pkg, act));
+    const res = await callApi(api.appmgr_action(appmgrSerial || null, pkg, act));
     if (!res) return;
     if (res.ok === false) {
       pushStatus("err", "⚠ " + label + "失败：" + (res.reason || "未知原因"));

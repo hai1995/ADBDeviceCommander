@@ -115,6 +115,26 @@ def test_appmgr_action_reports_adb_failure(api, monkeypatch):
     assert "offline" in res["reason"] or "失败" in res["reason"]
 
 
+def test_appmgr_action_reports_pm_failure_with_zero_exit(api, monkeypatch):
+    """pm uninstall/clear 失败时常以 0 退出，只在 stdout 打 Failure。
+
+    旧实现只看 returncode，会把失败当成功，前端据此把应用从列表移除。
+    """
+    _patch_run(monkeypatch, lambda cmd, **kw: _R(
+        "Failure [DELETE_FAILED_USER_RESTRICTED]", "", 0))
+    res = api.appmgr_action("A1", "com.foo", "uninstall")
+    assert res["ok"] is False
+    assert "DELETE_FAILED" in res["reason"]
+
+
+def test_appmgr_action_empty_output_nonzero_is_failure(api, monkeypatch):
+    """非零退出码且无输出：不能再落回“成功”。"""
+    _patch_run(monkeypatch, lambda cmd, **kw: _R("", "", 1))
+    res = api.appmgr_action("A1", "com.foo", "clear")
+    assert res["ok"] is False
+    assert "退出码" in res["reason"]
+
+
 def test_appmgr_action_timeout(api, monkeypatch):
     import subprocess
     def boom(*a, **k):

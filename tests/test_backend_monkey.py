@@ -216,6 +216,47 @@ def test_stop_no_running_returns_ok(api):
     assert res["stopped"] == []
 
 
+def test_stop_all_keeps_running_device_even_unchecked(api, monkeypatch):
+    """停止全部时按实际在跑的会话取目标，不能依赖“当前勾选且在线”。
+
+    取消勾选或设备短暂掉线后，_target_serials 会漏掉仍在注入事件的设备。
+    """
+    proc = _FakeProc([])
+    api._monkey_runs["A1"] = {
+        "done": False, "proc": proc, "script": "monkey 1000",
+        "desc": "", "started": time.time(), "output": [], "events": 0,
+        "crashes": 0, "anrs": 0, "exit": None, "stopped": False, "error": "",
+    }
+    api.devices.device_checked = {"A2": True}
+    api.devices.device_state = {"A2": "device"}
+    runs = []
+    monkeypatch.setattr(ctrl.subprocess, "run",
+                        lambda *a, **k: runs.append(a[0]) or _R())
+    res = api.monkey_stop(None)
+    assert res["ok"] is True
+    assert res["stopped"] == ["A1"], res
+    assert proc.terminated is True
+    assert any(cmd[-1] == monkey_core.STOP_SCRIPT for cmd in runs)
+
+
+def test_worker_terminates_proc_when_stopped_before_register(api, monkeypatch):
+    """Popen 返回前用户已点停止：进程仍要被 terminate，不能继续注入事件。"""
+    class _LiveProc(_FakeProc):
+        def poll(self):
+            return None if not self.terminated else 0
+
+    proc = _LiveProc([])
+    monkeypatch.setattr(ctrl.subprocess, "Popen", lambda *a, **k: proc)
+    api._monkey_runs["A1"] = {
+        "token": "t1", "done": False, "proc": None, "script": "monkey 100",
+        "desc": "", "started": time.time(), "output": [], "events": 0,
+        "crashes": 0, "anrs": 0, "exit": None, "stopped": True, "error": "",
+        "log_dir": "",
+    }
+    api._monkey_worker("A1", "monkey 100", "", "t1", dev_dir="")
+    assert proc.terminated is True
+
+
 def test_shutdown_cleanup(api, monkeypatch):
     calls = []
     monkeypatch.setattr(ctrl.subprocess, "run",
