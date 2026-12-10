@@ -11177,3 +11177,39 @@ server 版本不匹配 / server 被杀时，stdout 往往是空串 —— 这一
 
 新增 1 个用例；全量 pytest 2093 passed / 1 skipped；pyflakes / ruff 全绿。
 本轮未改前端。
+
+---
+
+# 第 50 轮（adb 轮询诊断与切换安全）
+
+围绕「程序运行后某些设备反复掉线、命令行单独查却在线」继续排查，本轮修两处：
+
+## 已修复
+
+### AUD-050-01：版本不一致的 stderr 被丢弃（中）
+
+`_poll_devices` 只读 stdout，stderr 直接丢弃。而「程序用的 adb 与正在运行的
+adb server 版本不一致」时，adb 会先 `kill-server` 再拉起自己的 server——所有
+在途连接（尤其无线调试设备）随之掉线，那句 `adb server version (X) doesn't
+match this client (Y); killing...` 恰好只出现在 stderr。用户只能看到设备反复
+消失，不知道机器上有两份不同版本的 adb 在互相踢 server。
+
+修复：识别该提示后**一次性**推送告警（含 `device.adb_version_mismatch` 日志），
+提示到「关于 → adb 路径」统一为与命令行 `where adb` 一致的那份。每 5 秒刷屏
+没有意义，故同一进程只播一次。
+
+### AUD-050-02：切换 adb 时先杀 server 再校验目标（中）
+
+`_do_switch_adb` 的顺序是「kill-server → apply_adb_dir(新目录) → start-server」。
+候选目录可能事后被删除或移走；此时 server 已被杀掉，新目录又不可用，结果是
+**所有设备白白掉线，且新 server 起不来**，之后每条 adb 命令都失败。
+`adb_path_remove` 移除生效项时也直接取 `remaining[0]` 作为回退，同样可能落到
+失效候选上。
+
+修复：切换入口先校验目标（目录存在且含 adb / adb.exe），不可用直接拒绝、不跑
+任何 adb 命令；移除生效项时回退到**第一个真正可用**的候选，没有则回到系统 PATH。
+
+## 验证
+
+新增 3 个用例：版本不一致只告警一次、目标不可用不得先 kill-server、失效回退项
+被跳过。全量 pytest 2096 passed / 1 skipped；pyflakes / ruff 全绿。本轮未改前端。

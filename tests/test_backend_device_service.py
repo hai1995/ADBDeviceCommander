@@ -545,6 +545,37 @@ def test_empty_then_timeout_is_not_confirmed_disconnect(monkeypatch):
     assert items[0]["ok"] is True, "最后一次超时不得确认设备已掉线"
 
 
+def test_warns_adb_version_mismatch_only_once(monkeypatch):
+    """客户端与 server 版本不一致会反复 kill server —— 必须告警且只告一次。
+
+    这句提示出现在 stderr 里，旧实现只读 stdout，导致「程序老是掉设备」的
+    根因被完全吞掉：用户只能看到设备反复消失，不知道是机器上有多份 adb。
+    """
+    bus = BackendBus()
+    mgr = ds.DeviceManager(bus)
+    lines = _adb_lines([("A1", "device", "Pixel")])
+
+    def fake_run(cmd, **kw):
+        return type("R", (), {
+            "stdout": lines,
+            "stderr": ("adb server version (41) doesn't match this client (39); "
+                       "killing...\n* daemon started successfully\n"),
+            "returncode": 0,
+        })()
+
+    monkeypatch.setattr(ds.subprocess, "run", fake_run)
+    assert mgr.refresh("adb", verbose=False) is True
+    texts = [e["payload"].get("text", "") for e in bus.take()
+             if e["kind"] == "status"]
+    assert sum("版本不一致" in t for t in texts) == 1
+
+    # 第二轮列表无变化，refresh 返回 False 属正常；重点是不再重复告警
+    mgr.refresh("adb", verbose=False)
+    texts = [e["payload"].get("text", "") for e in bus.take()
+             if e["kind"] == "status"]
+    assert not [t for t in texts if "版本不一致" in t], "同一现场不应反复播报"
+
+
 def test_server_restart_resumes_after_recording_ends(monkeypatch):
     """录屏结束后，被压住的自愈必须补上（不能因为压过一次就永远不自愈）。"""
     bus, mgr = _fresh(monkeypatch, [("A1", "device", "Pixel")])

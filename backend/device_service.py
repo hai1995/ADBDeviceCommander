@@ -28,6 +28,7 @@ USB 设备也会周期性重枚举，`adb devices -l` 偶发返回空列表或�
     自动恢复，不再「瞬间消失又出现」。
 """
 import os
+import re
 import socket
 import subprocess
 import threading
@@ -62,6 +63,13 @@ BUSY_WAIT_S = 12.0
 # 没走到 finally（理论上不可能，但防一手）——此时强制释放，让下一次刷新能跑起来，
 # 而不是让「刷新正在进行中」这个假信号永远堵着所有手动刷新请求。
 BUSY_FORCE_RELEASE_S = 60.0
+
+# adb 客户端与正在运行的 server 版本不一致时，会先 kill-server 再拉起：
+# 所有在途连接（尤其无线调试设备）随之掉线。轮询自己就是触发点，识别这句
+# 提示并一次性告警，用户才能把「程序老是掉设备」和「机器上有多份 adb」
+# 联系起来；否则 stderr 被丢掉，现象就只剩「莫名其妙断连」。
+_ADB_VERSION_MISMATCH_RE = re.compile(
+    r"doesn['’]t match this client|server version \(", re.IGNORECASE)
 
 
 def _adb_server_down():
@@ -120,6 +128,8 @@ class DeviceManager:
         self._fail_streak = 0      # 连续刷新失败次数（驱动 start-server 自愈）
         self._heal_pending = False # 本次连续失败是否已尝试过自愈（只试一次）
         self._last_fail_notice = 0.0   # 上次失败播报时间戳（限频用）
+        # 版本不一致提示只播一次：每 5s 刷屏没有意义，用户看到一次就够去统一 adb。
+        self._version_mismatch_warned = False
         # 长连接会话守卫：返回 True 表示此刻有录屏 / 落盘抓取等长连接在跑，
         # 不允许自动重启 adb server（见 _poll_devices）。默认无守卫。
         self.inflight_guard = None
@@ -359,6 +369,11 @@ class DeviceManager:
                     [adb, "devices", "-l"], **adb_kwargs(DEVICE_POLL_TIMEOUT))
                 raw = out.stdout or ""
                 rc = getattr(out, "returncode", 0)
+                stderr_text = getattr(out, "stderr", "") or ""
+                if _ADB_VERSION_MISMATCH_RE.search(stderr_text):
+                    # 即使这一轮拿到了设备列表也要提示：导致掉线的正是这句
+                    # 「killing...」—— 客户端已经把一个版本不同的 server 杀掉了。
+                    self._warn_version_mismatch(adb)
                 parsed_now = parse_devices(raw)
                 if rc != 0 and not parsed_now:
                     # adb 客户端自己失败了（server 版本不匹配 / 连不上 daemon /
@@ -425,6 +440,28 @@ class DeviceManager:
                 "设备刷新未返回列表（adb 可能正被其他程序占用），已保留上次的设备列表。"
                 if err == "empty" else
                 f"设备刷新失败：{err or '未知原因'}（已保留上次的设备列表）。")
+
+    def _warn_version_mismatch(self, adb):
+        """一次性播报「客户端与 adb server 版本不一致」。
+
+        adb 遇到版本不一致会先 kill 掉在跑的 server 再拉起自己的 —— 所有在途
+        连接与无线设备随之断开。这正是「程序一跑，某些设备就反复掉线，而命令行
+        单独查却一直在线」的常见根因之一（两份不同版本的 adb 互相踢 server）。
+        程序没法替用户统一版本，但必须把这句被丢掉的 stderr 翻译成人能看懂的
+        告警，并给出可执行的处置方向。
+        """
+        with self._lock:
+            if self._version_mismatch_warned:
+                return
+            self._version_mismatch_warned = True
+        _rlog.event("device", "adb_version_mismatch", level="WARNING", adb=adb)
+        if self.bus:
+            self.bus.push("status", {
+                "type": "warn",
+                "text": "⚠ 检测到 adb 版本不一致：程序用的 adb 与正在运行的 adb "
+                        "server 版本不同，adb 会反复「杀掉旧 server 再拉起」，"
+                        "导致设备（尤其无线调试）反复掉线。请在「关于 → adb 路径」"
+                        "统一为同一份 adb（与命令行 where adb 指向一致）。"})
 
     @staticmethod
     def _start_server(adb):

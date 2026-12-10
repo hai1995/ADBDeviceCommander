@@ -232,7 +232,9 @@ class SettingsMixin:
             self._push_toast("err", "⚠ 移除 adb 候选路径后写入 "
                              + prefs_path() + " 失败，重启后可能重现（目录只读？）")
         if _adb_path_key(active) == _adb_path_key(target):
-            fallback = remaining[0] if remaining else ""
+            # 回退项也必须是可用的：候选目录可能事后被删除 / 移走，直接切过去
+            # 会「先杀 server 再失败」。没有可用候选就回到系统 PATH。
+            fallback = next((p for p in remaining if self._adb_has_exe(p)), "")
             return self._do_switch_adb(fallback, remaining)
         return self._adb_list_payload(parse_adb_dirs(merged.get("adb_dirs", "")), active)
 
@@ -262,6 +264,14 @@ class SettingsMixin:
                 return {"ok": False, "reason": "busy",
                         "message": "正在录屏 / 抓取日志，先停止后再切换 adb 路径"}
         old = getattr(self.state, "adb_path", "") or "adb"
+        # 先确认目标可用，再动 kill-server：目标目录被删 / 里面没有 adb 时，
+        # 一旦先杀了 server，所有设备会白白掉线，而新 server 又起不来（之后
+        # 每条 adb 命令都失败）。候选列表里的路径可能事后被用户移走，必须
+        # 在切换入口再校验一次。
+        if target and not (adb_dir_exists(target) and self._adb_has_exe(target)):
+            return {"ok": False,
+                    "reason": "no_adb" if adb_dir_exists(target) else "not_found",
+                    "path": target}
         # 1) 杀掉旧 server（用当前 PATH 里的旧 adb），best-effort
         with contextlib.suppress(Exception):
             subprocess.run([old, "kill-server"], **adb_kwargs(8))

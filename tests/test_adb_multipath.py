@@ -241,3 +241,36 @@ def test_refuse_all_actions_while_shutting_down(api, sdk_dirs):
     assert api.adb_path_remove(a)["ok"] is False
     assert api.adb_path_select(a)["ok"] is False
     assert api.adb_path_pick()["ok"] is False
+
+
+def test_switch_refuses_unusable_target_without_killing_server(api, sdk_dirs,
+                                                               monkeypatch):
+    """目标目录里的 adb 已不存在：必须直接拒绝，绝不能先杀 server。
+
+    先 kill-server 再发现新路径不可用，会让所有设备白白掉线，且新 server
+    起不来（之后每条 adb 命令都失败）—— 比「切换失败」严重得多。
+    """
+    _, b = sdk_dirs
+    calls = []
+    _stub_subprocess(monkeypatch, calls)
+    os.remove(os.path.join(b, "adb"))
+    res = api._do_switch_adb(b, [b])
+    assert res["ok"] is False and res["reason"] == "no_adb"
+    assert calls == [], "目标不可用却先跑了 kill-server，会让所有设备白白掉线"
+
+
+def test_remove_active_skips_stale_candidate(api, sdk_dirs, monkeypatch):
+    """移除生效项时，回退候选的 adb 已被删除 → 跳过它回到系统 PATH。"""
+    a, b = sdk_dirs
+    calls = []
+    _stub_subprocess(monkeypatch, calls)
+    _stub_probe(monkeypatch)
+    patch_ctrl(monkeypatch, "apply_adb_dir", lambda d, env=None: True)
+    monkeypatch.setattr(api.workers, "spawn", lambda key, fn, *a, **k: None)
+    api.adb_path_add(a)
+    api.adb_path_add(b)
+    api.adb_path_select(a)                 # 当前生效 = a
+    os.remove(os.path.join(b, "adb"))      # b 事后被破坏
+    res = api.adb_path_remove(a)
+    assert res["ok"] is True and res["active"] == ""
+    assert prefs.load_prefs()["adb_dir"] == ""
