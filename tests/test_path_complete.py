@@ -91,6 +91,22 @@ def test_complete_keeps_quoted_directory_head(tmp_path):
     assert want in r["items"]
 
 
+def test_complete_unclosed_quote_keeps_directory_head(tmp_path):
+    """只输左引号就按 Tab 也要能补：未闭合引号不能破坏目录绝对化。
+
+    回归：`split_path` 只剥「成对」引号，`cd "D:\\Program Files\\Gi<Tab>`
+    的左引号留在 head 里，`ntpath.isabs` 判 False → 目录被当相对 cwd，
+    scandir 必然失败、候选恒空。
+    """
+    base = tmp_path / "Program Files"
+    (base / "Git").mkdir(parents=True)
+    token = '"' + str(base) + os.sep + "Gi"          # 故意不闭合
+    line = "cd " + token
+    r = pc.complete(line, len(line), str(tmp_path))
+    assert r["is_path"] is True
+    assert '"' + str(base) + os.sep + "Git" + os.sep in r["items"], r["items"]
+
+
 def test_split_path_quoted():
     d, prefix, _sep, head = pc.split_path('"C:\\Program Files\\Gi"', "x")
     assert d == "C:\\Program Files\\"

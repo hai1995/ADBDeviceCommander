@@ -84,9 +84,13 @@ def split_path(token, cwd):
     纯逻辑：Windows 绝对路径按 ntpath 判定，Linux 上同样成立。
     """
     t = (token or "").strip()
-    # 去掉一整对包裹引号（路径含空格时前端会用引号包住）
-    if len(t) >= 2 and t[0] == t[-1] and t[0] in ('"', "'"):
-        t = t[1:-1]
+    # 去掉包裹引号（路径含空格时前端会用引号包住）。左右分开剥：用户可能
+    # 只输了左引号就按 Tab（`cd "C:\Program Files\Gi<Tab>`），不剥的话盘符
+    # 判断失败，目录被当成相对 cwd 的怪路径，永远列不出候选。
+    if t[:1] in ('"', "'"):
+        t = t[1:]
+    if t[-1:] in ('"', "'"):
+        t = t[:-1]
     sep = "\\" if os.name == "nt" else "/"
     # 找最后一个分隔符（两种都认，PowerShell 也接受正斜杠）
     pos = max(t.rfind("/"), t.rfind("\\"))

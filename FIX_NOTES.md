@@ -11036,3 +11036,25 @@ sentinel；命令库据此判成功，设备掉线 / 命令报错也显示「✓
 读取退出状态、旧格式默认成功、命令失败播报、交互式忽略陈旧退出状态。
 全量 pytest 2086 passed / 1 skipped，前端 128 文件 0 失败，pyflakes / ruff
 全绿。
+
+---
+
+# 第 46 轮（增量复审：未闭合引号打断路径补全）
+
+## 已修复
+
+### AUD-046-01：只输左引号时路径补全无候选（低）
+
+路径含空格时用户会用引号包住，但常常还没输右引号就先按 Tab：
+`cd "D:\Program Files\Gi<Tab>`。`split_path` 原先只剥「成对」引号，左引号
+留在 `head` 里，`ntpath.isabs('"D:\\Program Files\\')` 判 False，目录被当
+相对 cwd 拼成 `cwd\"D:\Program Files\"`，`scandir` 必然失败，候选恒空——
+用户以为补全坏了。
+
+修复：左右引号**分别**剥离（`t[:1]` / `t[-1:]`），成对输入行为不变；
+`_literal_head()` 仍保留原文，候选回填时引号不丢。新增 1 个未闭合引号用例。
+
+## 验证
+
+全量 pytest 2087 passed / 1 skipped，前端 128 文件 0 失败，pyflakes / ruff
+全绿。
