@@ -545,8 +545,10 @@ class FileService:
         # None，界面显示成「下载失败 <路径>: None」，用户以为文件丢了。
         raw_local = os.path.join(local_dir, base)
         safe_local = os.path.join(local_dir, safe_name(base))
-        if os.path.exists(long_path(safe_local)):
-            return safe_local, None
+        # 先处理「本次 pull 按原名落地」的文件：它是这次刚写下的最新内容。
+        # 若反过来先查净化名（旧实现），对同一远端文件重复下载时，上一次留下
+        # 的净化名文件会被当成本次成品返回 —— 用户看到的仍是旧版内容，而新
+        # 拉下来的原件静静躺在一旁，之后每次下载都继续错下去。
         if os.path.exists(long_path(raw_local)):
             if raw_local != safe_local:
                 try:
@@ -555,6 +557,10 @@ class FileService:
                 except OSError:
                     pass          # 改不了名（占用 / 权限）就把真实路径回给用户
             return raw_local, None
+        # 原名不存在：说明 adb 自己就把名字改写成了净化名（部分平台/版本会
+        # 这样，Windows 根本不允许创建含冒号的文件），或产物本来就叫这个名。
+        if os.path.exists(long_path(safe_local)):
+            return safe_local, None
         # pull 返回 0 却找不到文件：目录被外部清掉 / adb 把内容放进了子目录
         return None, f"adb 报告成功但本地没有落文件（目标目录：{local_dir}）"
 

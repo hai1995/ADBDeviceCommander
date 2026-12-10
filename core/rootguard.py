@@ -70,8 +70,14 @@ def root_state(adb, serial, timeout=8):
             continue
         first = out.splitlines()[0].strip().lower()
         if args[0] == "id":
-            # 输出非空但没有数字段（个别 ROM 的 id 被替换成别名）也算认不出
-            return first.split()[0] == "0" if first else False
+            token = first.split()[0] if first else ""
+            if token.isdigit():
+                return int(token) == 0
+            # 输出非空但不是纯数字（个别 ROM 把 id 换成了别名，打印
+            # `uid=0(root) ...` 之类）：**认不出**，退到 whoami 再试。
+            # 绝不能在这里返回 False —— False 的语义是「确认未 root」，
+            # 会让 `adb unroot` 被判成「已在目标状态」而跳过，方向恰好相反。
+            continue
         return "root" in first
     return None
 

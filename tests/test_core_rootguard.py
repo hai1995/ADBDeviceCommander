@@ -130,3 +130,23 @@ def test_root_intent_with_quoted_serial():
     assert rg.root_intent("adb -s 'x y' root") == "root"
     assert rg.root_intent("adb -s 'x y' unroot") == "unroot"
     assert rg.root_intent("adb -s A1 root") == "root"
+
+
+def test_root_state_falls_back_to_whoami_when_id_output_not_numeric(monkeypatch):
+    """`id -u` 输出非纯数字（个别 ROM 把 id 换成别名，打印 uid=0(root)）时，
+    必须退到 whoami 再判，而不是返回 False。
+
+    回归：False 的语义是「确认未 root」，会让 `adb unroot` 被判成「已在目标
+    状态」而跳过 —— 设备其实是 root，用户却 unroot 不掉，方向完全相反。
+    """
+    _fake_run(monkeypatch, {"id": (0, "uid=0(root) gid=0(root)\n"),
+                            "whoami": (0, "root\n")})
+    assert rg.root_state("adb", "A1") is True
+
+
+def test_root_state_none_when_id_not_numeric_and_whoami_missing(monkeypatch):
+    """id 认不出且 whoami 也拿不到输出：只能是「无法确认」（None），
+    不能猜成 False。"""
+    _fake_run(monkeypatch, {"id": (0, "uid=0(root) gid=0(root)\n"),
+                            "whoami": (127, "")})
+    assert rg.root_state("adb", "A1") is None

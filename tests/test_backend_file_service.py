@@ -332,6 +332,33 @@ def test_download_finds_file_pulled_under_original_name(monkeypatch, tmp_path):
     assert os.path.exists(os.path.join(str(tmp_path), "a_b.txt"))
 
 
+def test_download_overwrites_preexisting_sanitized_file(monkeypatch, tmp_path):
+    """净化名已存在（上次下载的旧版）时，本次新拉到原名的新内容必须覆盖它。
+
+    回归：`_finalize_download` 先查净化名，旧文件被当成「本次成品」直接返回，
+    新拉下来的原件留在旁边 —— 用户看到的还是旧内容，且以后每次下载都继续错。
+    """
+    import pytest
+    if os.name == "nt":
+        pytest.skip("Windows 不允许创建含冒号的文件名，无法复现该场景")
+    safe = tmp_path / "a_b.txt"
+    safe.write_bytes(b"old")
+
+    def fake_run(cmd, **kw):
+        if "pull" in cmd:
+            (tmp_path / "a:b.txt").write_bytes(b"new")
+        return type("R", (), {"stdout": "", "stderr": "", "returncode": 0})()
+
+    monkeypatch.setattr(fs_mod.subprocess, "run", fake_run)
+    local, err = FileService().download("SERIAL", "/sdcard/a:b.txt",
+                                        str(tmp_path))
+    assert err is None
+    assert local == str(safe)
+    with open(local, "rb") as f:
+        assert f.read() == b"new", "应返回本次新下载的内容，而不是旧文件"
+    assert not os.path.exists(tmp_path / "a:b.txt"), "原件应已改名为净化名"
+
+
 def test_download_reports_clear_error_when_no_file_landed(monkeypatch, tmp_path):
     """pull 返回 0 但本地没有文件：必须给出可读原因，而不是 (None, None)。"""
     monkeypatch.setattr(
