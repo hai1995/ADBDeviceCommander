@@ -522,6 +522,29 @@ def test_failed_adb_devices_keeps_snapshot_instead_of_dropping(monkeypatch):
     assert any("保留上次的设备列表" in t for t in texts), texts
 
 
+def test_empty_then_timeout_is_not_confirmed_disconnect(monkeypatch):
+    """「第一次成功但为空 + 第二次超时」不能被当成设备全掉线。
+
+    回归：旧实现把最后一次拿到的非 None 输出当作结论，于是「空 → 超时」
+    会返回空列表，宽限几个周期后移除仍在线的设备。只有**最后一次尝试**
+    确实成功返回空列表，才能接受「设备都不在了」。
+    """
+    bus, mgr = _fresh(monkeypatch, [("A1", "device", "Pixel")])
+    mgr.refresh("adb", verbose=False)
+    bus.take()
+    run = _SeqRun([
+        ("lines", "List of devices attached\n"),
+        ("exc", subprocess.TimeoutExpired(cmd="adb", timeout=10)),
+    ])
+    monkeypatch.setattr(ds.subprocess, "run", run)
+    monkeypatch.setattr(ds.time, "sleep", lambda s: None)
+
+    assert mgr.refresh("adb", verbose=False) is False
+    items = mgr.get_items()
+    assert [i["serial"] for i in items] == ["A1"]
+    assert items[0]["ok"] is True, "最后一次超时不得确认设备已掉线"
+
+
 def test_server_restart_resumes_after_recording_ends(monkeypatch):
     """录屏结束后，被压住的自愈必须补上（不能因为压过一次就永远不自愈）。"""
     bus, mgr = _fresh(monkeypatch, [("A1", "device", "Pixel")])

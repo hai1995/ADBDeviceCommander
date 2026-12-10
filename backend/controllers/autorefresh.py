@@ -28,22 +28,28 @@ class AutoRefreshMixin:
         解耦：死亡时要尽快自动收尾，不能等下一个 5s 刷新周期）。
         """
         interval = AUTO_REFRESH_MS / 1000.0
-        next_run = time.time() + interval
-        next_death_check = time.time() + REC_DEATH_CHECK_S
+        # 统一用单调时钟：墙钟被 NTP 校准 / 手动改时间时，time.time() 跳变
+        # 会让定时器提前触发或长时间不触发。
+        next_run = time.monotonic() + interval
+        next_death_check = time.monotonic() + REC_DEATH_CHECK_S
         while not self.state.shutting_down:
             time.sleep(0.2)
             if self.state.shutting_down:
                 break
-            now = time.time()
+            now = time.monotonic()
             if now >= next_death_check:
                 next_death_check = now + REC_DEATH_CHECK_S
                 with contextlib.suppress(Exception):
                     self._reap_dead_recordings()
             if now < next_run:
                 continue
-            next_run = now + interval
             with contextlib.suppress(Exception):
                 self.devices.refresh(self.state.adb_path, verbose=False)
+            # 以「本轮结束」为起点排下一轮，跳过已经错过的周期：adb 超时让
+            # 一轮跑了 20s 时，绝不能立刻再开一轮 —— 那会在 server 最忙的
+            # 时候连轴发 `adb devices`，把短暂抖动拖成持续失败。刷新很快
+            # 时，两轮之间也依旧保留完整的 interval 呼吸间隔。
+            next_run = time.monotonic() + interval
             # 设备被移除后，停掉它遗留的 logcat 监控 / 抓取（详见 _reap_gone_tools）
             with contextlib.suppress(Exception):
                 self._reap_gone_tools()

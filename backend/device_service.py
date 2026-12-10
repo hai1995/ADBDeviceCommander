@@ -265,9 +265,12 @@ class DeviceManager:
         强制释放时会分配新的 owner id，僵死线程回来后不会误释放新的
         持有者（finally 里检查 owner 匹配才释放）。
         """
-        deadline = time.time() + (BUSY_WAIT_S if wait else 0)
+        # 用单调时钟：墙钟被 NTP 校准 / 用户手动改时间时，time.time() 可能
+        # 突然跳变 —— 跳到未来会让一条活着的刷新被误判成「超时卡死」而强制
+        # 解锁（两轮 adb devices 并发），跳到过去则让卡死信号永远不触发。
+        deadline = time.monotonic() + (BUSY_WAIT_S if wait else 0)
         while True:
-            now = time.time()
+            now = time.monotonic()
             with self._lock:
                 if not self._busy:
                     self._busy = True
@@ -289,7 +292,7 @@ class DeviceManager:
                     self._busy_owner = owner
                     self._idle.clear()
                     return owner
-            remain = deadline - time.time()
+            remain = deadline - time.monotonic()
             if remain <= 0:
                 break
             # Event 已 set（上一轮刚结束）时立即返回，下一圈重新抢锁
@@ -346,7 +349,7 @@ class DeviceManager:
                 self._start_server(adb)
 
         had = self._had_devices
-        last_raw = None
+        confirmed_empty = None   # 最后一次尝试「成功但返回空列表」时的原始输出
         last_err = ""
         for attempt in range(DEVICE_RETRY_MAX + 1):
             if attempt:
@@ -356,7 +359,8 @@ class DeviceManager:
                     [adb, "devices", "-l"], **adb_kwargs(DEVICE_POLL_TIMEOUT))
                 raw = out.stdout or ""
                 rc = getattr(out, "returncode", 0)
-                if rc != 0 and not parse_devices(raw):
+                parsed_now = parse_devices(raw)
+                if rc != 0 and not parsed_now:
                     # adb 客户端自己失败了（server 版本不匹配 / 连不上 daemon /
                     # server 被杀……），此时 stdout 往往是空串。绝不能把它当成
                     # 「设备全拔了」——那会把仍在线的设备判成掉线，过几个宽限
@@ -367,36 +371,44 @@ class DeviceManager:
                 else:
                     err = ""
             except subprocess.TimeoutExpired:
-                raw, err = None, "timeout"
+                raw, parsed_now, err = None, [], "timeout"
             except Exception as ex:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
-                raw, err = None, str(ex) or ex.__class__.__name__
+                raw, parsed_now, err = None, [], str(ex) or ex.__class__.__name__
             if raw is not None:
-                if parse_devices(raw) or not had:
+                if parsed_now or not had:
                     # 正常结果：解析出设备，或本来就没有设备（首刷 / 确实全拔了）
                     with self._lock:
                         self._fail_streak = 0
                         self._heal_pending = False
                     return raw
                 # 可疑：上一轮还有设备，这次一个都没有——adb server 重启 /
-                # USB 重枚举的典型瞬间表现。落到重试逻辑。
+                # USB 重枚举的典型瞬间表现。记下这次「成功但为空」，继续重试。
                 err = "empty"
-            last_raw, last_err = raw, err
-        if last_raw is not None:
-            # 拿到了文本、但重试后仍为空：接受「设备确实都不在了」的事实，
+                confirmed_empty = raw
+            else:
+                # 本次尝试本身失败：**前一次**的空结果不能当成「此刻确认空」。
+                # 否则「第一次抖动返回空 + 第二次超时」就被判成设备全掉线，
+                # 正是本轮要防的误报。
+                confirmed_empty = None
+            last_err = err
+        if confirmed_empty is not None:
+            # 最后一次尝试成功返回了空列表：接受「设备确实都不在了」的事实，
             # 交由 plan_devices 走宽限流程（置灰保留勾选，超宽限才遗忘），
             # 与「真拔线」同路径，不误报为刷新失败。
             with self._lock:
                 self._fail_streak = 0
                 self._heal_pending = False
-            return last_raw
-        # 全部尝试均为超时 / 异常：保留上一轮快照（不清空、不播 gone），
-        # 按限频提示。
+            return confirmed_empty
+        # 整轮尝试都以失败告终（含「最后一次失败」）：保留上一轮快照
+        # （不清空、不播 gone），按限频提示。
         with self._lock:
             self._fail_streak += 1
+            # 限频计时也用单调时钟，避免系统改时间后失败提示被长时间吞掉。
+            now = time.monotonic()
             due = verbose or (
-                time.time() - self._last_fail_notice >= FAIL_NOTICE_INTERVAL_S)
+                now - self._last_fail_notice >= FAIL_NOTICE_INTERVAL_S)
             if due and self.bus:
-                self._last_fail_notice = time.time()
+                self._last_fail_notice = now
                 self.bus.push("status", {
                     "type": "warn",
                     "text": self._fail_text(last_err, had)})
