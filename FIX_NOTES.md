@@ -11095,3 +11095,47 @@ whoami 无输出返回 None。
 
 全量 pytest 2090 passed / 1 skipped（新增 3 个用例）；pyflakes / ruff 全绿。
 本轮未改前端，未跑前端套件。
+
+---
+
+# 第 48 轮（用户实测：程序运行期间设备掉线）
+
+## 问题线索
+
+用户反馈：程序运行期间某些 adb 设备会掉线，但单独在 PowerShell 执行
+`adb devices -l`，设备一直在线。
+
+排查自动轮询链路（每 5 秒一次 `DeviceManager.refresh` →
+`_poll_devices` 执行 `adb devices -l`），发现两处会把「程序自己的 adb
+调用异常」升级成「设备掉线」的缺陷。
+
+## 已修复
+
+### AUD-048-01：`adb devices` 客户端失败被当成「设备全拔了」（中）
+
+`_poll_devices` 只检查 stdout、不看 `returncode`。adb 客户端连不上 daemon /
+server 版本不匹配 / server 被杀时，stdout 往往是空串 —— 这一轮于是被当作
+「设备列表为空」接受，`plan_devices` 进入宽限，3 个周期（约 15 秒）后把
+设备卡片移除。设备实际仍在线（用户用别的 adb 一查就在），只是程序这一侧
+的查询失败了。
+
+修复：`returncode != 0` 且 stdout 解析不出任何设备时，按**本轮刷新失败**
+处理（保留上一轮快照、计入失败次数、提示带上 adb 的 stderr），不再当成
+「设备已全部断开」。只有命令真正成功返回空列表（rc=0）才接受为空。
+
+### AUD-048-02：自愈 `adb start-server` 可能杀掉仍在服务的 server（中）
+
+连续 2 轮刷新失败后 `_poll_devices` 会执行 `adb start-server`。但这条命令
+不是幂等的：server 活着但忙得不应答（轮询超时往往正是因为它忙）时，adb
+客户端会先 `host:kill` 再拉起 —— 所有在途连接和无线设备一起断开。启动
+预热早就按「先 TCP 探测、活着就跳过」修过同一个坑（第15/41轮），自愈路径
+当时漏了。
+
+修复：新增 `_adb_server_down()` 纯 TCP 探测（只有「连接被拒绝」才算不在；
+活着 / 探测不确定都按「在」），自愈前先探测；server 仍在监听时跳过并记
+`device.heal_skip_server_alive` 日志，不再执行 `start-server`。
+
+## 验证
+
+新增 2 个用例：adb 客户端失败时保留在线设备快照；server 仍监听时不自愈。
+全量 pytest 2092 passed / 1 skipped；pyflakes / ruff 全绿。本轮未改前端。

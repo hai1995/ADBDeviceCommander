@@ -436,6 +436,7 @@ def test_start_server_self_heals_after_consecutive_failures(monkeypatch):
 
     monkeypatch.setattr(ds.subprocess, "run", fake_run)
     monkeypatch.setattr(ds.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ds, "_adb_server_down", lambda: True)   # server 确实不在
     assert mgr.refresh(verbose=False) is False       # 失败轮 1（streak=1）
     assert mgr.refresh(verbose=False) is False       # 失败轮 2（streak=2）
     assert bus.take()                                # 吞掉失败播报
@@ -470,6 +471,57 @@ def test_no_server_restart_while_recording(monkeypatch):
     assert mgr._heal_pending is False
 
 
+def test_no_start_server_when_server_still_listening(monkeypatch):
+    """连续失败但 server 仍在监听时不得 `start-server`。
+
+    回归：`adb start-server` 撞上「活着但忙得不应答」的 server 时会先 kill
+    再拉起，把所有在途连接和无线设备一起掐断 —— 设备本来是好的，是自愈把它
+    弄掉线了。只有探测确认 server 不在（连接被拒绝）才允许拉起。
+    """
+    bus, mgr = _fresh(monkeypatch, [("A1", "device", "Pixel")])
+    mgr.refresh(verbose=False)
+    bus.take()
+    run = _SeqRun([("exc", subprocess.TimeoutExpired(cmd="adb", timeout=10))])
+    monkeypatch.setattr(ds.subprocess, "run", run)
+    monkeypatch.setattr(ds.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ds, "_adb_server_down", lambda: False)   # server 还活着
+
+    for _ in range(4):                          # 失败次数远超自愈阈值
+        assert mgr.refresh(verbose=False) is False
+    assert not [c for c in run.calls if len(c) > 1 and c[1] == "start-server"], (
+        "server 仍在监听时重启它会把设备踢下线：%r" % (run.calls,))
+    assert mgr._heal_pending is True            # 一段连续失败只判定一次
+
+
+def test_failed_adb_devices_keeps_snapshot_instead_of_dropping(monkeypatch):
+    """`adb devices -l` 自己失败（rc!=0、stdout 空）时不能当成「设备全没了」。
+
+    回归：旧实现只看 stdout 不看退出码。adb 客户端连不上 daemon / server
+    版本不匹配时 stdout 为空，于是这一轮被当成「设备已全部断开」，几个宽限
+    周期后设备卡片被移除；而用户用 PowerShell 一查设备明明在线。
+    """
+    bus, mgr = _fresh(monkeypatch, [("A1", "device", "Pixel")])
+    mgr.refresh(verbose=False)
+    bus.take()
+
+    def failing(cmd, **kw):
+        return type("R", (), {
+            "stdout": "",
+            "stderr": "error: cannot connect to daemon",
+            "returncode": 1})()
+
+    monkeypatch.setattr(ds.subprocess, "run", failing)
+    monkeypatch.setattr(ds.time, "sleep", lambda s: None)
+
+    assert mgr.refresh(verbose=False) is False
+    items = mgr.get_items()
+    assert [i["serial"] for i in items] == ["A1"]
+    assert items[0]["ok"] is True, "失败轮不得把在线设备判成掉线"
+    texts = [e["payload"].get("text", "")
+             for e in bus.take() if e["kind"] == "status"]
+    assert any("保留上次的设备列表" in t for t in texts), texts
+
+
 def test_server_restart_resumes_after_recording_ends(monkeypatch):
     """录屏结束后，被压住的自愈必须补上（不能因为压过一次就永远不自愈）。"""
     bus, mgr = _fresh(monkeypatch, [("A1", "device", "Pixel")])
@@ -489,6 +541,7 @@ def test_server_restart_resumes_after_recording_ends(monkeypatch):
 
     monkeypatch.setattr(ds.subprocess, "run", fake_run)
     monkeypatch.setattr(ds.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ds, "_adb_server_down", lambda: True)   # server 确实不在
     mgr.inflight_guard = lambda: busy["rec"]
 
     for _ in range(3):

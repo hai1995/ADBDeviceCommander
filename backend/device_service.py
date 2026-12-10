@@ -27,6 +27,8 @@ USB 设备也会周期性重枚举，`adb devices -l` 偶发返回空列表或�
     留在快照里（见 core.devices.plan_devices），卡片置灰、保留勾选，重连后
     自动恢复，不再「瞬间消失又出现」。
 """
+import os
+import socket
 import subprocess
 import threading
 import time
@@ -60,6 +62,32 @@ BUSY_WAIT_S = 12.0
 # 没走到 finally（理论上不可能，但防一手）——此时强制释放，让下一次刷新能跑起来，
 # 而不是让「刷新正在进行中」这个假信号永远堵着所有手动刷新请求。
 BUSY_FORCE_RELEASE_S = 60.0
+
+
+def _adb_server_down():
+    """本机 adb server 是否**确定不在**监听（纯 TCP 探测）。
+
+    只有「连接被拒绝」才返回 True。活着（哪怕忙得不应答）或探测结果不确定
+    （EDR 拦截 / 超时）都返回 False —— 自愈里的 `adb start-server` 撞上活着
+    但忙的 server 时会先 kill 再拉起，把在途连接和无线设备一起掐断，正是
+    「程序一跑设备就掉线」的来源之一。与启动预热的判定约定保持一致
+    （见 backend.controllers.settings._adb_server_probe）。
+
+    单独放成函数便于单测替换，不依赖本机是否真的开着 adb server。
+    """
+    try:
+        port = int(os.environ.get("ANDROID_ADB_SERVER_PORT", "5037"))
+    except (TypeError, ValueError):
+        port = 5037
+    if not 1 <= port <= 65535:
+        port = 5037
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+            return False
+    except ConnectionRefusedError:
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 class DeviceManager:
@@ -305,9 +333,17 @@ class DeviceManager:
         if heal_now:
             with self._lock:
                 self._heal_pending = True
-            _rlog.event("device", "heal_start_server", level="WARNING",
-                        fail_streak=self._fail_streak, adb=adb)
-            self._start_server(adb)
+            if not _adb_server_down():
+                # server 还活着（只是忙得不应答）或探测结果不确定：这时跑
+                # `adb start-server` 可能先 kill 再拉起，把所有在途连接和无线
+                # 设备一起掐断 —— 宁可这一轮不恢复，也不能让自愈本身制造
+                # 「设备掉线」。与本文件上方 inflight 守卫同一个道理。
+                _rlog.event("device", "heal_skip_server_alive", level="WARNING",
+                            fail_streak=self._fail_streak)
+            else:
+                _rlog.event("device", "heal_start_server", level="WARNING",
+                            fail_streak=self._fail_streak, adb=adb)
+                self._start_server(adb)
 
         had = self._had_devices
         last_raw = None
@@ -318,7 +354,18 @@ class DeviceManager:
             try:
                 out = subprocess.run(  # noqa: PLW1510  失败不致命，调用方自行核对 returncode
                     [adb, "devices", "-l"], **adb_kwargs(DEVICE_POLL_TIMEOUT))
-                raw, err = out.stdout or "", ""
+                raw = out.stdout or ""
+                rc = getattr(out, "returncode", 0)
+                if rc != 0 and not parse_devices(raw):
+                    # adb 客户端自己失败了（server 版本不匹配 / 连不上 daemon /
+                    # server 被杀……），此时 stdout 往往是空串。绝不能把它当成
+                    # 「设备全拔了」——那会把仍在线的设备判成掉线，过几个宽限
+                    # 周期就从列表移除；而用户用别的 adb 一查却明明在线。
+                    # 按本轮刷新失败处理：保留上一轮快照、计入失败次数。
+                    err_text = (getattr(out, "stderr", "") or "").strip()
+                    raw, err = None, (err_text[:160] or f"adb 退出码 {rc}")
+                else:
+                    err = ""
             except subprocess.TimeoutExpired:
                 raw, err = None, "timeout"
             except Exception as ex:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
