@@ -90,17 +90,42 @@ def test_plan_reports_added_and_gone():
     prev_state = {"abc123": "device"}
     # abc123 消失，新增 xyz789；单轮消失仍在宽限内（不视为 gone）
     devices = [("xyz789", "device", "Pixel2")]
-    plan = plan_devices(prev_checked, prev_state, {}, devices)
+    plan = plan_devices(prev_checked, prev_state, {}, devices, now=100.0)
     assert plan["gone"] == []
     assert plan["added"] == ["xyz789"]
     assert plan["changed"] is True
-    # 携带上一次完整快照（勾选 + 状态 + absent 计数）继续刷新，超过宽限才真正 gone
+    # 携带上一次完整快照（勾选 + 状态 + absent 时刻）继续刷新，超过宽限才真正 gone
     ck, st, pa = plan["checked"], plan["states"], plan["absent_streak"]
-    plan2 = plan_devices(ck, st, {}, devices, prev_absent=pa)
+    plan2 = plan_devices(ck, st, {}, devices, prev_absent=pa, now=105.0)
     plan3 = plan_devices(plan2["checked"], plan2["states"], {}, devices,
-                         prev_absent=plan2["absent_streak"])
+                         prev_absent=plan2["absent_streak"], now=115.0)
     assert "abc123" in plan3["gone"]
     assert plan3["checked"].get("abc123") is not True
+
+
+def test_plan_grace_is_time_based_not_refresh_count():
+    """宽限必须按时间算：手动刷新不能把 15 秒压缩成「刷够 3 次就移除」。
+
+    真机日志：设备短暂失联后用户连点「刷新」，两次手动刷新 + 一次自动轮询
+    就凑满 3 个周期，设备 9~10 秒就被移除（注释承诺 15 秒）——而 USB 重枚举
+    往往还需要更久。改为 time.monotonic 计时后，刷新次数再多也不消耗宽限。
+    """
+    model = {"abc123": "Pixel"}
+    others = [("xyz789", "device", "Pixel2")]
+    p = plan_devices({"abc123": True}, {"abc123": "device"}, model, others,
+                     now=1000.0)
+    assert p["gone"] == []
+    # 同一秒内连点 5 次刷新：宽限内继续保持置灰卡片，不得移除
+    for _ in range(5):
+        p = plan_devices(p["checked"], p["states"], model, others,
+                         prev_absent=p["absent_streak"], now=1001.0)
+        assert p["gone"] == [], "手动刷新不应消耗断开宽限"
+        assert any(it["serial"] == "abc123" and it["state"] == "reconnecting"
+                   for it in p["items"])
+    # 时间真的过去 15 秒才移除
+    p = plan_devices(p["checked"], p["states"], model, others,
+                     prev_absent=p["absent_streak"], now=1015.5)
+    assert p["gone"] == ["abc123"]
 
 
 def test_usable_and_label_helpers():
@@ -121,20 +146,21 @@ def test_gone_device_triggers_changed_so_card_disappears():
     """
     devices = [("xyz789", "device", "Pixel2")]
     model = {"xyz789": "Pixel2", "abc123": "Pixel"}
-    p1 = plan_devices({"abc123": True}, {"abc123": "device"}, model, devices)
+    p1 = plan_devices({"abc123": True}, {"abc123": "device"}, model, devices,
+                      now=200.0)
     assert p1["changed"] is True
     assert any(it["serial"] == "abc123" and it["state"] == "reconnecting"
                for it in p1["items"])
 
     # 第 2 轮：仍在宽限内，卡片没变，不该重渲染（每 5 秒整表重建同样是问题）
     p2 = plan_devices(p1["checked"], p1["states"], model, devices,
-                      prev_absent=p1["absent_streak"])
+                      prev_absent=p1["absent_streak"], now=205.0)
     assert p2["changed"] is False
     assert any(it["serial"] == "abc123" for it in p2["items"])
 
     # 第 3 轮：超过宽限 -> 卡片消失，必须重渲染
     p3 = plan_devices(p2["checked"], p2["states"], model, devices,
-                      prev_absent=p2["absent_streak"])
+                      prev_absent=p2["absent_streak"], now=215.0)
     assert p3["gone"] == ["abc123"]
     assert all(it["serial"] != "abc123" for it in p3["items"])
     assert p3["changed"] is True

@@ -125,6 +125,15 @@ def test_new_device_added_broadcast(monkeypatch):
 
 def test_device_unplugged_grace_remembers_selection(monkeypatch):
     bus, mgr = _fresh(monkeypatch, [("A1", "device", "Pixel"), ("B2", "device", "X10")])
+    # 宽限按 monotonic 时间计算（不再数刷新次数），测试里用可控时钟推进。
+    clock = {"now": 1000.0}
+    real_plan = ds.plan_devices
+
+    def fake_plan(*args, **kwargs):
+        kwargs.setdefault("now", clock["now"])
+        return real_plan(*args, **kwargs)
+
+    monkeypatch.setattr(ds, "plan_devices", fake_plan)
     mgr.refresh(verbose=False)
     mgr.toggle("A1", True)
     mgr.toggle("B2", True)
@@ -142,14 +151,16 @@ def test_device_unplugged_grace_remembers_selection(monkeypatch):
     assert sorted(mgr.selected_serials()) == ["A1"]
     assert mgr.device_checked.get("B2") is True        # 勾选记忆保留
 
-    # 宽限 = 3 轮；refresh1 已是第 1 轮（streak=1）。第 2 轮仍在宽限内，
-    # 列表无变化（changed=False）但勾选记忆与 absent 计数持续推进。
+    # 宽限 = 15s（monotonic）。第 2 轮（+5s）仍在宽限内，
+    # 列表无变化（changed=False）但勾选记忆与 absent 时刻持续保留。
+    clock["now"] = 1005.0
     assert mgr.refresh(verbose=False) is False
     bus.take()
     assert mgr.device_checked.get("B2") is True        # 第 2 轮：宽限内仍保留勾选
-    # 第 3 轮（超过宽限）B2 真正断开：遗忘勾选、播报「已断开」，并广播新列表。
+    # 第 3 轮（距首次消失 15s）B2 真正断开：遗忘勾选、播报「已断开」，并广播新列表。
     # changed 必须为 True —— 这一轮 items 里已经没有 B2 了，不广播的话界面上那张
     # reconnecting 灰卡会一直挂着，而状态栏同时显示「已断开」，两边自相矛盾。
+    clock["now"] = 1015.0
     assert mgr.refresh(verbose=False) is True
     ev3 = bus.take()
     assert any("已断开" in e["payload"]["text"]

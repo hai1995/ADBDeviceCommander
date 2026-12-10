@@ -11290,3 +11290,62 @@ Popen 收尾与批次账）、`backend/logcat_service.py`（监控 + 抓取、�
 
 全量 pytest 2097 passed / 1 skipped（用例数不变，本轮未新增/修改测试）；
 `pyflakes backend core tools tests` 与 `ruff check .` 全绿。本轮未改前端。
+
+---
+
+# 第 53 轮（设备断开宽限：按时间而不是刷新次数）
+
+## 现象（用户实测日志）
+
+执行「重启ADB」后设备短暂出现，随即：
+
+```
+[11:22:59] ⚠ 列出目录失败 /: error: closed
+[11:23:01] ⚠ 设备短暂失联：190D333158554304（保留勾选，重连后自动恢复）
+[11:23:03] 刷新完成：当前 1 台设备
+[11:23:07] ⚠ 设备已断开：190D333158554304（已移除）
+```
+
+第二次重启后同样：失联 11:23:45 → 移除 11:23:55。日志中间那条
+「刷新完成」是手动刷新（verbose），也就是说设备从失联到被移除只经过
+**9~10 秒 / 3 次刷新**，而代码注释承诺的是「3 周期 × 5s = 15s」。
+
+## 根因
+
+`core/devices.plan_devices` 的断连宽限用的是**连续缺失的刷新次数**：
+
+```python
+streak = prev_absent.get(s, 0) + 1
+if streak >= DEVICE_GONE_GRACE_CYCLES:  # 3 次
+    gone.append(s)
+```
+
+但每一次 `DeviceManager.refresh()` 都会推进这个计数——包括用户手点
+「刷新」和事件触发的额外刷新，不只是 5 秒自动轮询。设备一失联，用户最
+自然的动作就是连点刷新确认，于是三次刷新（哪怕只过了 9 秒）就把宽限耗
+尽、把设备移除；如果这时 USB 正在重枚举，就会出现「移除 → 又出现 →
+勾选丢失」的观感，与「短暂失联保留勾选、重连后自动恢复」的承诺相反。
+
+## 修复
+
+宽限改为按 **monotonic 时间**计算，与刷新频率无关：
+
+- `core/constants.py`：`DEVICE_GONE_GRACE_CYCLES = 3` →
+  `DEVICE_GONE_GRACE_S = 15.0`；
+- `core/devices.plan_devices`：`prev_absent` 从「计数」改为「首次缺失的
+  monotonic 时刻」，新增可注入的 `now`；`now - first >= 15s` 才判 gone；
+  `absent_streak` 字段语义同步（仍是内部快照，不上 JSON/前端）；
+- `backend/device_service.py`：`_absent` 注释同步；调用方无需改动（默认
+  现取 `time.monotonic()`）。
+
+## 验证
+
+新增 `test_plan_grace_is_time_based_not_refresh_count`：同一秒内连刷 5 次
+仍保留置灰卡片、不移除；时间满 15 秒才 gone。两个依赖「3 轮」的既有用例
+改为注入 `now` 推进时间。全量 pytest **2098 passed / 1 skipped**；
+`pyflakes` / `ruff` 全绿。本轮未改前端。
+
+> 说明：日志里的 `error: closed` 是设备侧连接被关闭（随后 `adb devices`
+> 确实不再列出该设备），属于 USB 重枚举/车机 adbd 抖动；程序无法阻止
+> 物理断连，但修复后会把卡片保留满 15 秒并在设备回来时恢复勾选，而不是
+> 9 秒就移除。

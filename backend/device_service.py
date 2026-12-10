@@ -113,7 +113,7 @@ class DeviceManager:
         self.device_checked = {}   # serial -> bool（勾选保留，粘性）
         self.device_state = {}     # serial -> adb state（仅含在列表中的设备）
         self.device_model = {}     # serial -> model（含宽限内设备的最后已知型号）
-        self._absent = {}          # serial -> int（宽限内「消失」的连续缺失计数）
+        self._absent = {}          # serial -> float（宽限内「消失」的首次缺失 monotonic 时刻）
         self._busy = False         # 刷新互斥（adb 卡顿时不叠加刷新线程）
         self._busy_since = 0.0     # _busy 被占用的时间戳（强制释放用）
         self._busy_owner = 0       # 持有 _busy 的 refresh 实例 id（防止僵死线程回来误释放）

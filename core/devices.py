@@ -9,15 +9,17 @@ core.devices —— 设备列表解析与增量差异决策（纯逻辑，无 UI
 
 宽限期内「短暂失联」的设备（adb 轮询抖动 / server 重启 / USB 重枚举）不立即从
 UI 消失：以虚拟 state=reconnecting 继续留在 items 里（置灰展示、保留勾选记忆），
-超过 DEVICE_GONE_GRACE_CYCLES 个周期仍未回来才视为真正断开并遗忘勾选。
+超过 DEVICE_GONE_GRACE_S 秒仍未回来才视为真正断开并遗忘勾选。宽限按时间
+（monotonic）而非刷新次数计算，手动刷新不会加速设备被移除。
 
 上层（Tk 版 / Web 版）根据 plan 渲染 UI 即可。
 """
 import re
+import time
 
 from core.constants import (
     ABSENT_STATE,
-    DEVICE_GONE_GRACE_CYCLES,
+    DEVICE_GONE_GRACE_S,
     is_usable,
 )
 
@@ -69,13 +71,14 @@ def parse_devices(raw: str):
     return devices
 
 
-def plan_devices(prev_checked, prev_state, prev_model, devices, prev_absent=None):
+def plan_devices(prev_checked, prev_state, prev_model, devices, prev_absent=None,
+                 now=None):
     """根据设备列表增量计算 UI 需要的差异信息。
 
     勾选态「粘性」规则（修复「多设备自动刷新误取消勾选」）：
       * 设备还在列表里（无论当前是否可用）-> 保留上一次的勾选；
-      * 设备短暂从列表消失（adb 轮询抖动）-> 在宽限周期内保留勾选记忆，不在列表
-        展示，但重连后自动恢复勾选；超过宽限周期仍未重连才视为真正断开、遗忘勾选；
+      * 设备短暂从列表消失（adb 轮询抖动）-> 在宽限时长内保留勾选记忆，不在列表
+        展示，但重连后自动恢复勾选；超过宽限时长仍未重连才视为真正断开、遗忘勾选；
       * 只有「用户手动取消」或「真正断开（超宽限）」才会遗忘勾选。
 
     参数：
@@ -83,7 +86,9 @@ def plan_devices(prev_checked, prev_state, prev_model, devices, prev_absent=None
       prev_state:   {serial: state}  上一次设备状态（快照只含在列表中的设备）
       prev_model:   {serial: model}  上一次设备型号
       devices:      [(serial, state, model), ...]  本次原始列表（可含重复，已按序）
-      prev_absent:  {serial: int}    上一轮「已消失但在宽限内」的设备连续缺失计数
+      prev_absent:  {serial: float}  上一轮「已消失但在宽限内」的设备 -> 首次缺失的
+                                     monotonic 时刻（用于按时间计算宽限）
+      now:          float|None       本轮时刻（monotonic 秒）；默认现取
 
     返回 dict：
       {
@@ -103,7 +108,7 @@ def plan_devices(prev_checked, prev_state, prev_model, devices, prev_absent=None
         "models":  {serial: model},
         "checked": {serial: bool},    # 粘性勾选（在列表 + 宽限内消失的设备）
         "items": [ {serial, state, model, ok, checked} ]  # 在列表设备 + 宽限内消失设备
-        "absent_streak": {serial: int},  # 本轮「消失但宽限内」的设备 -> 计数（持久化）
+        "absent_streak": {serial: float},  # 本轮「消失但宽限内」的设备 -> 首次缺失时刻
       }
 
     注意：items 里宽限内消失设备的 state 为 ABSENT_STATE（"reconnecting"）、
@@ -114,6 +119,7 @@ def plan_devices(prev_checked, prev_state, prev_model, devices, prev_absent=None
     prev_state = dict(prev_state or {})
     prev_model = dict(prev_model or {})
     prev_absent = dict(prev_absent or {})
+    now = time.monotonic() if now is None else float(now)
 
     cur = {s: (st, m) for s, st, m in devices}
     cur_serials = set(cur)
@@ -125,18 +131,20 @@ def plan_devices(prev_checked, prev_state, prev_model, devices, prev_absent=None
     removed = sorted(prev_present - cur_serials)
 
     # 本轮「已知但不在列表中」的设备 = 上一轮在列表 + 上一轮宽限内消失，减去本轮在列。
-    # 这些设备的勾选记忆需要继续累加「连续缺失」计数，超过宽限才遗忘。
+    # 保留其「首次缺失时刻」，按 monotonic 时间累计；超过宽限秒数才遗忘勾选。
     absent_now = sorted((prev_present | set(prev_absent)) - cur_serials)
     gone = []
     newly_absent = []
     kept_absent = {}
     for s in absent_now:
-        streak = prev_absent.get(s, 0) + 1
-        if streak >= DEVICE_GONE_GRACE_CYCLES:
+        first = prev_absent.get(s)
+        if first is None:
+            first = now
+        if now - first >= DEVICE_GONE_GRACE_S:
             gone.append(s)             # 超宽限：真正断开，遗忘勾选
         else:
-            kept_absent[s] = streak
-            if prev_absent.get(s, 0) == 0:
+            kept_absent[s] = first
+            if s not in prev_absent:
                 newly_absent.append(s)  # 本轮刚消失（仅首次播报，宽限内保留勾选）
 
     # 重连：上一轮处于「宽限内消失（prev_absent）」且本轮重新出现在列表中
