@@ -32,6 +32,17 @@ _BOUNDARY = re.compile(
 _MAX_INCIDENTS = 50       # 单个设备最多摘 50 段，避免异常输出把报告撑爆
 _MAX_TAIL_LINES = 300     # 完整输出尾部最多保留 300 行
 
+# 从崩溃 / ANR 段落里提取应用包名（用于「哪些 App 崩了 / ANR」统计）。
+#   // CRASH: com.foo (pid 123)
+#   // NOT RESPONDING: com.foo (pid 123)
+#   ANR in com.foo (com.foo/.MainActivity)
+#   Process: com.foo, PID: 123      ← AndroidRuntime FATAL EXCEPTION 的后续行
+_PKG_CRASH = re.compile(r"//\s*CRASH:\s*([A-Za-z0-9_][\w.]*)")
+_PKG_ANR = re.compile(
+    r"//\s*NOT RESPONDING:\s*([A-Za-z0-9_][\w.]*)"
+    r"|\bANR in\s+([A-Za-z0-9_][\w.]*)")
+_PKG_PROCESS = re.compile(r"\bProcess:\s*([A-Za-z0-9_][\w.]*)")
+
 
 def _new_incident(kind, line):
     return {"kind": kind, "lines": [line]}
@@ -84,6 +95,68 @@ def extract_incidents(output):
     if cur is not None:
         incidents.append(cur)
     return incidents
+
+
+def _run_incidents(run):
+    """取一台设备的崩溃 / ANR 段落（优先用 backend 从 incidents.txt 还原的）。"""
+    return run.get("incidents") or extract_incidents(run.get("output"))
+
+
+def _incident_package(incident):
+    """从一段崩溃 / ANR 里提取应用包名；识别不出返回空串。
+
+    兼容 monkey 自己的 ``// CRASH:`` / ``// NOT RESPONDING:`` / ``ANR in``，
+    以及 logcat 风格 ``FATAL EXCEPTION`` 后面跟随的 ``Process: com.foo``。
+    """
+    lines = incident.get("lines") or []
+    for line in lines:
+        text = str(line)
+        if incident.get("kind") == "anr":
+            m = _PKG_ANR.search(text)
+            if m:
+                return m.group(1) or m.group(2)
+        else:
+            m = _PKG_CRASH.search(text)
+            if m:
+                return m.group(1)
+        m = _PKG_PROCESS.search(text)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def summarize_apps(runs):
+    """按应用包名汇总崩溃 / ANR 次数。
+
+    返回 ``[{"package", "crashes", "anrs", "total", "devices"}, ...]``，
+    按合计次数降序、崩溃次数降序、包名排序。包名识别不出的段落归入
+    ``package=""`` 一行（展示为「未识别包名」），保证应用行合计与总崩溃 /
+    ANR 数对得上。
+    """
+    apps = {}
+    for run in runs or []:
+        serial = run.get("serial") or "device"
+        for inc in _run_incidents(run):
+            pkg = _incident_package(inc)
+            row = apps.setdefault(pkg, {
+                "package": pkg, "crashes": 0, "anrs": 0, "devices": set()})
+            if inc.get("kind") == "anr":
+                row["anrs"] += 1
+            else:
+                row["crashes"] += 1
+            row["devices"].add(serial)
+    out = []
+    for row in apps.values():
+        total = row["crashes"] + row["anrs"]
+        out.append({
+            "package": row["package"],
+            "crashes": row["crashes"],
+            "anrs": row["anrs"],
+            "total": total,
+            "devices": sorted(row["devices"]),
+        })
+    out.sort(key=lambda r: (-r["total"], -r["crashes"], r["package"]))
+    return out
 
 
 def _end_reason(run):
@@ -295,7 +368,7 @@ def _html_run(run):
         meta.append(f"同步 logcat：{run.get('logcat_file')}")
     out.append('<div class="meta">' + "<br>".join(_esc(m) for m in meta) + "</div>")
 
-    incidents = run.get("incidents") or extract_incidents(run.get("output"))
+    incidents = _run_incidents(run)
     out.append(f"<h3>崩溃栈 / ANR（{len(incidents)} 段）</h3>")
     if incidents:
         for i, inc in enumerate(incidents, 1):
@@ -398,6 +471,29 @@ def build_html_report(runs, generated_at=""):
                      '<span class="note">ANR</span></div>')
             h.append("</div></div>")
     h.append("</div>")
+
+    # 应用维度统计：从崩溃 / ANR 段落里提取包名，回答「哪些 App 出了问题」。
+    apps = summarize_apps(runs)
+    h.append("<h2>应用问题统计</h2>")
+    if not apps:
+        h.append('<div class="empty">未从 Monkey 输出中识别到崩溃 / ANR 记录。</div>')
+    else:
+        h.append('<p class="note">按 Monkey 输出中的 CRASH / NOT RESPONDING / '
+                 'ANR in 段落统计；同一应用多次发生按次数累计，'
+                 '包名识别不出的段落单列为「未识别包名」。</p>')
+        h.append("<table><thead><tr><th>应用包名</th>"
+                 '<th class="num">崩溃</th><th class="num">ANR</th>'
+                 '<th class="num">合计</th><th>涉及设备</th></tr></thead><tbody>')
+        for app in apps:
+            pkg = app["package"]
+            name = pkg or "（未识别包名）"
+            cls = ' class="problem"' if app["total"] else ""
+            h.append(f"<tr{cls}><td>{_esc(name)}</td>"
+                     f'<td class="num">{app["crashes"]}</td>'
+                     f'<td class="num">{app["anrs"]}</td>'
+                     f'<td class="num">{app["total"]}</td>'
+                     f"<td>{_esc('、'.join(app['devices']))}</td></tr>")
+        h.append("</tbody></table>")
 
     # 统计表
     h.append("<h2>设备统计</h2>")

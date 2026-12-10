@@ -200,3 +200,67 @@ def test_classify_line_variants():
     assert mr.classify_line("ANR in") == "anr"                    # 行尾无包名
     assert mr.classify_line("Events injected: 3") is None
     assert mr.classify_line("  at com.foo.Main.run") is None
+
+
+def test_summarize_apps_groups_by_package():
+    """应用维度统计：按包名聚合崩溃 / ANR，并保留涉及设备。"""
+    runs = [
+        {"serial": "A1", "events": 100, "crashes": 2, "anrs": 0,
+         "output": [
+             "// CRASH: com.foo",
+             "// CRASH: com.foo",
+             "// CRASH: com.baz",
+         ]},
+        {"serial": "B2", "events": 100, "crashes": 0, "anrs": 1,
+         "output": ["ANR in com.bar (com.bar/.Main)"]},
+        {"serial": "C3", "events": 100, "crashes": 0, "anrs": 0,
+         "output": [
+             "12-03 E AndroidRuntime: FATAL EXCEPTION: main",
+             "Process: com.native, PID: 9",
+         ]},
+    ]
+    apps = mr.summarize_apps(runs)
+    by_pkg = {a["package"]: a for a in apps}
+    assert by_pkg["com.foo"]["crashes"] == 2
+    assert by_pkg["com.baz"]["crashes"] == 1
+    assert by_pkg["com.bar"]["anrs"] == 1
+    assert by_pkg["com.native"]["crashes"] == 1     # Process: 行兜底识别
+    assert by_pkg["com.foo"]["devices"] == ["A1"]
+    assert apps[0]["package"] == "com.foo"          # 合计最高排最前
+
+
+def test_build_html_report_app_stats_section():
+    """可视化报告要能回答「哪些 App 崩溃 / ANR」。"""
+    runs = [{
+        "serial": "A1", "events": 100, "crashes": 1, "anrs": 1,
+        "elapsed": 5, "output": [
+            "// CRASH: com.foo",
+            "ANR in com.bar (com.bar/.Main)",
+        ]},
+    ]
+    page = mr.build_html_report(runs, generated_at="t")
+    assert "应用问题统计" in page
+    assert "com.foo" in page and "com.bar" in page
+    assert "<td>（未识别包名）</td>" not in page
+    # 应用行合计与概览崩溃 / ANR 数一致（1 崩溃、1 ANR）
+    assert '<td class="num">1</td><td class="num">0</td>' in page
+    assert '<td class="num">0</td><td class="num">1</td>' in page
+
+
+def test_build_html_report_app_stats_unidentified_and_escaped():
+    """识别不出包名的段落单列；包名同样属于不可信输入，必须转义。"""
+    runs = [{
+        "serial": "A1", "events": 10, "crashes": 1, "anrs": 0,
+        "elapsed": 1, "output": ["// CRASH: " + "<script>alert(1)</script>"],
+    }]
+    page = mr.build_html_report(runs, generated_at="t")
+    assert "<td>（未识别包名）</td>" in page
+    assert "<script>alert(1)</script>" not in page
+
+
+def test_build_html_report_app_stats_empty():
+    runs = [{"serial": "A1", "events": 10, "crashes": 0, "anrs": 0,
+             "elapsed": 1, "output": ["Events injected: 10"]}]
+    page = mr.build_html_report(runs, generated_at="t")
+    assert "应用问题统计" in page
+    assert "未从 Monkey 输出中识别到崩溃 / ANR 记录" in page
