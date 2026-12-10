@@ -11249,3 +11249,44 @@ match this client (Y); killing...` 恰好只出现在 stderr。用户只能看�
 新增 1 个用例：用一个包装锁在第 3 次加锁释放后插入 `close_all()`，确定性
 命中上述窗口，断言进程被 terminate、本次启动不计成功、日志不残留。全量
 pytest 2097 passed / 1 skipped；pyflakes / ruff 全绿。本轮未改前端。
+
+---
+
+# 第 52 轮（命令会话 / APK 安装 / 日志抓取复审）
+
+本轮精读四个近期未复审的高风险模块：`core/shell.py`（持久 shell / sentinel
+收尾）、`core/apk.py` + `backend/controllers/apk.py`（安装参数、输出解析、
+Popen 收尾与批次账）、`backend/logcat_service.py`（监控 + 抓取、停止 / 重连 /
+续写 / 写盘异常）。逐条核对后**未发现需要修改的真实缺陷**，本轮无代码变更。
+
+## 复审要点
+
+- `core/shell.py`：sentinel 三段式（路径 / `$?` / `$LASTEXITCODE`）的解析与
+  `_sentinel_meta` 交接、超时边界「done 已置位就不再判超时」、孤立 sentinel
+  丢弃、kill 后重建会话时旧 reader 的身份校验（不得污染新会话 EOF）均正确；
+  `_cd_stmt` 的单引号翻倍与 `-LiteralPath` 组合无可注入面。
+- `core/apk.py` + `controllers/apk.py`：成功判定只认独立 `Success` 行且不得
+  含 failed/error 字样；`Failure [...]` 码表与 testOnly 自动 `-t` 重试一致；
+  安装进程「登记后复查 shutting」「超时 kill+wait」「finally 兜底 kill」与
+  批次账 `seen` 去重完整，`workers.spawn` 失败也会把该设备记进批次账，不会
+  把安装功能锁死。
+- `backend/logcat_service.py`：监控与抓取的停止窗口（`_starting` / `_stopreq`
+  / `_gone`）、重连续写的时间戳去重与缺口标记、`-T` 不被识别时的兼容回落、
+  写盘异常与打包/大小统计的收尾顺序均正确。
+
+## 一处曾怀疑、经实测排除的问题
+
+审查中曾判断：抓取读循环里的 `f.write` 抛 OSError 后只 `break` 出读循环，
+随后会落到「设备仍在线、logcat 意外退出」分支，进入最多 60 次、退避到 5s
+的自动重启循环，把「磁盘满」淹没在「正在自动重连」里。
+
+实测发现读循环是 `try` 块内的 `for`，而 `except` 是 `try` 的兄弟语句 ——
+`except` 里的 `break` 词法上属于外层抓取的 `while True`，会**直接结束整场
+抓取**（调试日志确认只有 1 次 Popen、无 reconnecting 事件、stopped 带上
+`抓取异常：[Errno 28]`）。因此原实现已正确处理，未做改动，避免引入无意义
+的重复判断。
+
+## 验证
+
+全量 pytest 2097 passed / 1 skipped（用例数不变，本轮未新增/修改测试）；
+`pyflakes backend core tools tests` 与 `ruff check .` 全绿。本轮未改前端。
