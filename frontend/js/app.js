@@ -5389,9 +5389,19 @@
       showToast("warn", "报告导出失败：" + why);
       return;
     }
+    const htmlPath = res.html || "";
     showToast("ok", "✓ Monkey 报告已生成（崩溃 " + (res.crashes || 0)
-      + " / ANR " + (res.anrs || 0) + "）：" + res.path);
-    pushStatus("ok", "✓ Monkey 报告：" + res.path);
+      + " / ANR " + (res.anrs || 0) + "）"
+      + (htmlPath ? "：可视化版已打开" : "：" + res.path));
+    pushStatus("ok", "✓ Monkey 报告：" + (htmlPath || res.path)
+      + (htmlPath && res.path ? "（文本版：" + res.path + "）" : ""));
+    // 可视化报告就是拿来读的：导出后直接用默认浏览器打开（与性能报告一致）。
+    if (htmlPath && api.open_local_file) {
+      const r = await callApi(api.open_local_file(htmlPath));
+      if (r && r.ok === false) {
+        pushStatus("err", "⚠ 未能打开可视化报告：" + (r.reason || "未知原因"));
+      }
+    }
   }
 
   function setApkRunning(running) {

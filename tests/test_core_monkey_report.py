@@ -82,6 +82,61 @@ def test_build_report_structure():
     assert "结束原因：正常结束" in text
 
 
+def test_build_html_report_structure_and_stats():
+    """HTML 报告：概览统计、问题分布、设备统计表与明细齐全，数字口径正确。"""
+    runs = [
+        {"serial": "A1", "script": "monkey -p com.foo 400",
+         "desc": "指定应用(com.foo)，400 次事件", "events": 400,
+         "crashes": 1, "anrs": 0, "elapsed": 60, "exit": 0,
+         "stopped": False, "auto_stopped": False, "error": "",
+         "output": ["// CRASH: com.foo", "java.lang.RuntimeException: x",
+                    "Monkey finished"]},
+        {"serial": "B2", "script": "monkey 600", "desc": "",
+         "events": 600, "crashes": 0, "anrs": 2, "elapsed": 120, "exit": 0,
+         "stopped": True, "auto_stopped": False, "error": "",
+         "output": ["// NOT RESPONDING: com.bar", "ANR in com.bar"]},
+    ]
+    page = mr.build_html_report(runs, generated_at="2026-01-01 00:00:00")
+    assert page.startswith("<!DOCTYPE html>")
+    assert "Monkey 测试报告" in page
+    assert "2026-01-01 00:00:00" in page
+    # 概览口径：事件 / 崩溃 / ANR / 问题设备 / 平均耗时
+    assert "共 2 台设备注入 1000 次事件，1 台出现崩溃、1 台出现 ANR" in page
+    assert "平均每台耗时 1 分 30 秒" in page
+    assert "2.5‰" in page and "3.3‰" in page   # 每千事件问题率
+    # 三个区块都在
+    assert "问题分布" in page and "设备统计" in page and "逐设备明细" in page
+    assert "java.lang.RuntimeException: x" in page
+    assert "手动/定时停止" in page
+    # 自包含：不引用外部资源（断网可看）
+    assert "http://" not in page and "https://" not in page
+
+
+def test_build_html_report_escapes_untrusted_output():
+    """monkey 输出 / 序列号属不可信输入，必须转义，不能拼出可执行标签。"""
+    runs = [{
+        "serial": '<img src=x onerror="alert(1)">',
+        "script": "<script>alert(2)</script>",
+        "desc": "<b>desc</b>", "events": 10, "crashes": 0, "anrs": 0,
+        "elapsed": 1, "output": ["<script>alert(3)</script>",
+                                 "<b>boom</b>"],
+    }]
+    page = mr.build_html_report(runs, generated_at="t")
+    assert "<script>alert(2)</script>" not in page
+    assert "&lt;script&gt;alert(2)&lt;/script&gt;" in page
+    assert "<img src=x" not in page
+    assert "&lt;img src=x" in page
+    assert "<b>boom</b>" not in page
+    assert "&lt;b&gt;boom&lt;/b&gt;" in page
+
+
+def test_build_html_report_empty_runs():
+    page = mr.build_html_report([], generated_at="t")
+    assert page.startswith("<!DOCTYPE html>")
+    assert "没有 Monkey 运行记录" in page
+    assert page.rstrip().endswith("</html>")
+
+
 def test_build_report_uses_saved_incidents_when_output_truncated():
     """回归：崩溃早已滚出 output 尾部时，报告仍要列出崩溃栈。
 

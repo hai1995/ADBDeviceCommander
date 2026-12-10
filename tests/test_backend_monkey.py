@@ -435,6 +435,14 @@ def test_export_report_writes_file(api, monkeypatch, tmp_path):
     assert "Monkey 测试报告" in text
     assert "设备：A1" in text
     assert "java.lang.RuntimeException: boom" in text
+    # 同时生成可视化的 HTML（自包含、含统计与崩溃栈）
+    assert res["html"] and os.path.isfile(res["html"])
+    assert res["html"].endswith(".html")
+    page = open(res["html"], encoding="utf-8").read()
+    assert page.startswith("<!DOCTYPE html>")
+    assert "Monkey 测试报告" in page
+    assert "问题分布" in page and "设备统计" in page
+    assert "java.lang.RuntimeException: boom" in page
 
 
 def test_export_report_never_overwrites(api, monkeypatch, tmp_path):
@@ -450,6 +458,9 @@ def test_export_report_never_overwrites(api, monkeypatch, tmp_path):
     assert r1["ok"] and r2["ok"]
     assert r1["path"] != r2["path"]
     assert os.path.isfile(r1["path"]) and os.path.isfile(r2["path"])
+    # HTML 也不能互相覆盖
+    assert r1["html"] and r2["html"] and r1["html"] != r2["html"]
+    assert os.path.isfile(r1["html"]) and os.path.isfile(r2["html"])
 
 
 # ---------------------------------------------------------------------------
@@ -604,9 +615,16 @@ def test_worker_auto_writes_report_into_log_dir(api, monkeypatch, tmp_path):
     assert "Monkey 测试报告" in text
     assert "设备：A1" in text
     assert "java.lang.RuntimeException: boom" in text, "报告含崩溃栈"
+    # 可视化 HTML 也自动落盘（同一份统计口径）
+    report_html = os.path.join(log_dir, "report.html")
+    assert os.path.isfile(report_html), "测试结束应自动生成 report.html"
+    page = open(report_html, encoding="utf-8").read()
+    assert page.startswith("<!DOCTYPE html>")
+    assert "java.lang.RuntimeException: boom" in page
     # 快照把报告路径透出给前端
     snap = {r["serial"]: r for r in api.monkey_state()["runs"]}["A1"]
     assert snap["report_file"] == report
+    assert snap["report_html_file"] == report_html
 
 
 def test_auto_report_skipped_without_log_dir(api, monkeypatch):

@@ -76,6 +76,7 @@ class MonkeyMixin:
                     "logcat_file": r.get("logcat_file", ""),
                     "logcat_ok": bool(r.get("logcat_ok", False)),
                     "report_file": r.get("report_file", ""),
+                    "report_html_file": r.get("report_html_file", ""),
                 })
         return {"running": any(x["running"] for x in runs), "runs": runs}
 
@@ -430,10 +431,11 @@ class MonkeyMixin:
                 self._push_monkey_state()
 
     def _auto_write_report(self, serial, token):
-        """测试结束后自动在本设备日志目录写一份报告（幂等、尽力而为）。
+        """测试结束后自动在本设备日志目录写报告（幂等、尽力而为）。
 
-        与手动导出共用 monkey_report.build_report；写盘失败不影响主流程，
-        同一会话重复调用只认首份报告。无日志目录 / 会话已被新会话取代时返回 ""。
+        与手动导出共用 monkey_report.build_report / build_html_report：同时落
+        ``report.txt``（纯文本）与 ``report.html``（可视化统计）。写盘失败不影响
+        主流程，同一会话重复调用只认首份报告。无日志目录 / 会话已被取代时返回 ""。
         """
         with self._monkey_lock:
             run = self._monkey_runs.get(serial)
@@ -478,10 +480,22 @@ class MonkeyMixin:
                 f.write(text)
         except OSError:
             return ""
+        # 同一份快照再落一份可视化的 HTML（写失败不影响文本报告）。
+        html_path = ""
+        try:
+            html_text = monkey_report.build_html_report(
+                [snap], generated_at=generated_at)
+            html_path = os.path.join(log_dir, "report.html")
+            with open(long_path(html_path), "w", encoding="utf-8") as f:
+                f.write(html_text)
+        except OSError:
+            html_path = ""
         with self._monkey_lock:
             run = self._monkey_runs.get(serial)
             if run is not None and run.get("token") == token:
                 run["report_file"] = path
+                if html_path:
+                    run["report_html_file"] = html_path
         return path
 
     def _spawn_monkey_logcat(self, serial, dev_dir, buffers):
@@ -575,9 +589,9 @@ class MonkeyMixin:
         return {"ok": True, "stopped": running}
 
     def monkey_export_report(self, serial=None):
-        """把当前各设备的 monkey 运行快照导出为一份文本报告，落盘到保存目录。
+        """把当前各设备的 monkey 运行快照导出为文本 + 可视化 HTML 两份报告。
 
-        返回 ``{"ok": True, "path", "devices", "crashes", "anrs"}``；
+        返回 ``{"ok": True, "path", "html", "devices", "crashes", "anrs"}``；
         没有运行记录时返回 ``{"ok": False, "reason": "no_data"}``。
         文件名带时间戳 + unique_path，绝不覆盖上一份报告。
         """
@@ -607,9 +621,22 @@ class MonkeyMixin:
         except OSError as e:
             self._push_status("err", f"⚠ Monkey 报告写入失败：{e}")
             return {"ok": False, "reason": f"写入失败：{e}"}
-        self._push_status("ok", f"✓ Monkey 报告已生成：{path}")
+        # 可视化 HTML（同一批快照；失败只降级，不影响已写好的文本报告）。
+        html_path = ""
+        try:
+            html_text = monkey_report.build_html_report(
+                runs, generated_at=generated_at)
+            html_path = unique_path(os.path.join(
+                out_dir, f"monkey_report_{stamp}.html"))
+            with open(long_path(html_path), "w", encoding="utf-8") as f:
+                f.write(html_text)
+        except OSError as e:
+            html_path = ""
+            with contextlib.suppress(Exception):
+                self._push_status("warn", f"⚠ Monkey 可视化报告写入失败：{e}")
+        self._push_status("ok", f"✓ Monkey 报告已生成：{html_path or path}")
         return {
-            "ok": True, "path": path,
+            "ok": True, "path": path, "html": html_path,
             "devices": [r.get("serial") for r in runs],
             "crashes": sum(int(r.get("crashes") or 0) for r in runs),
             "anrs": sum(int(r.get("anrs") or 0) for r in runs),
