@@ -775,3 +775,48 @@ def test_stale_owner_does_not_wake_idle_waiters(monkeypatch):
     mgr._idle.clear()
     mgr.refresh(adb="adb")
     assert not mgr._idle.is_set(), "旧 owner 收尾误唤醒了等待方（忙自旋根因）"
+
+
+def test_pause_adb_skips_polling(monkeypatch):
+    """adb 服务端维护窗口内 refresh 完全不跑 adb。
+
+    回归现场：重启 ADB 后，若 5s 自动轮询在 server 不在时先自动拉起一个
+    server，命令里的 kill-server / start-server 会把它反复杀掉重拉，
+    设备 USB transport 被撕掉后只短暂在线就消失。
+    """
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        return type("R", (), {"stdout": _adb_lines([]), "stderr": ""})()
+
+    monkeypatch.setattr(ds.subprocess, "run", fake_run)
+    bus = BackendBus()
+    mgr = ds.DeviceManager(bus)
+    mgr.pause_adb(30)
+    assert mgr.adb_paused() is True
+
+    assert mgr.refresh(adb="adb", verbose=True) is False
+    assert calls == [], "维护窗口内不应执行任何 adb 命令"
+    # 手动刷新要给出回音，不能静默
+    texts = [e["payload"].get("text", "") for e in bus.take()
+             if e.get("kind") == "status"]
+    assert any("ADB 服务正在重启" in t for t in texts), texts
+
+    # 窗口结束后恢复轮询
+    mgr._adb_quiet_until = 0.0
+    assert mgr.adb_paused() is False
+    mgr.refresh(adb="adb")
+    assert calls and calls[0][:2] == ["adb", "devices"]
+
+
+def test_poll_devices_aborts_during_pause(monkeypatch):
+    """窗口开始前在途的刷新：重试与自愈都必须中止，不能重新拉起 server。"""
+    calls = []
+    monkeypatch.setattr(ds.subprocess, "run",
+                        lambda *a, **k: calls.append(a))
+    mgr = ds.DeviceManager(BackendBus())
+    mgr._fail_streak = 99          # 正常会触发 start-server 自愈
+    mgr.pause_adb(30)
+    assert mgr._poll_devices("adb", False) is None
+    assert calls == [], "维护窗口内不得执行 adb（含重试与自愈）"

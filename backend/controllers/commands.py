@@ -1,6 +1,7 @@
 """backend.controllers.commands —— 指令执行 / 保存 / 导入导出 / 自定义"""
 
 import contextlib
+import re
 
 from backend.controller import (
     _EXIT_RE,
@@ -27,6 +28,15 @@ from core import path_complete
 from core.commands import ensure_unique_ids
 from core.constants import is_usable
 from core.longpath import long_path, path_isdir
+
+# adb 服务端维护命令：会杀掉 / 重启 adb server，执行期间必须暂停自动轮询
+# （见 DeviceManager.pause_adb）。只认服务端级操作，普通 `adb devices` 不算。
+#   * `adb kill-server` / `adb start-server`（含 powershell 调用写法）；
+#   * `taskkill ... adb.exe`（「重启ADB」内置命令的第一条）。
+_ADB_SERVER_OP_RE = re.compile(
+    r"(?:^|[\s\"'])(?:kill-server|start-server)\b"
+    r"|taskkill\b[^\n]*\badb(?:\.exe)?\b",
+    re.IGNORECASE)
 
 
 class CommandMixin:
@@ -625,6 +635,12 @@ class CommandMixin:
             interactive = (was_interactive
                            or bool(SHELL_INTERACTIVE_RE.match(stripped))
                            or is_subshell_command(stripped))
+            if _ADB_SERVER_OP_RE.search(stripped):
+                # 服务端维护窗口：暂停设备自动轮询。否则 server 不在时，下一次
+                # 5s 轮询的 adb 客户端会自动拉起 server，与这里的 kill/start
+                # 交叉执行，几秒内反复杀/拉，USB transport 被撕掉后设备可能
+                # 再也回不来（现场：重启后设备短暂出现又 error: closed 消失）。
+                self.devices.pause_adb()
             self._push_cmd(cmd)
             if interactive and not was_interactive:
                 # 推在指令台而不是顶栏：用户此刻盯着就是这块面板，而且「后续命令

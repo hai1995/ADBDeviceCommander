@@ -40,6 +40,15 @@ DEVICE_RETRY_GAP_S = 0.6
 # 连续刷新失败达到此次数后，尝试 `adb start-server` 自愈一次（server 被杀死时
 # 后续所有调用都会立刻失败，不自愈则要等到用户手动干预）。
 DEVICE_SERVER_HEAL_AFTER = 2
+# adb 服务端维护窗口（秒，monotonic）：执行「重启ADB」这类 taskkill /
+# kill-server / start-server 命令期间，暂停本程序的自动轮询。
+# 原因：server 不在时任何 adb 客户端命令（包括 5s 一次的 `adb devices`）
+# 都会**自动拉起一个 server**；它和命令自己的 kill-server / start-server
+# 交叉执行时，几秒内 server 被反复杀/拉，USB transport 被撕掉后设备可能
+# 再也回不来（真机现场：重启后设备短暂出现、随即 error: closed 并消失）。
+# 6s 覆盖「taskkill + 1s + kill-server + 1s + start-server + 1s + devices」
+# 的完整序列，并在 start-server 后再留出 USB 重枚举的安静时间。
+ADB_MAINTENANCE_QUIET_S = 6.0
 # 自动轮询刷新失败的提示最小间隔（秒）：失败时保留上次列表并按此间隔限频播报，
 # 避免每 5s 一条把状态栏刷爆（手动刷新不受限，立即播报）。
 FAIL_NOTICE_INTERVAL_S = 30.0

@@ -11389,3 +11389,69 @@ Monkey 测试最终生成的报告增加可视化 HTML，大体做统计与分�
 - 后端导出与自动落盘用例补充 HTML 文件存在性与内容断言（含不互相覆盖）；
 - 全量 pytest **2101 passed / 1 skipped**；`pyflakes` / `ruff` 全绿；
   前端 monkey 测试 91 项全绿（前端其余用例全量回归通过）。
+
+---
+
+# 第 55 轮（重启 ADB 后设备只短暂在线：暂停维护窗口内的自动轮询）
+
+## 现场
+
+```
+14:56:27 执行「重启ADB」
+14:56:30 ✓ 检测到新设备：190D333158554304
+14:56:30 ⚠ 列出目录失败 /: error: closed
+14:56:36 ⚠ 设备短暂失联（保留勾选）
+14:56:52 ⚠ 设备已断开（已移除）   ← 15s 宽限已生效，但设备没回来
+```
+
+与上一轮 11:22 的日志同一个形态：设备总是在「重启 ADB」后短暂出现，紧接着
+`error: closed`、失联、移除。宽限时间已经不是问题（36→52 正好 16 秒），
+真正的问题是设备在宽限内根本没回来。
+
+## 根因
+
+「重启ADB」命令是 `taskkill /F /IM adb.exe` → `adb kill-server` →
+`adb start-server` → `adb devices`，整套约 5~6 秒。与此同时本程序有 5 秒
+一次的自动轮询、失败自愈（`adb start-server`）与前端自动列目录。
+
+**adb 客户端在 server 不在时会自动拉起一个 server**。于是实际发生的是：
+
+1. `taskkill` 杀掉 server；
+2. 轮询的 `adb devices` 启动了一个新 server（设备开始重新枚举）；
+3. 命令里的 `adb kill-server` 把这个刚起来的 server 杀掉；
+4. `adb start-server` 再起一个；
+5. 设备恰好在这几秒里可见，前端立刻发 `adb shell ls` 列目录，撞上被杀的
+   server → `error: closed`；
+6. 几秒内 server 被反复杀/拉，USB transport 被撕掉，设备从 `adb devices`
+   里彻底消失，直到下一次重启 ADB。
+
+即：不是 adb 自己重启导致掉线，而是**本程序的轮询/自愈与命令里的
+kill/start 抢 server**，把设备的重连窗口打碎了。
+
+## 修复
+
+新增 adb 服务端维护窗口：
+
+- `DeviceManager.pause_adb(seconds=None)` / `adb_paused()`：窗口截止时刻用
+  monotonic 记录（默认 `ADB_MAINTENANCE_QUIET_S = 6s`，每次服务端操作顺延）；
+- `CommandMixin._run_entries` 在执行含 `kill-server` / `start-server` /
+  `taskkill ... adb.exe` 的命令**之前**调用 `pause_adb()`；
+- 窗口内 `refresh()` 直接跳过（不跑 adb、不推进失败计数、不动失联宽限），
+  手动刷新给一句「ADB 服务正在重启，设备列表稍后自动恢复…」；
+- 窗口开始前已在途的刷新，在 `_poll_devices` 的重试/自愈前再次检查窗口并
+  中止，避免它重新拉起 server。
+
+效果：重启期间只有命令自己的 kill/start 在动 server，设备的 USB 重连不再
+被打断；前端也不会在窗口内被设备出现事件触发列目录。窗口结束后第一轮轮询
+稳定接管设备。
+
+## 验证
+
+- 新增 3 个用例：窗口内 refresh 不执行任何 adb 命令且手动刷新有回音；
+  在途刷新在窗口内中止（含自愈路径）；重启命令序列确实开启窗口而普通
+  命令不开启。
+- 全量 pytest **2104 passed / 1 skipped**；`pyflakes` / `ruff` 全绿。
+
+> 如果修复后设备在窗口结束（约 8 秒）后仍然消失，说明 `adb devices` 里
+> 确实没有它，属于 USB 线/口/供电或车机 adbd 侧问题——程序无法阻止物理
+> 断连，但不会再用自己的轮询把重连过程搅乱。

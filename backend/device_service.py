@@ -37,6 +37,7 @@ import time
 from core import runtime_log as _rlog
 from core.constants import (
     ABSENT_STATE,
+    ADB_MAINTENANCE_QUIET_S,
     DEVICE_POLL_TIMEOUT,
     DEVICE_RETRY_GAP_S,
     DEVICE_RETRY_MAX,
@@ -133,6 +134,10 @@ class DeviceManager:
         # 长连接会话守卫：返回 True 表示此刻有录屏 / 落盘抓取等长连接在跑，
         # 不允许自动重启 adb server（见 _poll_devices）。默认无守卫。
         self.inflight_guard = None
+        # adb 服务端维护窗口截止时刻（monotonic）：>now 时 refresh 不跑任何
+        # adb 命令（见 pause_adb）。由「重启ADB」这类 kill-server /
+        # start-server 命令在执行前设置。
+        self._adb_quiet_until = 0.0
 
     # ------------------------------------------------------------------
     # 内部
@@ -148,6 +153,30 @@ class DeviceManager:
         self.device_model = models
         self.device_checked = dict(plan["checked"])
         self._absent = dict(plan["absent_streak"])
+
+    # ------------------------------------------------------------------
+    # adb 服务端维护窗口
+    # ------------------------------------------------------------------
+    def pause_adb(self, seconds=None):
+        """进入 adb 服务端维护窗口：窗口内 refresh 完全不跑 adb 命令。
+
+        由「重启ADB」这类包含 taskkill / kill-server / start-server 的命令在
+        执行前调用。原因：server 不在时，任何 adb 客户端命令（包括我们 5s 一次
+        的 `adb devices`）都会**自动拉起一个 server**；它与命令自己的
+        kill-server / start-server 交叉执行，几秒内 server 被反复杀/拉，
+        USB transport 被撕掉后设备可能再也回不来（现场：重启后设备短暂出现，
+        随即 `error: closed` 并消失）。窗口内连 `_fail_streak` / 缺席计数都
+        不推进，避免维护动作被误判成「设备掉线」。
+        """
+        secs = ADB_MAINTENANCE_QUIET_S if seconds is None else float(seconds)
+        with self._lock:
+            self._adb_quiet_until = max(
+                self._adb_quiet_until, time.monotonic() + max(0.0, secs))
+        _rlog.event("device", "adb_maintenance", level="INFO", seconds=secs)
+
+    def adb_paused(self):
+        """当前是否处于 adb 服务端维护窗口（窗口内不要跑 adb）。"""
+        return time.monotonic() < self._adb_quiet_until
 
     # ------------------------------------------------------------------
     # 刷新
@@ -171,6 +200,16 @@ class DeviceManager:
         # 两者之间若有别的线程强制释放了 _busy 并接管（僵死刷新被解锁、新持有者
         # 上位），读到的就是**别人的** id，finally 里「owner 匹配才释放」的判断
         # 于是成立 —— 本轮把新持有者的刷新互斥锁给释放了，两轮 adb devices 并发。
+        # adb 服务端维护窗口（「重启ADB」的 taskkill / kill-server /
+        # start-server 序列）：此时跑 adb devices 会在 server 不在时拉起一个
+        # 新 server，与命令里的 kill/start 交叉，反复撕扯 USB transport。
+        # 直接跳过本轮（不推进失败计数、不动缺席宽限），窗口结束后下一轮自动恢复。
+        if self.adb_paused():
+            if verbose and self.bus:
+                self.bus.push("status", {
+                    "type": "info",
+                    "text": "ADB 服务正在重启，设备列表稍后自动恢复…"})
+            return False
         owner = self._acquire(wait, verbose)
         if not owner:
             return False
@@ -329,6 +368,9 @@ class DeviceManager:
         with self._lock:
             heal_now = (self._fail_streak >= DEVICE_SERVER_HEAL_AFTER
                         and not self._heal_pending)
+        if heal_now and self.adb_paused():
+            # 维护窗口内绝不自愈：start-server 会与命令里的 kill/start 抢 server。
+            heal_now = False
         if heal_now and self._inflight_blocks_heal():
             # 有录屏 / 落盘抓取在跑时**绝不**自动重启 adb server。
             # `adb start-server` 在 server 活着但忙得不应答时会先把它 kill 再拉起
@@ -362,6 +404,10 @@ class DeviceManager:
         confirmed_empty = None   # 最后一次尝试「成功但返回空列表」时的原始输出
         last_err = ""
         for attempt in range(DEVICE_RETRY_MAX + 1):
+            if self.adb_paused():
+                # 本轮刷新是维护窗口开始前发起的：重试会重新拉起 server，
+                # 与命令里的 taskkill / kill-server 交叉。直接放弃本轮。
+                return None
             if attempt:
                 time.sleep(DEVICE_RETRY_GAP_S)
             try:

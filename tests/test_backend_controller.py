@@ -5499,3 +5499,26 @@ def test_api_logging_wrapper_keeps_exposed_signatures():
     assert inspect.getfullargspec(api.report_frontend_log).args == [
         "self", "level", "message", "extra"]
 
+
+def test_restart_adb_sequence_pauses_device_polling():
+    """「重启ADB」序列执行期间暂停设备自动轮询，普通命令不触发。
+
+    回归现场：重启 ADB 后设备短暂出现又消失。根因是 5s 轮询的 adb 客户端
+    在 server 不在时自动拉起一个 server，与命令里的 kill-server /
+    start-server 交叉，几秒内反复杀/拉，USB transport 被撕掉。
+    """
+    api = _make_api()
+    _no_sleep(api)
+    assert api.devices.adb_paused() is False
+    assert api._run_entries(_entries(
+        ("taskkill /F /IM adb.exe 2>$null", 100),
+        ("adb kill-server", 1000),
+        ("adb start-server", 1000),
+        ("adb devices", 1000)), None) is True
+    assert api.devices.adb_paused() is True, "服务端维护命令必须开启安静窗口"
+
+    other = _make_api()
+    _no_sleep(other)
+    other._run_entries(_entries(("adb devices", 0), ("adb shell ls", 0)), None)
+    assert other.devices.adb_paused() is False, "普通 adb 命令不应暂停轮询"
+
