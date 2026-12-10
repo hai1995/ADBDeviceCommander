@@ -866,6 +866,10 @@ def _log_startup_env():
         pywebview=_pkg_version("pywebview"),
         pythonnet=_pkg_version("pythonnet"),
         clr_loader=_pkg_version("clr-loader"),
+        # 现场 USB 掉线排查关键项：程序实际用的是哪一个 adb.exe。用户可能
+        # 在设置里选过另一份 adb，或 PATH 里有多份；与 PowerShell 里跑的
+        # 不是同一个客户端时，行为差异（版本 / USB 后端）会直接被这份路径暴露。
+        adb=_adb_on_path(),
         argv=" ".join(sys.argv[1:]),
     )
 
