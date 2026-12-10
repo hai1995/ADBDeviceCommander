@@ -69,6 +69,10 @@ const DEV_B = { kind: "devices", payload: { items: [{ serial: "B", ok: true, che
     ] } },
   ]);
   const doc = t.window.document;
+  // 启动时默认停在「设备指令」页：即使 devices 事件带来一台已勾选设备，
+  // 也不得在后台偷偷列根目录（会在启动首刷/重连时发出第一条 adb shell）。
+  ok(t.calls.filter((c) => c.fn === "file_list").length === 0,
+     "启动后台不列目录（未进入文件页）");
   // 新行为：只有真正切到「文件」页才列目录；启动/后台 devices 事件不再偷偷
   // 发 adb shell（现场 USB 掉线的直接诱因，见 app.js renderFileDev 注释）。
   doc.querySelector('.tab-btn[data-tab="files"]').click();
