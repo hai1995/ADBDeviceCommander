@@ -89,7 +89,8 @@ class WebApiBase:
         # 无音轨纯视频）。v36 起录屏全走这条路径；不可用时（非 Windows / 未
         # 编译 dll / 被拦截）available=False，controller 明确报错不再兜底。
         self.mf_capture = MFCaptureService(adb=self.state.adb_path)
-        self.file_svc = FileService(self.state.adb_path)
+        self.file_svc = FileService(self.state.adb_path,
+                                    io_lock=self.devices.adb_io_lock)
         # 投屏：只负责「找 scrcpy + 拉起窗口」，进程句柄留在这里用于去重与收尾
         self._scrcpy = ScrcpyLauncher()
         # 备用投屏（没装 scrcpy 时）：① screenrecord 管道给播放器 ② screencap

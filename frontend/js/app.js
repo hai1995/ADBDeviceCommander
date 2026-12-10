@@ -337,6 +337,11 @@
   let fileSerial = null;            // 当前文件浏览设备
   let filePath = "/";
   let fileAnchor = null;            // 批量选择的锚点（Shift 区间选择的起点，值为复选框 value）
+  // 文件页是否因「设备在后台发生变化」而需要重新列目录（用户不在文件页时只记脏，
+  // 等切回文件页再发 adb shell；避免程序在后台对设备做无谓的 USB 数据读写）。
+  let fileDirty = false;
+  // 设备刚切换/重连时的列目录防抖：USB 重枚举还没稳就发 `ls` 会 error: closed。
+  let fileListTimer = null;
   // 文件表格列排序：key=null 保持后端默认序（目录优先、名称升序）；dir=1 升 / -1 降。
   // fileEntriesRaw 保存当前目录的原始条目（含 ..），点表头时据此重排现有 DOM 行，
   // 不重新请求后端、也不重建行 —— 这样批量勾选状态在排序后仍然保留。
@@ -8014,7 +8019,7 @@
     }
   }
   /* ---------------- 文件 ---------------- */
-  function renderFileDev() {
+  function renderFileDev(forceList) {
     // 文件 tab 与 Logcat 完全对齐：随左侧受控设备自动联动，取第一个作为当前浏览设备
     const next = firstChecked();
     const changed = next !== fileSerial;
@@ -8026,12 +8031,14 @@
     }
     els.fileDevNow.textContent = next ? "设备: " + next : "未选设备";
     fileSerial = next;
+    if (fileListTimer) { clearTimeout(fileListTimer); fileListTimer = null; }
     if (!next) {
       // 无受控设备：清空表格，同时复位选择态——否则「已选 N 项」与批量按钮
       // 会停在空表格上（按钮可点但点了没用），与 onFile 的失败分支不一致。
       els.fileBody.innerHTML = "";
       fileAnchor = null;
       els.fileSelAll.checked = false;
+      fileDirty = false;
       updateFileSel();
       return;
     }
@@ -8039,13 +8046,27 @@
       // 设备切换后，旧设备的浏览路径在新设备上多半不存在（如 /data/local/tmp、
       // /log/logcat）：继续照旧路径列目录会直接报「无权限 / 目录不存在」。故切换
       // 设备时复位到根，从根目录重新加载，而不是停在上一台设备的某个子目录。
-      // 注意区分：自动轮询刷新时 firstChecked 不变（changed=false），不会打扰浏览
-      // ——旧实现在这里无条件 gotoPath()，设备状态一抖动（offline↔device）就重新
-      // 列目录：一次 adb 子进程 + 整张表重建，正是「界面偶尔一顿」的来源之一。
       els.filePath.value = "/";
       filePath = "/";
-      gotoPath();
+      fileDirty = true;
     }
+    // 关键：用户不在文件页时**绝不**发 `adb shell ls`。
+    // 旧实现每收到一次 devices 事件就 renderFileDev()，设备一出现（启动首刷 /
+    // 重启ADB 后重连）就在后台列一次根目录；这是程序启动后第一条真正的 USB
+    // 批量读写，也是现场「PowerShell 只跑 adb devices 很稳，程序一开就掉」的
+    // 直接诱因：设备刚重枚举、或被杀 server 还没就绪时发 `ls`，adb 直接
+    // `error: closed`，USB transport 随之被撕掉。
+    if (mainActiveTab !== "files") return;
+    if (!changed && !forceList && !fileDirty) return;
+    fileDirty = false;
+    // 设备刚切换/重连时给 USB 一个短暂的稳定窗口再列目录；期间又来一次
+    // devices 事件会清掉旧定时器，只保留最后一次。
+    const target = next;
+    fileListTimer = setTimeout(() => {
+      fileListTimer = null;
+      if (mainActiveTab !== "files" || fileSerial !== target) return;
+      gotoPath(true);
+    }, changed ? 800 : 0);
   }
   function onFile(p) {
     if (p.error) {
@@ -10944,6 +10965,9 @@
     },
     // 关于：拉版本更新状态 + adb 候选路径权威列表（都是本地读取的桥接往返）。
     about: function () { loadUpdateInfo(); refreshAdbPaths(); },
+    // 文件：只有真的切到文件页才列根目录。启动阶段 renderFileDev 只记录
+    // 「设备变了、文件页需要刷新」，绝不在后台发 `adb shell ls`（见 renderFileDev）。
+    files: function () { renderFileDev(false); },
   };
 
   /* 准备某个 tab（只首次生效）。未登记的 tab 什么都不做。 */
@@ -11007,6 +11031,9 @@
     if (key === "perf") { renderPerfDev(); queuePerfDraw(); }
     const changed = mainActiveTab !== key;
     mainActiveTab = key;
+    // 切回文件页时补一次列表：用户在其他页期间设备可能已切换/重连，当时只记了
+    // fileDirty、没有在后台发 adb shell。这里才真正列目录（且会走 800ms 防抖）。
+    if (key === "files") renderFileDev(false);
     // 值没变就不写盘：重复点当前 tab 时省一次「读-合并-写」；
     // 启动回填（persist:false）只更新内存值，不会「一打开就写一次盘」。
     if (changed && (!opts || opts.persist !== false)) {

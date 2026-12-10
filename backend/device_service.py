@@ -140,6 +140,12 @@ class DeviceManager:
         # 长连接会话守卫：返回 True 表示此刻有录屏 / 落盘抓取等长连接在跑，
         # 不允许自动重启 adb server（见 _poll_devices）。默认无守卫。
         self.inflight_guard = None
+        # adb 主机侧 I/O 串行锁：轮询（adb devices）与文件列表 / 命令 shell 等
+        # 短命令不能同时压在一条 USB 链路上。部分车机 adbd 在「shell + devices
+        # 并发」时会直接断链（现场：列目录期间每 5 秒一次轮询，随后 error:
+        # closed / 设备消失）。轮询拿不到锁就跳过本轮，文件操作则排队等轮询
+        # 结束后再执行。RLock 允许 list_dir 持有外层锁、内部 _shell 重入。
+        self.adb_io_lock = threading.RLock()
         # adb 服务端维护窗口截止时刻（monotonic）：>now 时 refresh 不跑任何
         # adb 命令（见 pause_adb）。由「重启ADB」这类 kill-server /
         # start-server 命令在执行前设置。
@@ -183,6 +189,24 @@ class DeviceManager:
     def adb_paused(self):
         """当前是否处于 adb 服务端维护窗口（窗口内不要跑 adb）。"""
         return time.monotonic() < self._adb_quiet_until
+
+    def wait_adb_idle(self, timeout=12.0):
+        """等待 adb 服务端维护窗口结束，返回是否已可安全执行 adb。
+
+        文件列表这类由前端自动触发的 `adb shell` 不属于 `refresh()`，不会被
+        ``adb_paused()`` 拦住。若在「重启ADB」的 taskkill / kill-server /
+        start-server 序列里跑 `adb shell ls`，正好撞上 server 被杀的瞬间，
+        就会出现 `error: closed`，并可能在 USB 重枚举窗口内把设备彻底拖掉。
+        这里让调用方在后台线程里等窗口结束再动 adb；等不到（命令卡住）就跳过，
+        由下一次设备事件/手动刷新再补。
+        """
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            if not self.adb_paused():
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.1)
 
     # ------------------------------------------------------------------
     # 刷新
@@ -370,6 +394,21 @@ class DeviceManager:
     # 防误报断连：轮询 + 重试 + 自愈（I/O 均在锁外执行）
     # ------------------------------------------------------------------
     def _poll_devices(self, adb, verbose):
+        """串行化外壳：拿不到 adb I/O 锁就跳过本轮，不与文件 shell 抢 USB。"""
+        if not self.adb_io_lock.acquire(timeout=0.3):
+            _rlog.event("device", "poll_skip_busy", level="DEBUG",
+                        reason="file_io")
+            if verbose and self.bus:
+                self.bus.push("status", {
+                    "type": "info",
+                    "text": "文件操作进行中，设备列表稍后自动刷新…"})
+            return None
+        try:
+            return self._poll_devices_locked(adb, verbose)
+        finally:
+            self.adb_io_lock.release()
+
+    def _poll_devices_locked(self, adb, verbose):
         """执行 `adb devices` / `adb devices -l`，带可疑结果重试与 server 自愈。
 
         返回原始输出文本；返回 None 表示本轮刷新失败（调用方应保留快照）。

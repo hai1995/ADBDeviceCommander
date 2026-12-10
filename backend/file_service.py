@@ -187,8 +187,12 @@ def _err_text(r, fallback="adb 返回失败（没有给出原因）"):
 
 
 class FileService:
-    def __init__(self, adb="adb"):
+    def __init__(self, adb="adb", io_lock=None):
         self.adb = adb
+        # 与设备轮询共享的 adb I/O 锁：文件 shell 与每 5 秒一次的 devices 轮询
+        # 不能同时压在一条 USB 链路上（部分车机 adbd 会因此断链）。RLock 让
+        # list_dir 持有外层锁时，内部 _shell 可以重入。
+        self._io_lock = io_lock
         # 正在进行的传输任务注册表：task_id -> {proc, cleanup}.
         # 供「中途取消」用：前端点取消 → controller → cancel(task_id) 杀掉 adb
         # 进程并清理半成本地文件，worker 随即结束并推 cancelled 事件。
@@ -256,8 +260,17 @@ class FileService:
     def _shell(self, serial, args, timeout=30):
         # adb 输出固定 UTF-8（中文文件名/内容），必须显式指定 encoding：
         # 中文 Windows 的默认编码是 cp936，不指定就会把 UTF-8 字节解成乱码。
-        return subprocess.run(  # noqa: PLW1510  失败不致命，调用方自行核对 returncode
-            [self.adb, "-s", serial, "shell"] + args, **adb_kwargs(timeout))
+        cmd = [self.adb, "-s", serial, "shell"] + args
+        if self._io_lock is None:
+            return subprocess.run(  # noqa: PLW1510  失败不致命，调用方自行核对 returncode
+                cmd, **adb_kwargs(timeout))
+        with self._io_lock:
+            return subprocess.run(  # noqa: PLW1510  失败不致命，调用方自行核对 returncode
+                cmd, **adb_kwargs(timeout))
+
+    def _io_guard(self):
+        """整个目录列表期间的 adb I/O 锁（无锁注入时退化为空上下文）。"""
+        return self._io_lock if self._io_lock is not None else contextlib.nullcontext()
 
     def _remote_file_size(self, serial, path):
         """查设备端文件当前字节数；查不到返回 None（调用方静默跳过）。
@@ -282,29 +295,32 @@ class FileService:
         返回 (entries, err)。entries 中每项含 name/perm/size/date/is_dir/is_link/target。
         """
         path = path or "/"
-        # 不加 --time-style=long-iso 等 GNU 扩展，兼容 Android Toybox / BusyBox / BSD
-        r = self._shell(serial, ["ls", "-la", shq(posix_join(path, "."))], timeout=20)
-        if r.returncode != 0:
-            return None, _err_text(r, "ls 失败")
-        items = parse_ls_output(r.stdout or "")
-        # 极少数设备 ls -la 输出被截断或异常导致解析为空：兜底 ls -l 再试一次。
-        # 但**明确是空目录**（只打了 `total 0`）时不兜底：文件页每次进入空目录
-        # 都要多等一个 adb 往返（100~300ms），而结果必然是空。
-        if not items and not _ls_says_empty(r.stdout):
-            r2 = self._shell(serial, ["ls", "-l", shq(posix_join(path, "."))], timeout=20)
-            if r2.returncode == 0:
-                items = parse_ls_output(r2.stdout or "")
-            # 两次都解析不出、且输出明显不是「空目录」的格式：这时的空列表会
-            # 被界面画成「空目录」，而目录里其实有东西（该 ROM 的列布局不同 /
-            # 输出被截断）。宁可报一句原因，也不要让用户以为文件没了。
-            if not items and not _ls_says_empty(r2.stdout):
-                lines = [ln for ln in (r2.stdout or "").splitlines() if ln.strip()]
-                return None, (f"无法解析目录输出（共 {len(lines):d} 行），未列出任何条目；该设备的 ls 格式可能与预期不同")
-        # 排掉 . 和 ..
-        items = [i for i in items if i["name"] not in (".", "..")]
-        self._mark_link_dirs(serial, path, items)
-        items.sort(key=lambda i: (not i["is_dir"], i["name"].lower()))
-        return items, None
+        # 整个列举（ls -la + 链接目录探测）期间持有 adb I/O 锁：轮询拿不到锁
+        # 会跳过本轮，避免 `ls` 与 `adb devices` 同时压在一条 USB 链路上。
+        with self._io_guard():
+            # 不加 --time-style=long-iso 等 GNU 扩展，兼容 Android Toybox / BusyBox / BSD
+            r = self._shell(serial, ["ls", "-la", shq(posix_join(path, "."))], timeout=20)
+            if r.returncode != 0:
+                return None, _err_text(r, "ls 失败")
+            items = parse_ls_output(r.stdout or "")
+            # 极少数设备 ls -la 输出被截断或异常导致解析为空：兜底 ls -l 再试一次。
+            # 但**明确是空目录**（只打了 `total 0`）时不兜底：文件页每次进入空目录
+            # 都要多等一个 adb 往返（100~300ms），而结果必然是空。
+            if not items and not _ls_says_empty(r.stdout):
+                r2 = self._shell(serial, ["ls", "-l", shq(posix_join(path, "."))], timeout=20)
+                if r2.returncode == 0:
+                    items = parse_ls_output(r2.stdout or "")
+                # 两次都解析不出、且输出明显不是「空目录」的格式：这时的空列表会
+                # 被界面画成「空目录」，而目录里其实有东西（该 ROM 的列布局不同 /
+                # 输出被截断）。宁可报一句原因，也不要让用户以为文件没了。
+                if not items and not _ls_says_empty(r2.stdout):
+                    lines = [ln for ln in (r2.stdout or "").splitlines() if ln.strip()]
+                    return None, (f"无法解析目录输出（共 {len(lines):d} 行），未列出任何条目；该设备的 ls 格式可能与预期不同")
+            # 排掉 . 和 ..
+            items = [i for i in items if i["name"] not in (".", "..")]
+            self._mark_link_dirs(serial, path, items)
+            items.sort(key=lambda i: (not i["is_dir"], i["name"].lower()))
+            return items, None
 
     def _mark_link_dirs(self, serial, path, items):
         """把「指向目录的符号链接」标成目录。

@@ -321,6 +321,15 @@ class FileMixin:
         return {"ok": True}
 
     def _do_file_list(self, serial, path, seq=None):
+        # 「重启ADB」的 taskkill / kill-server / start-server 期间绝不能发
+        # `adb shell ls`：前端会在设备重新出现时自动列目录，正好撞上 server
+        # 被杀/重启的窗口，日志表现为 `error: closed`，随后设备在 USB 重枚举
+        # 中彻底消失。等维护窗口结束再跑；等不到就放弃本次，等下一次事件补。
+        if not self.devices.wait_adb_idle(12.0):
+            if seq is not None and self._file_req.get(serial) != seq:
+                return
+            self._push_status("info", "ADB 服务正在重启，文件列表稍后自动恢复…")
+            return
         entries, err = self.file_svc.list_dir(serial, path)
         if seq is not None and self._file_req.get(serial) != seq:
             return          # 已有更新的一次列目录请求，丢弃这次迟到的结果

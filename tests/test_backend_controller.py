@@ -2558,6 +2558,27 @@ def test_file_list_uses_unique_key_so_navigation_is_not_dropped(monkeypatch):
     api.workers.shutdown(timeout=2.0)
 
 
+def test_file_list_waits_out_adb_maintenance(monkeypatch):
+    """重启ADB 期间前端自动列目录不得发 adb shell（会撞上 error: closed）。
+
+    现场：重启ADB 后设备重新出现，前端立刻自动列根目录；这次 `ls` 正好落在
+    taskkill / kill-server / start-server 的窗口里，随后设备从 adb 列表消失。
+    """
+    api = _make_api()
+    seen = []
+    monkeypatch.setattr(api.file_svc, "list_dir",
+                        lambda serial, path: (seen.append(path), ([], None))[1])
+    monkeypatch.setattr(api.devices, "wait_adb_idle",
+                        lambda timeout=12.0: False)
+    api.file_list("A1", "/")
+    assert wait_until(lambda: api._file_req.get("A1") == 1, timeout=2.0)
+    time.sleep(0.2)
+    assert seen == [], "维护窗口内不得执行 adb shell ls"
+    texts = [p.get("text", "") for p in _events_by_kind(api).get("status", [])]
+    assert any("ADB 服务正在重启" in t for t in texts), texts
+    api.workers.shutdown(timeout=2.0)
+
+
 def test_file_upload_removes_temp_file_when_upload_raises(monkeypatch):
     """上传抛异常（超时 / adb 消失）时临时文件仍必须被清理，且文件名不得逃出临时目录。"""
     import base64

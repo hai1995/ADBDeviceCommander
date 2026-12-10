@@ -866,6 +866,51 @@ def test_pause_adb_skips_polling(monkeypatch):
     assert calls and calls[0][:2] == ["adb", "devices"]
 
 
+def test_wait_adb_idle_blocks_until_maintenance_window_ends():
+    """文件列表等非 refresh 的 adb 调用要能等维护窗口结束，超时则明确放弃。"""
+    mgr = ds.DeviceManager(BackendBus())
+    mgr.pause_adb(0.25)
+    t0 = time.monotonic()
+    assert mgr.wait_adb_idle(2.0) is True
+    assert time.monotonic() - t0 >= 0.2, "应真的等窗口结束，而不是立刻放行"
+
+    mgr.pause_adb(30)
+    assert mgr.wait_adb_idle(0.15) is False, "窗口还没结束时必须返回 False"
+
+
+def test_poll_skips_while_file_io_lock_is_held(monkeypatch):
+    """文件 shell 正在跑时，轮询不得再发 `adb devices`（避免 USB 并发断链）。"""
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        return type("R", (), {"stdout": _adb_lines([]), "stderr": "",
+                              "returncode": 0})()
+
+    monkeypatch.setattr(ds.subprocess, "run", fake_run)
+    mgr = ds.DeviceManager(BackendBus())
+    # RLock 同线程可重入，必须用另一个线程持锁才能模拟「文件 shell 正在跑」。
+    held, release_ = threading.Event(), threading.Event()
+
+    def hold_lock():
+        with mgr.adb_io_lock:
+            held.set()
+            release_.wait(3.0)
+
+    holder = threading.Thread(target=hold_lock, daemon=True)
+    holder.start()
+    try:
+        assert held.wait(2.0)
+        assert mgr.refresh(adb="adb") is False
+        assert calls == [], "文件 I/O 持锁期间轮询必须跳过，而不是排队硬发"
+    finally:
+        release_.set()
+        holder.join(2.0)
+    # 锁释放后下一轮正常恢复
+    mgr.refresh(adb="adb")
+    assert calls and calls[0][:2] == ["adb", "devices"]
+
+
 def test_poll_devices_aborts_during_pause(monkeypatch):
     """窗口开始前在途的刷新：重试与自愈都必须中止，不能重新拉起 server。"""
     calls = []

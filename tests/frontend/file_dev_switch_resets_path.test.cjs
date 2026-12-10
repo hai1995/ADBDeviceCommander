@@ -69,6 +69,10 @@ const DEV_B = { kind: "devices", payload: { items: [{ serial: "B", ok: true, che
     ] } },
   ]);
   const doc = t.window.document;
+  // 新行为：只有真正切到「文件」页才列目录；启动/后台 devices 事件不再偷偷
+  // 发 adb shell（现场 USB 掉线的直接诱因，见 app.js renderFileDev 注释）。
+  doc.querySelector('.tab-btn[data-tab="files"]').click();
+  await sleep(80);
   const input = doc.getElementById("file-path");
   const listed = await waitFor(() => doc.querySelectorAll("#file-body tr").length === 2, 3000, "A 列出 2 行");
   ok(listed, "A 已列出 /data/local/tmp（2 行，实际 " + doc.querySelectorAll("#file-body tr").length + "）");
@@ -111,6 +115,15 @@ const DEV_B = { kind: "devices", payload: { items: [{ serial: "B", ok: true, che
   // 设备没变 -> 不应新发起 file_list（不重置路径）
   ok(callsRefresh.length === n1, "设备不变刷新未新发起 file_list（实际 +" + (callsRefresh.length - n1) + "）");
   ok(input.value === "/sdcard/DCIM", "刷新后浏览路径保持 /sdcard/DCIM（实际：" + input.value + "）");
+
+  console.log("\n[C] 不在文件页时设备变化不得在后台发 adb shell ls");
+  doc.querySelector('.tab-btn[data-tab="tools"]').click();
+  await sleep(80);
+  const n2 = t.calls.filter((c) => c.fn === "file_list").length;
+  t.push(DEV_A);   // 后台设备从 B 切回 A
+  await sleep(1200);   // 超过 800ms 防抖，确认不是「延迟了一点点」
+  const callsAway = t.calls.filter((c) => c.fn === "file_list");
+  ok(callsAway.length === n2, "文件页未激活时设备变化未发 file_list（实际 +" + (callsAway.length - n2) + "）");
 
   console.log("\n==============================================");
   console.log("结果：" + pass + " 通过 / " + fail + " 失败");
