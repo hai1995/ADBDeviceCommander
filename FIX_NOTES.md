@@ -11213,3 +11213,39 @@ match this client (Y); killing...` 恰好只出现在 stderr。用户只能看�
 
 新增 3 个用例：版本不一致只告警一次、目标不可用不得先 kill-server、失效回退项
 被跳过。全量 pytest 2096 passed / 1 skipped；pyflakes / ruff 全绿。本轮未改前端。
+
+---
+
+# 第 51 轮（投屏生命周期复审）
+
+本轮精读四个近期未复审的模块：`backend/scrcpy_service.py`、
+`backend/mirror_service.py`、`backend/audio_service.py`、
+`backend/controllers/commands.py`。前三个投屏/音频模块只确认了一处真实缺陷，
+其余逻辑（失败收尾、管道关闭、帧服务回环校验、导入归一化、工作区锁）未发现
+需要修改的问题。`DeviceAudioCapture` / `MicRecorder` 自 v36 全走 MF 后已退出
+录屏主链路，仅保留给测试与其它场景，不再改动。
+
+## 已修复
+
+### AUD-051-01：关窗恰好落在「摘 _spawning」与「登记 _procs」之间会留下孤儿 scrcpy 窗口（低）
+
+`ScrcpyLauncher._spawn` 的收尾分三段持锁：
+
+1. Popen 返回后把句柄登记进 `_spawning`（覆盖 `START_SETTLE_S` 观察窗口）；
+2. 观察结束后把 serial 从 `_spawning` 摘掉，并读一次 `_closing_serials`；
+3. 进程仍活着时登记进 `_procs` / `_logs`，本次启动才算成功。
+
+第 2 段与第 3 段之间**释放过锁**。`close_all()` 若恰好在这段窗口进来，它看到
+`_spawning` 已空、`_procs` 也还空，两路都收不到这个刚起的进程；随后第 3 段
+照常登记，于是用户关窗后仍有一个 scrcpy 窗口活着，继续占着该设备的 adb 输入
+（与 `_spawning` 状态机当初要杜绝的孤儿进程同类，只是窗口更窄）。
+
+修复：第 3 段持锁登记前**再复查一次** `_closing_serials`，命中则不登记、就地
+`terminate()` 刚起的进程并删除其日志，返回「程序正在关闭」。这样无论
+`close_all` 落在观察窗口内还是两次加锁之间，句柄都会被收走。
+
+## 验证
+
+新增 1 个用例：用一个包装锁在第 3 次加锁释放后插入 `close_all()`，确定性
+命中上述窗口，断言进程被 terminate、本次启动不计成功、日志不残留。全量
+pytest 2097 passed / 1 skipped；pyflakes / ruff 全绿。本轮未改前端。

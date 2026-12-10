@@ -317,8 +317,24 @@ class ScrcpyLauncher:
                 os.remove(long_path(log_path))
             return False, ("scrcpy 立即退出（退出码 {}）{}".format(rc, ("：" + msg) if msg else ""))
         with self._lock:
-            self._procs[serial] = p
-            self._logs[serial] = log_path
+            # 登记前**再查一次**关闭标记：close_all 可能恰好落在上面那次释放锁
+            # 之后、这里登记之前 —— 它看到 _spawning 已被摘掉、_procs 还是空的，
+            # 于是两路都没收走这个句柄。若这里不复查就登记，关窗后仍会留下一个
+            # 占着 adb 输入的孤儿 scrcpy 窗口（恰是 close_all 承诺要杜绝的情形）。
+            if serial in self._closing_serials:
+                closing = True
+            else:
+                self._procs[serial] = p
+                self._logs[serial] = log_path
+                closing = False
+        if closing:
+            with contextlib.suppress(Exception):
+                if p.poll() is None:
+                    p.terminate()
+            with contextlib.suppress(Exception):
+                if os.path.exists(long_path(log_path)):
+                    os.remove(long_path(log_path))
+            return False, "程序正在关闭"
         return True, ""
 
     # ---- 收尾 ----

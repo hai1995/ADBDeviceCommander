@@ -293,3 +293,47 @@ def test_close_all_during_settle_terminates_spawning(monkeypatch):
 
     assert procs[0].terminated is True, "观察窗口内关窗必须 terminate 刚起的进程"
     assert done and done[0]["started"] == [], "关窗后该启动不该被算作成功"
+
+
+def test_close_all_races_spawn_registration(fast, monkeypatch, tmp_path):
+    """关窗恰好落在「摘掉 _spawning」之后、「登记 _procs」之前，也不能留孤儿。
+
+    回归：_spawn 在观察窗口结束后先把 serial 从 _spawning 摘掉并读一次关闭标记，
+    然后**释放锁**、再重新加锁登记 _procs。close_all 若在这两次加锁之间进来，
+    它既看不到 _spawning（已摘）、也看不到 _procs（还没登记），这个刚起的 scrcpy
+    进程就两边都没收走 —— 关窗后继续占着 adb 输入。登记前必须再复查一次关闭
+    标记并就地 terminate。
+    """
+    monkeypatch.setattr(svc.tempfile, "gettempdir", lambda: str(tmp_path))
+    procs = fast()
+    L = svc.ScrcpyLauncher()
+    inner = L._lock
+    fired = []
+
+    class _HookLock:
+        """在第 3 次加锁释放后插入一次 close_all（正是目标时间窗）。"""
+
+        def __init__(self):
+            self.count = 0
+
+        def __enter__(self):
+            inner.acquire()
+            self.count += 1
+            return self
+
+        def __exit__(self, *exc):
+            n = self.count
+            inner.release()
+            if n == 3 and not fired:
+                fired.append(True)
+                L.close_all()
+            return False
+
+    L._lock = _HookLock()
+    res = L.launch(["A1"], "/fake/scrcpy")
+
+    assert fired, "测试没插进目标时机"
+    assert procs[0].terminated is True, "登记竞态窗口内关窗必须 terminate 刚起的进程"
+    assert res["started"] == [] and res["failed"], "关窗后该启动不能算成功"
+    assert "程序正在关闭" in res["failed"][0][1]
+    assert os.listdir(str(tmp_path)) == [], "终止后不应遗留 scrcpy 日志"
