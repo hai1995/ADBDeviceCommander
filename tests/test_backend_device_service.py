@@ -638,6 +638,62 @@ def test_model_backfill_does_not_announce_state_change(monkeypatch):
     dev_ev = next(e for e in events if e["kind"] == "devices")
     # 仍要重渲染（界面上那台设备的型号要从空补成 Pixel）
     assert dev_ev["payload"]["stat_changed"] == ["A1"]
+
+
+def test_routine_poll_uses_lightweight_devices_and_keeps_model(monkeypatch):
+    """日常轮询不带 -l（避免每 5 秒碰一次设备属性），型号由快照缓存补全。
+
+    现场差异：PowerShell 里只跑 `adb devices` 时设备稳定两分钟，程序一开
+    （每 5 秒 `adb devices -l`）没多久就掉线。轻量轮询把日常 USB 属性查询
+    降为 0，只在首次 / 手动 / 新设备 / 5 分钟周期补型号。
+    """
+    bus = BackendBus()
+    mgr = ds.DeviceManager(bus)
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        text = (_adb_lines([("A1", "device", "Pixel")])
+                if "-l" in cmd else "List of devices attached\nA1\tdevice\n")
+        return type("R", (), {"stdout": text, "stderr": "", "returncode": 0})()
+
+    monkeypatch.setattr(ds.subprocess, "run", fake_run)
+    assert mgr.refresh("adb", verbose=False) is True
+    assert calls[0] == ["adb", "devices", "-l"], "首轮必须补型号"
+    bus.take()
+    assert mgr.refresh("adb", verbose=False) is False
+    assert calls[-1] == ["adb", "devices"], "日常轮询不得再带 -l"
+    assert mgr.get_items()[0]["model"] == "Pixel", "轻量轮询不能把型号清空"
+
+
+def test_new_device_forces_one_full_poll_to_backfill_model(monkeypatch):
+    """新设备接入后的下一轮补一次 -l 取型号，之后继续轻量轮询。"""
+    bus = BackendBus()
+    mgr = ds.DeviceManager(bus)
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        if "-l" in cmd:
+            if len([c for c in calls if "-l" in c]) == 1:
+                text = _adb_lines([("A1", "device", "Pixel")])
+            else:
+                text = _adb_lines([("A1", "device", "Pixel"),
+                                   ("B2", "device", "X10")])
+        else:
+            text = "List of devices attached\nA1\tdevice\nB2\tdevice\n"
+        return type("R", (), {"stdout": text, "stderr": "", "returncode": 0})()
+
+    monkeypatch.setattr(ds.subprocess, "run", fake_run)
+    mgr.refresh("adb", verbose=False)      # 首轮完整：只有 A1
+    bus.take()
+    mgr.refresh("adb", verbose=False)      # 轻量：发现 B2
+    bus.take()
+    assert mgr._force_long_next is True
+    mgr.refresh("adb", verbose=False)      # 自动补 -l
+    assert calls[-1] == ["adb", "devices", "-l"]
+    models = {i["serial"]: i["model"] for i in mgr.get_items()}
+    assert models == {"A1": "Pixel", "B2": "X10"}
     assert mgr.device_model.get("A1") == "Pixel"
 
 

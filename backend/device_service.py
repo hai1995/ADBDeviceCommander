@@ -38,6 +38,7 @@ from core import runtime_log as _rlog
 from core.constants import (
     ABSENT_STATE,
     ADB_MAINTENANCE_QUIET_S,
+    DEVICE_LONG_POLL_EVERY_S,
     DEVICE_POLL_TIMEOUT,
     DEVICE_RETRY_GAP_S,
     DEVICE_RETRY_MAX,
@@ -129,6 +130,11 @@ class DeviceManager:
         self._fail_streak = 0      # 连续刷新失败次数（驱动 start-server 自愈）
         self._heal_pending = False # 本次连续失败是否已尝试过自愈（只试一次）
         self._last_fail_notice = 0.0   # 上次失败播报时间戳（限频用）
+        # 轻量轮询 / 完整轮询的调度状态（见 core.constants.DEVICE_LONG_POLL_EVERY_S）：
+        # _last_long_poll 记录上次成功执行 `adb devices -l` 的 monotonic 时刻；
+        # _force_long_next 在新设备接入时置位，让下一轮补一次型号。
+        self._last_long_poll = 0.0
+        self._force_long_next = False
         # 版本不一致提示只播一次：每 5s 刷屏没有意义，用户看到一次就够去统一 adb。
         self._version_mismatch_warned = False
         # 长连接会话守卫：返回 True 表示此刻有录屏 / 落盘抓取等长连接在跑，
@@ -219,6 +225,13 @@ class DeviceManager:
             if raw is None:
                 return False        # 失败：保留上一轮快照，不广播、不清空
             devices = parse_devices(raw)
+            # 轻量轮询（不带 -l）拿不到型号：用上一轮快照补全，避免每 5 秒
+            # 把 model 清空一次，触发 model_changed → 前端整表重建。型号只在
+            # 完整轮询（首次 / 手动 / 新设备 / 每 5 分钟）时真正刷新。
+            with self._lock:
+                prev_models = dict(self.device_model)
+            devices = [(s, st, m or prev_models.get(s, ""))
+                       for s, st, m in devices]
             # 读旧快照 + 规划 + 写新快照 + 广播必须原子化，与 toggle 等互斥
             with self._lock:
                 self._had_devices = bool(devices)
@@ -357,9 +370,14 @@ class DeviceManager:
     # 防误报断连：轮询 + 重试 + 自愈（I/O 均在锁外执行）
     # ------------------------------------------------------------------
     def _poll_devices(self, adb, verbose):
-        """执行 `adb devices -l`，带可疑结果重试与 server 自愈。
+        """执行 `adb devices` / `adb devices -l`，带可疑结果重试与 server 自愈。
 
         返回原始输出文本；返回 None 表示本轮刷新失败（调用方应保留快照）。
+
+        **轻量轮询**：日常每 5 秒只跑不带 ``-l`` 的 ``adb devices``——server 直接
+        回传 transport 状态，不逐台向设备读取型号等属性。完整 ``-l`` 仅在首次
+        加载、手动刷新、发现新设备后的下一轮、以及每
+        ``DEVICE_LONG_POLL_EVERY_S`` 秒补一次型号时执行（见 core.constants）。
         """
         # 连续失败达到阈值：先尝试拉起 adb server 再轮询。server 被其他工具
         # 杀掉后，不自愈则之后每次调用都会立刻失败，只能等用户手动干预。
@@ -368,6 +386,13 @@ class DeviceManager:
         with self._lock:
             heal_now = (self._fail_streak >= DEVICE_SERVER_HEAL_AFTER
                         and not self._heal_pending)
+            want_long = bool(
+                verbose
+                or self._force_long_next
+                or not self._polled_once
+                or self._last_long_poll <= 0
+                or (time.monotonic() - self._last_long_poll
+                    >= DEVICE_LONG_POLL_EVERY_S))
         if heal_now and self.adb_paused():
             # 维护窗口内绝不自愈：start-server 会与命令里的 kill/start 抢 server。
             heal_now = False
@@ -411,8 +436,9 @@ class DeviceManager:
             if attempt:
                 time.sleep(DEVICE_RETRY_GAP_S)
             try:
+                cmd = [adb, "devices"] + (["-l"] if want_long else [])
                 out = subprocess.run(  # noqa: PLW1510  失败不致命，调用方自行核对 returncode
-                    [adb, "devices", "-l"], **adb_kwargs(DEVICE_POLL_TIMEOUT))
+                    cmd, **adb_kwargs(DEVICE_POLL_TIMEOUT))
                 raw = out.stdout or ""
                 rc = getattr(out, "returncode", 0)
                 stderr_text = getattr(out, "stderr", "") or ""
@@ -438,9 +464,7 @@ class DeviceManager:
             if raw is not None:
                 if parsed_now or not had:
                     # 正常结果：解析出设备，或本来就没有设备（首刷 / 确实全拔了）
-                    with self._lock:
-                        self._fail_streak = 0
-                        self._heal_pending = False
+                    self._note_poll_success(raw, want_long)
                     return raw
                 # 可疑：上一轮还有设备，这次一个都没有——adb server 重启 /
                 # USB 重枚举的典型瞬间表现。记下这次「成功但为空」，继续重试。
@@ -456,9 +480,7 @@ class DeviceManager:
             # 最后一次尝试成功返回了空列表：接受「设备确实都不在了」的事实，
             # 交由 plan_devices 走宽限流程（置灰保留勾选，超宽限才遗忘），
             # 与「真拔线」同路径，不误报为刷新失败。
-            with self._lock:
-                self._fail_streak = 0
-                self._heal_pending = False
+            self._note_poll_success(confirmed_empty, want_long)
             return confirmed_empty
         # 整轮尝试都以失败告终（含「最后一次失败」）：保留上一轮快照
         # （不清空、不播 gone），按限频提示。
@@ -474,6 +496,27 @@ class DeviceManager:
                     "type": "warn",
                     "text": self._fail_text(last_err, had)})
         return None
+
+    def _note_poll_success(self, raw, want_long):
+        """一轮轮询成功后的状态维护（失败计数清零 + 下次是否补完整型号）。
+
+        轻量轮询拿不到型号：只要出现**此前没见过**的序列号，就把下一轮标记为
+        完整轮询（``-l``），让新设备在 5 秒内补上型号，而不是等 5 分钟周期。
+        已缓存过型号的设备不再反复触发 ``-l``，避免又把 USB 属性查询打成每 5
+        秒一次。
+        """
+        now = time.monotonic()
+        with self._lock:
+            self._fail_streak = 0
+            self._heal_pending = False
+            if want_long:
+                self._last_long_poll = now
+                self._force_long_next = False
+            elif any(s not in self.device_model
+                     for s, _st, _m in parse_devices(raw)):
+                self._force_long_next = True
+        if want_long:
+            _rlog.event("device", "poll_long", level="DEBUG", reason="full")
 
     @staticmethod
     def _fail_text(err, had_devices):

@@ -32,6 +32,14 @@ ABSENT_STATE = "reconnecting"
 # adb devices 单次轮询超时（秒）。轮询间隔仅 5s，超时不宜太长，否则一次卡死
 # 会占满后续多个轮询周期（_busy 互斥虽防叠加，但用户侧感知为「列表长时间不动」）。
 DEVICE_POLL_TIMEOUT = 10
+# 「带型号」的完整轮询间隔（秒）。`adb devices -l` 会让 adb server 逐台读取
+# 设备属性（型号 / product / device，老设备还会走一次 shell 查询）；在部分车机
+# 或劣质 USB 链路上，每 5 秒一次的设备属性查询足以把本已脆弱的 transport 拖挂
+# —— 现场现象正是「PowerShell 里只跑 `adb devices` 监测两分钟不掉，程序一开
+# 没多久就掉线」。因此日常轮询改走不带 -l 的轻量查询（server 只回传 transport
+# 状态，不再逐台碰设备），只有首次加载、手动刷新、新设备接入和每隔本值秒数
+# 才补一次完整查询刷新型号。
+DEVICE_LONG_POLL_EVERY_S = 300.0
 # adb devices 结果可疑时的重试次数：本次解析结果为空、但上一轮还有已知设备时，
 # 立即原样重试（间隔 DEVICE_RETRY_GAP_S 秒）。adb server 被其他工具（Android
 # Studio / 另一份 adb 客户端）重启的瞬间，首次调用常返回空列表或超时。
