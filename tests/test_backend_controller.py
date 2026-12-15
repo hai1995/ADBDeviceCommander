@@ -535,7 +535,7 @@ def test_single_device_omits_serial_injection(monkeypatch):
 
     判定口径是「全部可用设备数」而非勾选数——把 B2 置为 unusable，只留 A1。
     """
-    patch_ctrl(monkeypatch, "root_state", lambda adb, serial: False)
+    patch_ctrl(monkeypatch, "root_state", lambda adb, serial, log=None: False)
     api = _make_api()
     # 只留 A1 一台可用设备
     api.devices.device_state = {"A1": "device", "B2": "unauthorized",
@@ -553,7 +553,7 @@ def test_multiple_available_devices_keep_serial_even_if_one_checked(monkeypatch)
     否则 adb 报 "more than one device/emulator"——这是省略 -s 判定的关键边界：
     不能用「勾选数==1」当单设备，否则多设备场景命令全废。
     """
-    patch_ctrl(monkeypatch, "root_state", lambda adb, serial: False)
+    patch_ctrl(monkeypatch, "root_state", lambda adb, serial, log=None: False)
     api = _make_api()   # A1、B2 都可用，只有 A1 勾选
     assert api.run_custom("adb shell date") == {"ok": True}
     assert wait_until(lambda: len(api.session.calls) >= 1)
@@ -563,7 +563,7 @@ def test_multiple_available_devices_keep_serial_even_if_one_checked(monkeypatch)
 
 def test_single_device_omits_serial_in_quick_command(monkeypatch):
     """快捷指令（非自定义）同样遵循单设备省略 -s 的规则。"""
-    patch_ctrl(monkeypatch, "root_state", lambda adb, serial: False)
+    patch_ctrl(monkeypatch, "root_state", lambda adb, serial, log=None: False)
     api = _make_api()
     api.devices.device_state = {"A1": "device", "B2": "offline",
                                 "C3": "unauthorized"}
@@ -676,7 +676,7 @@ def test_get_manual_returns_bundled_text():
 # （关键回归：原先透传到单 adb 会话，多设备下会报 "more than one device"）
 # ---------------------------------------------------------------------------
 def test_run_custom_injects_serial_for_single_device(monkeypatch):
-    patch_ctrl(monkeypatch, "root_state", lambda adb, serial: False)
+    patch_ctrl(monkeypatch, "root_state", lambda adb, serial, log=None: False)
     api = _make_api()
     assert api.run_custom("adb root") == {"ok": True}
     assert wait_until(lambda: len(api.session.calls) >= 1)
@@ -706,7 +706,7 @@ def _run_and_settle(api):
 
 def test_root_skipped_when_already_root(monkeypatch):
     """设备已 root：重复 `adb root` 只是无谓重启 adbd，直接跳过。"""
-    patch_ctrl(monkeypatch, "root_state", lambda adb, serial: True)
+    patch_ctrl(monkeypatch, "root_state", lambda adb, serial, log=None: True)
     api = _make_api()
     assert api.run_custom("adb root") == {"ok": True}
     _run_and_settle(api)
@@ -724,7 +724,7 @@ def test_root_skipped_when_already_root(monkeypatch):
 
 def test_unroot_skipped_when_not_root(monkeypatch):
     """设备未 root：`adb unroot` 同样是无谓重启，跳过（方向对称）。"""
-    patch_ctrl(monkeypatch, "root_state", lambda adb, serial: False)
+    patch_ctrl(monkeypatch, "root_state", lambda adb, serial, log=None: False)
     api = _make_api()
     assert api.run_custom("adb unroot") == {"ok": True}
     _run_and_settle(api)
@@ -741,7 +741,7 @@ def test_unroot_skipped_when_not_root(monkeypatch):
 
 def test_root_executes_when_needed_and_idle(monkeypatch):
     """未 root、无进行中任务：正常下发（保护不能把正常需求挡死）。"""
-    patch_ctrl(monkeypatch, "root_state", lambda adb, serial: False)
+    patch_ctrl(monkeypatch, "root_state", lambda adb, serial, log=None: False)
     api = _make_api()
     assert api.run_custom("adb root") == {"ok": True}
     assert wait_until(lambda: len(api.session.calls) >= 1)
@@ -751,7 +751,7 @@ def test_root_executes_when_needed_and_idle(monkeypatch):
 def test_root_skipped_while_recording(monkeypatch):
     """未 root 但正在录屏：跳过并说明——执行会重启 adbd 杀掉 screenrecord，
     视频缺 moov 头、不完整（使用说明「录屏被中断」条就是这个坑）。"""
-    patch_ctrl(monkeypatch, "root_state", lambda adb, serial: False)
+    patch_ctrl(monkeypatch, "root_state", lambda adb, serial, log=None: False)
     api = _make_api()
     api.video = _FakeVideoRec(recording={"A1"})
     assert api.run_custom("adb root") == {"ok": True}
@@ -767,7 +767,7 @@ def test_root_skipped_while_recording(monkeypatch):
 
 def test_root_skipped_while_logcat_capturing(monkeypatch):
     """logcat 抓取同样会随 adbd 重启断掉：也要拦。"""
-    patch_ctrl(monkeypatch, "root_state", lambda adb, serial: False)
+    patch_ctrl(monkeypatch, "root_state", lambda adb, serial, log=None: False)
     api = _make_api()
     api.logcat_capture.is_running = lambda s: True
     assert api.run_custom("adb root") == {"ok": True}
@@ -780,7 +780,7 @@ def test_root_skipped_while_logcat_capturing(monkeypatch):
 
 def test_root_guard_is_per_device(monkeypatch):
     """多设备：只拦「有进行中任务」的那台，其余正常下发。"""
-    patch_ctrl(monkeypatch, "root_state", lambda adb, serial: False)
+    patch_ctrl(monkeypatch, "root_state", lambda adb, serial, log=None: False)
     api = _make_api()
     api.devices.device_checked = {"A1": True, "B2": True, "C3": False}
     api.video = _FakeVideoRec(recording={"A1"})     # 只有 A1 在录屏
@@ -793,7 +793,7 @@ def test_root_guard_is_per_device(monkeypatch):
 
 def test_compound_root_command_skipped_while_recording(monkeypatch):
     """复合命令（adb root && adb shell xx）无法只跳过其中一段：整条跳过。"""
-    patch_ctrl(monkeypatch, "root_state", lambda adb, serial: False)
+    patch_ctrl(monkeypatch, "root_state", lambda adb, serial, log=None: False)
     api = _make_api()
     api.video = _FakeVideoRec(recording={"A1"})
     assert api.run_custom("adb root && adb shell id") == {"ok": True}
@@ -803,7 +803,7 @@ def test_compound_root_command_skipped_while_recording(monkeypatch):
 
 def test_root_mention_in_quotes_is_not_guarded(monkeypatch):
     """引号内仅「提到」adb root（提交信息 / 回显）不下发，不应被拦。"""
-    patch_ctrl(monkeypatch, "root_state", lambda adb, serial: True)
+    patch_ctrl(monkeypatch, "root_state", lambda adb, serial, log=None: True)
     api = _make_api()
     assert api.run_custom('git commit -m "adb root 修复"') == {"ok": True}
     assert wait_until(lambda: len(api.session.calls) >= 1)
@@ -4570,26 +4570,61 @@ def test_open_save_dir_reports_real_reason(tmp_path):
     assert any("无法创建" in t for t in texts), texts
     assert not any("目录不存在" in t for t in texts), texts
 
-def test_unroot_executes_when_root_state_unknown(monkeypatch):
-    """无法确认 root 状态时不能猜成「未 root」：`adb unroot` 会被静默跳过。
+def test_root_switch_skipped_when_state_unknown(monkeypatch):
+    """无法确认 root 状态时**不下发** root 切换，并给出手动入口。
 
-    回归：`device_is_root` 探测失败返回 False，与「确认未 root」混成一个值。
-    用户明明 root 了要 unroot，却被判成「已在目标状态」直接跳过，界面还说
-    「设备已未 root」—— 指令没执行，结论还是反的。现在无法确认时放行并说明。
+    现场（runtime-2026-12-15 14:07:44）：探针没拿到 id/whoami 输出 → 下发
+    `adb root` → 设备 1 秒后从 adb 列表消失（adbd 重启）。用户原话
+    「一执行 adb root 他就掉线了」。拿一次也许本来就多余的切换去赌链路断掉
+    是错的：跳过、说明、并告诉用户确需切换就在指令台手动执行。
     """
-    patch_ctrl(monkeypatch, "root_state", lambda adb, serial: None)
+    patch_ctrl(monkeypatch, "root_state", lambda adb, serial, log=None: None)
     api = _make_api()
-    assert api.run_custom("adb unroot") == {"ok": True}
-    assert wait_until(lambda: len(api.session.calls) >= 1)
-    assert api.session.calls[0]["script"] == "adb -s A1 unroot"
-    texts = [p["text"] for p in _events_by_kind(api).get("status", [])]
-    assert any("无法确认" in t for t in texts), texts
+    assert api.run_custom("adb root") == {"ok": True}
     _run_and_settle(api)
+    assert api.session.calls == [], "状态未知时不得下发 root 切换"
+    texts = [p["text"] for p in _events_by_kind(api).get("status", [])]
+    assert any("无法确认" in t and "指令台" in t for t in texts), texts
+    assert not any("adb_root_restart" in t for t in texts)
+
+
+def test_root_probe_failure_is_logged_with_reason(monkeypatch):
+    """探针失败要留可定位的原因（超时 / rc / stderr），否则线上只能靠猜。"""
+    import core.rootguard as rg
+
+    def boom(cmd, **kw):
+        raise OSError("adb server 没了")
+
+    monkeypatch.setattr(rg.subprocess, "run", boom)
+    seen = []
+    assert rg.root_state("adb", "A1", log=seen.append) is None
+    assert seen and "adb server 没了" in seen[0], seen
+
+
+def test_root_state_retries_once_after_timeout(monkeypatch):
+    """第一轮超时不能直接判「无法确认」：冷链接第二轮常常就通了。
+
+    超时即放弃会把「已 root」误报成未知 → 调用方下发 `adb root` → 掉线。
+    """
+    import core.rootguard as rg
+
+    calls = []
+
+    def flaky(cmd, **kw):
+        calls.append(list(cmd))
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired(cmd, kw.get("timeout", 0))
+        return type("R", (), {"returncode": 0, "stdout": "0\n", "stderr": ""})()
+
+    monkeypatch.setattr(rg.subprocess, "run", flaky)
+    monkeypatch.setattr(rg.time, "sleep", lambda s: None)
+    assert rg.root_state("adb", "A1") is True
+    assert len(calls) == 2, "第一轮超时后必须重试一轮"
 
 
 def test_unknown_root_state_still_blocked_while_recording(monkeypatch):
     """状态未知不代表可以打断录屏：有进行中任务时仍要拦。"""
-    patch_ctrl(monkeypatch, "root_state", lambda adb, serial: None)
+    patch_ctrl(monkeypatch, "root_state", lambda adb, serial, log=None: None)
     api = _make_api()
     api.video = _FakeVideoRec(recording={"A1"})
     assert api.run_custom("adb unroot") == {"ok": True}
@@ -5550,7 +5585,7 @@ def test_restart_adb_sequence_pauses_device_polling():
 # ---------------------------------------------------------------------------
 def _lock_probe_api(monkeypatch, observed):
     """构造一个能在 run() 里探测「adb I/O 锁是否被别的线程持有」的 WebApi。"""
-    patch_ctrl(monkeypatch, "root_state", lambda adb, serial: False)
+    patch_ctrl(monkeypatch, "root_state", lambda adb, serial, log=None: False)
     holder = {}
 
     class _Probe(FakeSession):
@@ -5607,7 +5642,7 @@ def test_command_waits_and_tells_user_when_device_io_busy(monkeypatch):
 
     不提示的话，用户点了「执行」只看到界面没动静，会以为程序卡死并反复点。
     """
-    patch_ctrl(monkeypatch, "root_state", lambda adb, serial: False)
+    patch_ctrl(monkeypatch, "root_state", lambda adb, serial, log=None: False)
     api = _make_api()
     api.devices.device_state = {"A1": "device"}
     api.devices.device_checked = {"A1": True}
@@ -5648,7 +5683,7 @@ def test_root_switch_registers_expected_adbd_restart(monkeypatch):
     不登记的话，adbd 重启让设备从列表消失 15 秒即被判定「已断开（已移除）」，
     勾选一并遗忘 —— 正是用户看到的「一执行 adb root 设备就掉了」。
     """
-    patch_ctrl(monkeypatch, "root_state", lambda adb, serial: False)
+    patch_ctrl(monkeypatch, "root_state", lambda adb, serial, log=None: False)
     api = _make_api()
     api.devices.device_state = {"A1": "device"}
     api.devices.device_checked = {"A1": True}
@@ -5667,7 +5702,7 @@ def test_root_switch_registers_expected_adbd_restart(monkeypatch):
 
 def test_root_switch_not_dispatched_does_not_register_restart(monkeypatch):
     """已在目标状态（已 root，又点一次 root）→ 跳过，不登记任何重启预期。"""
-    patch_ctrl(monkeypatch, "root_state", lambda adb, serial: True)
+    patch_ctrl(monkeypatch, "root_state", lambda adb, serial, log=None: True)
     api = _make_api()
     api.devices.device_state = {"A1": "device"}
     api.devices.device_checked = {"A1": True}

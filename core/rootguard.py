@@ -20,6 +20,7 @@ moov 头、播不了，logcat 监控 / 抓取、文件操作一并中断。而�
 """
 import re
 import subprocess
+import time
 
 from core.constants import adb_kwargs
 
@@ -34,6 +35,16 @@ from core.constants import adb_kwargs
 # 的序列号加引号）：只认 \S+ 时，`adb -s 'x y' root` 只能匹配到引号里的前半截，
 # 整条 root 切换就认不出来 —— 保护被静默绕过，用户明明在切 root，程序却当普通
 # 命令放行，录屏被 adbd 重启掐掉时连一句提示都没有。
+# 单次探针超时（秒）。8 秒对车机不够：冷链接上第一次 `adb shell` 要等 adbd
+# fork 出 shell，系统负载高时十几秒才回话。超时的代价不是「多等几秒」，而是把
+# 已 root 误报成「无法确认」，进而让调用方下发一次注定重启 adbd 的 `adb root`
+# —— 设备当场掉线。现场日志（runtime-2026-12-15 14:07:44）：探针无输出 →
+# `adb root` 退出码 1 → 1 秒后 `device.absent`。
+_ROOT_PROBE_TIMEOUT_S = 15.0
+# 探针整体重试：连接刚建立 / 设备端着忙时第一轮常常彻底没回话，重试一轮往往就通了。
+_ROOT_PROBE_TRIES = 2
+_ROOT_PROBE_GAP_S = 1.0
+
 _ROOT_SWITCH_RE = re.compile(
     r"(?<![A-Za-z0-9_\"'$])adb(?:\.exe)?"
     r"(?:\s+-s\s+(?:'[^']*'|\"[^\"]*\"|\S+))?\s+(root|unroot)\b",
@@ -47,7 +58,7 @@ def root_intent(cmd):
     return m.group(1).lower() if m else None
 
 
-def root_state(adb, serial, timeout=8):
+def root_state(adb, serial, timeout=None, log=None):
     """设备当前 root 状态：True / False / **None（无法确认）**。
 
     判定：`adb shell id -u` 输出 0 即 root（shell 用户是 2000 之类）；
@@ -56,29 +67,57 @@ def root_state(adb, serial, timeout=8):
     None 与 False 必须分开：探测失败（adb 瞬断 / 设备忙 / 两个命令都没有）
     **不等于**「设备没有 root」。调用方把 None 当 False 时，`adb unroot` 会被
     判成「已在目标状态」而跳过 —— 用户明明 root 了却 unroot 不掉，界面还给
-    一句「设备已未 root」，方向完全相反。无法确认时应放行指令（并说明），
-    由用户自己决定要不要切换。
+    一句「设备已未 root」，方向完全相反。
+
+    超时不能给得太紧（见 `_ROOT_PROBE_TIMEOUT_S`）：车机冷链接上第一次
+    `adb shell` 要等 adbd fork 出 shell，8 秒常常不够。超时的代价不是「多等
+    几秒」，而是把**已 root** 误报成「无法确认」，进而让调用方下发一次注定
+    重启 adbd 的 `adb root`——设备当场掉线（现场日志：探针无输出 →
+    `adb root` 退出码 1 → 1 秒后 `device.absent`）。
+
+    log：可选回调，探测失败时收到一句可定位的原因（超时 / rc / stderr），
+    由调用方写进运行日志——否则线上只能看到「adb 未返回 id/whoami 输出」，
+    分不清是超时、`error: closed` 还是 adb 根本没起来。
     """
-    for args in (["id", "-u"], ["whoami"]):
-        try:
-            r = subprocess.run([adb, "-s", serial, "shell"] + args,  # noqa: PLW1510  失败不致命，调用方自行核对 returncode
-                               **adb_kwargs(timeout))
-        except Exception:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
-            return None
-        out = (r.stdout or "").strip()
-        if r.returncode != 0 or not out:
-            continue
-        first = out.splitlines()[0].strip().lower()
-        if args[0] == "id":
-            token = first.split()[0] if first else ""
-            if token.isdigit():
-                return int(token) == 0
-            # 输出非空但不是纯数字（个别 ROM 把 id 换成了别名，打印
-            # `uid=0(root) ...` 之类）：**认不出**，退到 whoami 再试。
-            # 绝不能在这里返回 False —— False 的语义是「确认未 root」，
-            # 会让 `adb unroot` 被判成「已在目标状态」而跳过，方向恰好相反。
-            continue
-        return "root" in first
+    budget = _ROOT_PROBE_TIMEOUT_S if timeout is None else float(timeout)
+    detail = "adb shell 没有输出"
+    for attempt in range(_ROOT_PROBE_TRIES):
+        retry = False
+        for args in (["id", "-u"], ["whoami"]):
+            label = "shell " + " ".join(args)
+            try:
+                r = subprocess.run([adb, "-s", serial, "shell"] + args,  # noqa: PLW1510  失败不致命，调用方自行核对 returncode
+                                   **adb_kwargs(budget))
+            except subprocess.TimeoutExpired:
+                detail = "{} 超时（{}s）".format(label, budget)
+                retry = True
+                if attempt + 1 < _ROOT_PROBE_TRIES:
+                    time.sleep(_ROOT_PROBE_GAP_S)
+                break
+            except Exception as exc:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
+                detail = "{} 失败：{}: {}".format(label, type(exc).__name__, exc)
+                retry = True
+                break
+            out = (r.stdout or "").strip()
+            if r.returncode != 0 or not out:
+                detail = "{} rc={} out={!r} err={!r}".format(
+                    label, r.returncode, out[:60], (r.stderr or "").strip()[:120])
+                continue
+            first = out.splitlines()[0].strip().lower()
+            if args[0] == "id":
+                token = first.split()[0] if first else ""
+                if token.isdigit():
+                    return int(token) == 0
+                # 输出非空但不是纯数字（个别 ROM 把 id 换成了别名，打印
+                # `uid=0(root) ...` 之类）：**认不出**，退到 whoami 再试。
+                # 绝不能在这里返回 False —— False 的语义是「确认未 root」，
+                # 会让 `adb unroot` 被判成「已在目标状态」而跳过，方向恰好相反。
+                continue
+            return "root" in first
+        if not retry:
+            break
+    if log is not None:
+        log(detail)
     return None
 
 

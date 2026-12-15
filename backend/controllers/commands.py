@@ -25,6 +25,7 @@ from backend.controller import (
     uuid,
 )
 from core import path_complete
+from core import runtime_log as _rlog
 from core.commands import ensure_unique_ids
 from core.constants import is_usable
 from core.longpath import long_path, path_isdir
@@ -747,22 +748,16 @@ class CommandMixin:
         if not serial:
             return False
         adb = self.state.adb_path or "adb"
+        # 探针可能要十几秒（车机冷链接上第一次 shell 要等 adbd fork）——这期间
+        # 一句都不说，用户看到的就是「点了没反应」，只会反复点。
+        self._ws_status("info", "» 正在确认设备 {} 的 root 状态…".format(serial))
         try:
-            rooted = root_state(adb, serial)
+            rooted = root_state(adb, serial, log=lambda d: _rlog.event(
+                "adb", "root_probe_failed", level="WARN", serial=serial, detail=d))
         except Exception:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
             rooted = None
-        # 无法确认（adb 瞬断 / 设备忙 / 该 ROM 没有 id 与 whoami）时**不能猜**：
-        # 猜成「未 root」会让 `adb unroot` 被判成「已在目标状态」直接跳过 ——
-        # 用户明明 root 了却 unroot 不掉，界面还告诉他「已未 root」，方向反了。
-        # 这时放行指令并说明，是否切换交给用户判断；「有进行中任务则拦」的
-        # 保护照常生效（状态未知不代表可以打断录屏）。
-        if rooted is None:
-            self._ws_status(
-                "warn",
-                "⚠ 无法确认设备 {} 当前是否 root（adb 未返回 id/whoami 输出），"
-                "已按指令下发 `{}`；若它已在目标状态，这次切换只会重启 adbd。".format(serial, cmd.strip()))
         # 已在目标状态：切换是零收益的无谓重启
-        elif (intent == "root") == bool(rooted):
+        if rooted is not None and (intent == "root") == bool(rooted):
             state_cn = "处于 root" if rooted else "未 root"
             # 用户反馈：再点一次 root 时「没有任何反应」——旧的 info 级 status
             # 只写底部状态栏日志，用户盯着命令输出区根本看不到，误以为没执行。
@@ -774,7 +769,8 @@ class CommandMixin:
             self._ws_toast("warn", "⚠ " + tip)
             self._push_console("warn", "⚠ " + tip)
             return True
-        # 状态确实要变：该设备有进行中的任务则跳过（任务会随 adbd 重启全断）
+        # 状态确实要变（或还不知道）：该设备有进行中的任务则跳过 —— 状态未知
+        # 不代表可以打断录屏。
         busy = self._device_busy_tasks(serial)
         if busy:
             self._ws_toast(
@@ -782,6 +778,19 @@ class CommandMixin:
                 "⚠ 设备 {} 正在{}：`{}` 会重启 adbd 并中断这些任务"
                 "（录屏视频将不完整、日志抓取会断）。已跳过执行——"
                 "请先停止录屏 / 抓取，再执行 root 状态切换。".format(serial, "、".join(busy), cmd.strip()))
+            return True
+        # 无法确认 root 状态时**不下发**（旧行为是「放行并说明」）。
+        # 理由：`adb root` / `adb unroot` 一定重启 adbd，设备随即从 adb 列表消失
+        # （现场：14:07:44 下发 → 14:07:45 device.absent）。拿一次「也许本来就
+        # 没必要」的切换去赌整条链路断掉，方向是错的 —— 用户的原话就是
+        # 「一执行 adb root 他就掉线了」。跳过并给出手动入口，设备保持在线。
+        if rooted is None:
+            tip = ("无法确认设备 {} 当前是否 root（{}），已跳过 `{}`："
+                   "它会重启 adbd 并让设备掉线，不能靠猜。确需切换请在指令台"
+                   "手动执行同一条命令（指令台不再经过本保护）。".format(
+                       serial, "adb 探测超时 / 无输出", cmd.strip()))
+            self._ws_toast("warn", "⚠ " + tip)
+            self._push_console("warn", "⚠ " + tip)
             return True
         # 放行：这次切换会**重启设备端 adbd**，设备必然从 adb 列表里消失一段
         # 时间（车机还要等 USB 重枚举）。提前登记「预期重启」让这台设备改按
