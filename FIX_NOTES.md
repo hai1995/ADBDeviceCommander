@@ -1,6 +1,15 @@
 # 修复说明
 
-- **执行 bat 报 Input redirection（最新一轮）**：`pkiagent_install_crt_v5.5.bat` 里的
+- **「标签」字段上下间距过大（最新一轮）**：新建 / 编辑命令弹窗里，「标签」输入框
+  上方空出 35px、下方空出 53px，下拉面板离输入框老远，还顺手盖住了下面的提示行。
+  病根是弹窗正文的 `white-space: pre-wrap` 被 `.cmd-label-combo` 继承 —— 这个容器
+  是块级盒子，HTML 里 input 前后的缩进换行在 pre-wrap 下会渲染成**真实空行**
+  （11px×1.6 = 17.6px/行）：输入框上方 2 行、下方 3 行，容器被撑到 114px，而输入框
+  只有 26px；绝对定位的 `top:100%` 也就落到输入框下方 53px 处。容器显式还原
+  `white-space: normal` 后，输入框上下各只留 5px 的字段间距，下拉紧贴输入框 2px。
+  详见第 60 轮。
+
+- **执行 bat 报 Input redirection（第 59 轮）**：`pkiagent_install_crt_v5.5.bat` 里的
   `timeout` 因为会话 stdin 是管道，立刻报「ERROR: Input redirection is not supported,
   exiting the process immediately.」并返回 —— 脚本「等几秒再查结果」的等待被整段
   跳过。改为批处理单独跑在**带隐藏控制台**的 cmd.exe 里。详见第 59 轮。
@@ -11702,3 +11711,56 @@ ERROR: Input redirection is not supported, exiting the process immediately.
 - 批处理里若有 `pause`，现在会真的停下来等按键（控制台是隐藏的，用户看不到提示）——
   这时命令会一直占着执行队列，直到超时或点停止。若用户希望 `pause` 直接跳过，
   下一轮可加「批处理静默模式」（把 `pause` 换成 `rem`）。
+
+---
+
+# 第 60 轮（命令弹窗「标签」字段上下间距过大）
+
+## 现象
+
+新建 / 编辑命令弹窗里，「标签」这一格从上到下依次是：`标签` 文字 → 输入框 →
+建议下拉。用户截图里，文字与输入框之间、输入框与下拉之间各空出一大块（前者约
+35px、后者约 53px），下拉还盖住了它下面的提示行与「命令（每行一条）」标题。
+
+## 根因
+
+`white-space` 是**继承属性**，而弹窗正文 `.modal-body` 为内容弹窗（日志 / 文本预览）
+声明了 `white-space: pre-wrap`。这个值一路继承到「标签」输入框的包裹容器
+`.cmd-label-combo`。该容器是 `display: block` 的块级盒子，里面 input 前后各有一段
+HTML 缩进（换行 + 12 个空格）—— 在 `pre-wrap` 下，这些缩进不是可折叠空白，而是
+**真实存在的空行**：
+
+- 输入框上方：`<span class="cmd-label-combo">` 之后的换行 1 行 + 缩进空格 1 行 = 2 行
+- 输入框下方：input 之后的换行 + 缩进 1 行，闭合 `</span>` 前的换行 + 缩进 1 行，
+  再加块末残留 1 行 = 3 行
+
+每行高 11px × 1.6 = 17.6px，于是容器被撑到 17.6×5 + 26 = 114px，而输入框本身只有
+26px。绝对定位的下拉是 `top: calc(100% + 2px)`，`100%` 取的是这个被撑大的容器高度，
+所以它落在输入框下方 53px 处，并把「标签」字段自己的提示行、下一个字段的标题一起
+盖住（截图里提示行「消失」就是这个原因，不是没渲染）。
+
+`.fld` 是 flex 列容器（空白文本节点会被忽略），所以「名称」「备注」等直接放 input /
+textarea 的字段都正常，只有多套了一层块级容器的「标签」出问题。
+
+## 改动
+
+| 文件 | 改动 |
+| --- | --- |
+| `frontend/css/app.css` | `.cmd-label-combo` 增加 `white-space: normal`，显式切断从 `.modal-body` 继承的 `pre-wrap`；同时更正上一版注释里「基线空隙」的错误归因。 |
+| `tests/frontend/cmd_label_suggest.test.cjs` | 新增 1 项回归断言：`.cmd-label-combo` 规则必须带 `white-space: normal`。 |
+
+## 验证
+
+- 用 headless Chromium 直接量修复前后（`file://` 打开 `frontend/index.html`，
+  去掉弹窗 `hidden` 并展开下拉）：
+  - 修复前：容器 114px、输入框 26px，输入框上留 35.2px / 下留 52.8px，下拉 top 偏移 114px；
+  - 修复后：容器 26px（与输入框等高）、输入框上留 5px，下拉紧贴输入框下沿 2px。
+- 前端 `cmd_label_suggest` 19 项全绿；`node run-all.cjs` 128 个测试文件 0 失败。
+- 全量 `pytest`：2141 passed / 1 skipped。另有 1 条 scrcpy 关窗时序用例
+  （`test_close_all_during_settle_terminates_spawning`）在全量并发跑时偶发失败、
+  单独重跑通过，属既有的时序抖动，与本轮纯 CSS 改动无关。
+
+## 说明
+
+- 下拉展开时仍会盖住它下面的提示行 —— 浮层遮挡下方内容是下拉框的正常行为，
+  收起即恢复；若希望展开时提示行让位，可后续让 JS 在显示下拉时临时隐藏该行。

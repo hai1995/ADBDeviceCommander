@@ -2731,9 +2731,13 @@ code { background: var(--surface-2); border: 1px solid var(--line); padding: 1px
   padding: 0 5px; font-family: var(--font-mono); color: var(--accent);
 }
 /* 标签模糊下拉：输入框与建议列表同一容器，列表绝对定位浮在下方（不撑开弹窗） */
-.cmd-label-combo { position: relative; display: block; }
-/* 关键：输入框改成块级。原来 inline-block 会在容器底部留出一整行行高的
-   基线空隙，绝对定位的 top:100% 就落到输入框下方很远的位置。 */
+/* white-space: normal 是关键：弹窗正文 .modal-body 声明了 pre-wrap，会一路继承到
+   这里；而这个容器是块级盒子，里面 input 前后各有一段 HTML 缩进（换行 + 空格），
+   pre-wrap 下每段都变成一个真实存在的空行 —— 输入框上方凭空多出 2 行、下方多出 3 行
+   （11px×1.6=17.6px/行），于是「标签」这一格上下各空出一大块，看起来像间距被撑爆。
+   这里必须显式还原成 normal，缩进就只是空白，不占高度。 */
+.cmd-label-combo { position: relative; display: block; white-space: normal; }
+/* 输入框改成块级：避免 inline-block 的基线空隙让绝对定位的 top:100% 落偏。 */
 .cmd-label-combo > .inp { display: block; width: 100%; }
 .cmd-label-suggest {
   position: absolute; left: 0; right: 0; top: calc(100% + 2px); z-index: 12;

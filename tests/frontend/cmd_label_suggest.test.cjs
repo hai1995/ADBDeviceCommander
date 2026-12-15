@@ -93,6 +93,10 @@ const opts = (d) => Array.from(d.querySelectorAll("#cmd-label-suggest-item, #cmd
     const inp = d.getElementById("cmd-edit-labels");
     ok(inp && inp.getAttribute("role") === "combobox", "标签输入框是无障碍 combobox");
     ok(/\.cmd-label-suggest\s*\{[^}]*position:\s*absolute/.test(css), "CSS 提供绝对定位的下拉样式");
+    // 回归：容器若继承 .modal-body 的 pre-wrap，input 前后的 HTML 缩进会变成真实空行
+    // （上 2 行 / 下 3 行），「标签」这一格上下会各空出一大块，看起来像间距被撑爆。
+    ok(/\.cmd-label-combo\s*\{[^}]*white-space:\s*normal/.test(css),
+      "标签输入框容器显式 white-space: normal（不继承弹窗的 pre-wrap）");
     w.close();
   }
 
