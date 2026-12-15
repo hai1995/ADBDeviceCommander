@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """backend.controller.WebApi —— pywebview js_api 桥单测（注入 FakeSession，不跑真命令）。"""
 import os
+import subprocess
 import threading
 import time
 import zipfile
