@@ -5602,6 +5602,46 @@ def test_pc_only_command_does_not_hold_adb_io_lock(monkeypatch):
     assert observed == [True], "PC 侧命令不该持 adb I/O 锁"
 
 
+def test_command_waits_and_tells_user_when_device_io_busy(monkeypatch):
+    """设备 I/O 被占（文件传输 / 上一条命令）时要排队，并且**说出来**。
+
+    不提示的话，用户点了「执行」只看到界面没动静，会以为程序卡死并反复点。
+    """
+    patch_ctrl(monkeypatch, "root_state", lambda adb, serial: False)
+    api = _make_api()
+    api.devices.device_state = {"A1": "device"}
+    api.devices.device_checked = {"A1": True}
+    _no_sleep(api)
+
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with api.devices.adb_io_lock:
+            held.set()
+            release.wait(5.0)
+
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    worker = threading.Thread(
+        target=api._execute,
+        args=({"id": "c9", "name": "设备时间",
+               "commands": [{"command": "adb shell date", "delay": 0}]},),
+        daemon=True)
+    try:
+        assert held.wait(2.0)
+        worker.start()
+        assert wait_until(lambda: any(
+            "设备 I/O 正忙" in e["payload"].get("text", "")
+            for e in api.bus.take() if e["kind"] == "console")), \
+            "排队等待设备 I/O 时必须给出可感知的提示"
+        assert api.session.calls == [], "持锁期间命令不得抢先下发"
+    finally:
+        release.set()
+        holder.join(2.0)
+        worker.join(3.0)
+    assert len(api.session.calls) == 1, "锁释放后命令必须照常执行"
+
+
 def test_root_switch_registers_expected_adbd_restart(monkeypatch):
     """下发 `adb root` 前登记「预期重启 adbd」，并提前告知设备会短暂离线。
 

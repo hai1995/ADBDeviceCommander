@@ -11510,7 +11510,7 @@ kill/start 抢 server**，把设备的重连窗口打碎了。
 
 | 文件 | 改动 |
 | --- | --- |
-| `backend/controllers/commands.py` | `_execute` 在按设备下发前 `with self.devices.adb_io_lock:` 包住整段 `_run_entries`（交互式 `adb shell` 在整段序列结束前持续持锁）；轮询侧 `acquire(timeout=0.3)` 拿不到就跳过本轮，命令本身不被拖慢。纯 PC 侧命令（无 serial）不占锁。 |
+| `backend/controllers/commands.py` | `_execute` 在按设备下发前取 `self.devices.adb_io_lock` 包住整段 `_run_entries`（交互式 `adb shell` 在整段序列结束前持续持锁）；轮询侧 `acquire(timeout=0.3)` 拿不到就跳过本轮，命令本身不被拖慢。锁被文件传输 / 上一条命令占用时先推一条「设备 I/O 正忙，本条命令会在它结束后立即执行…」再排队，避免看起来像卡死。纯 PC 侧命令（无 serial）不占锁。 |
 | `core/constants.py` | 新增 `ADB_RESTART_GRACE_S = 90.0`：`adb root` / `adb unroot` 之后的断开宽限。 |
 | `core/devices.py` | `plan_devices(..., grace=None)`：按 serial 覆盖断开宽限，未登记的设备仍用 `DEVICE_GONE_GRACE_S`。 |
 | `backend/device_service.py` | 新增 `DeviceManager.expect_adbd_restart(serial)`（登记延长宽限 + 运行日志 `device.expect_adbd_restart`）；`refresh` 把 `_grace` 传给 `plan_devices`，设备回到列表或按超宽限遗忘后自动清除登记。 |
@@ -11525,11 +11525,12 @@ kill/start 抢 server**，把设备的重连窗口打碎了。
 
 ## 4. 验证
 
-- 新增 7 条用例：`plan_devices` 按设备延长宽限、不泄漏到其它设备；
+- 新增 8 条用例：`plan_devices` 按设备延长宽限、不泄漏到其它设备；
   `expect_adbd_restart` 让设备扛过 adbd 重启并保留勾选、回到列表后登记清除；
   设备命令执行期间轮询拿不到 `adb_io_lock`、纯 PC 命令不占锁；
+  文件传输占用时的排队提示与「排队期间不抢先下发」；
   root 切换放行时登记预期重启并给出提示、重复切换被跳过时不登记。
-- 全量 `pytest`：**2120 passed / 1 skipped**；`ruff check .` All checks passed。
+- 全量 `pytest`：**2121 passed / 1 skipped**；`ruff check .` All checks passed。
 
 ## 5. 仍未做（明确记录）
 

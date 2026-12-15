@@ -546,9 +546,21 @@ class CommandMixin:
                                 # 轮询侧拿不到锁就跳过本轮（timeout=0.3），所以这里持锁
                                 # 不会拖慢命令；裸 `adb shell` 进交互后，整段序列（含
                                 # 后续直通命令）结束前同样保持持锁。
-                                with self.devices.adb_io_lock:
+                                # 文件传输（FileService 用的同一把锁）或上一个命令还没
+                                # 结束时，这里必须排队——不说一句就干等，用户看到的是
+                                # 「点了执行没反应」，只会反复点。
+                                lock = self.devices.adb_io_lock
+                                if not lock.acquire(blocking=False):
+                                    self._push_console(
+                                        "info",
+                                        "⏳ 设备 I/O 正忙（文件传输 / 上一条命令尚未结束），"
+                                        "本条命令会在它结束后立即执行…")
+                                    lock.acquire()
+                                try:
                                     if not self._run_entries(entries, serial, inject=inject):
                                         break
+                                finally:
+                                    lock.release()
                         else:
                             self._ws_status(
                                 "info", f"──── 执行「{name}」（无需指定设备）────")
