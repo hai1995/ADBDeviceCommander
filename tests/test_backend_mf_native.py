@@ -2039,6 +2039,10 @@ def test_session_create_exception_returns_readable_failure(monkeypatch):
 
     fake.session_create = boom_create
     svc = mcs.MFCaptureService(native=fake)
+    # v38 起 start() 先拉 screenrecord、拿到首块 H264 才建会话（音画 0 点对齐），
+    # 所以要走到 session_create，必须先有一条能出数据的假流。
+    monkeypatch.setattr(mcs.subprocess, "Popen",
+                        lambda cmd, **kw: FakeProc([b"\x00\x00\x01\x65" + b"\xaa" * 8]))
     # start_all 不得抛异常，须返回可读失败
     ok, reason, firsts = svc.start_all(["s1"], "/tmp", {}, {}, None)
     assert ok is False
@@ -2108,3 +2112,33 @@ def test_drain_stderr_snapshots_proc_and_consumes_to_eof():
     th.join(timeout=3)
     assert not th.is_alive(), "stderr 消费线程须正常退出"
     assert "encoder stopped" in sess._stderr_tail
+
+
+def test_session_create_happens_after_first_video_chunk(monkeypatch, tmp_path):
+    """[音画同步 v38] native 会话必须在「第一块 H264 到手」之后才创建。
+
+    音频时间轴基准 = session_create 的时刻，视频 0 点 = 首块 H264 到达时刻。
+    旧顺序先建会话再拉 screenrecord：启动那几秒（车机可达十几秒）的音频全被
+    写进音轨，画面却从 0 开始 —— 现场成片「音频 40.7s / 视频 25.9s，差 15s，
+    全程音画不同步」。顺序必须是 spawn → 首块 → create。
+    """
+    order = []
+    fake = FakeNative(available=True)
+    orig_create = fake.session_create
+
+    def create(*a, **kw):
+        order.append("create")
+        return orig_create(*a, **kw)
+
+    fake.session_create = create
+
+    def fake_popen(cmd, **kw):
+        order.append("spawn")
+        return FakeProc([b"\x00\x00\x01\x65" + b"\xaa" * 8])
+
+    monkeypatch.setattr(mcs.subprocess, "Popen", fake_popen)
+    svc = mcs.MFCaptureService(native=fake)
+    ok, reason, _ = svc.start_all(["s1"], str(tmp_path / "save"), {}, {}, None)
+    assert ok is True, reason
+    assert order[:2] == ["spawn", "create"], order
+    svc.stop_all()

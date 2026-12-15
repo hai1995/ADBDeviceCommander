@@ -124,6 +124,13 @@ class MFCaptureSession:
         self._drain_thread = None
         self._drain_stop = threading.Event()
         self._first_data = threading.Event()
+        # [音画同步根治] 「会话已建好、可以写视频了」的信号。读线程拿到首块
+        # H264 后要先等它，再继续把数据写进 native —— 见 start() 的排序说明。
+        self._handle_ready = threading.Event()
+        # [音画同步根治] 首块 H264「已尝试写入」的信号：start() 据此在同一次调用里
+        # 拿到 native 的写失败（旧顺序下首写就发生在 start() 返回前，凭 _error 判
+        # 成败；顺序一调，早退会让这类启动期失败推迟到自动死亡收尾才暴露）。
+        self._first_write = threading.Event()
         # [收尾慢根治 v21] 读线程"真正跑完"的信号：_read_loop 的 finally 末尾置位。
         # stop() 据此等待，而不是盲 join 固定秒数——读线程可能正阻塞在 120s 的
         # session_rotate 里，等它退出才能保证它投递的所有 write_video/rotate 都已
@@ -168,15 +175,47 @@ class MFCaptureSession:
         带声路径 mic_fmt=(rate,bits,ch) 行为与 v35 完全一致。
         """
         self._read_done.clear()   # 防御会话复用：每次 start 重置读线程完成信号
-        # arate<=0 是 native 约定的"无音轨"信号（见 adc_mf_sink.cpp v36）。
+        self._first_write.clear()
         arate, abits, ach = self.mic_fmt if self.mic_fmt else (0, 0, 0)
         # [EDR 误报缓解] native 只在 work_dir 里写 .tmp.mp4 / 改名 / 删除，
         # 用户保存目录不再出现"高熵半成品写入 → 改名 → 批量删"的勒索特征信号。
         native_dir = self.work_dir or self.save_dir
+        # [音画同步根治 v38] **先拉视频流、拿到首块 H264，再建 native 会话**。
+        #
+        # 旧顺序（先 session_create 再 spawn）把音画起点拆成了两个时刻：
+        #   * native 的音频时间轴基准 = session_create 那一刻（WASAPI 早在
+        #     start_all 里就跑起来了）；
+        #   * 视频时间轴从「第一块 H264 到达」算 0。
+        # screenrecord 从 spawn 到吐出第一帧要几秒，车机更久（推二进制、等 I 帧），
+        # 这段时间的音频全被写进音轨，画面却从 0 开始 —— 现场成片就是
+        # 「音频 40.7s / 视频 25.9s，差 15s，全程音画不同步」。
+        # 先等首块再建会话，两条时间轴的 0 点落在同一刻（相差 < 1 帧）。
+        # 首块到会话建好之间不再读管道（数据留在内核缓冲），不丢帧、不溢出。
+        self._handle_ready.clear()
+        try:
+            proc = self._spawn_proc()
+        except Exception as ex:  # noqa: BLE001  启动失败转成可读原因
+            return False, f"无法启动 screenrecord H264 流：{ex}"
+        self._read_thread = threading.Thread(
+            target=self._read_loop, daemon=True,
+            name=f"mf-h264-read-{safe_name(self.serial)}")
+        self._read_thread.start()
+        if not self._first_data.wait(timeout=FIRST_DATA_TIMEOUT_S):
+            self._error = self._error or (
+                f"screenrecord 未在 {FIRST_DATA_TIMEOUT_S:.0f}s 内输出 H264 数据"
+                f"（退出码 {proc.poll()}；请确认设备屏幕已点亮且未锁屏，"
+                "部分车机 ROM 不支持 --output-format=h264）")
+            # stderr 只在启动失败诊断时拼进原因；正常路径绝不把它当错误。
+            if self._stderr_tail and self._stderr_tail not in self._error:
+                self._error = f"{self._error}（{self._stderr_tail}）"
+            self._stop.set()
+            self._close_proc()
+            return False, self._error
         # [缺陷修复] session_create 走 worker.call，可能抛 MFNativeError（worker
         # 未启动/已死、native 崩溃）。start() 的契约是返回 (ok, 原因)——异常必须
         # 在此转成可读失败，绝不能冒泡：start_all 的调用循环没有 try，异常会一路
         # 穿透到 controller 变成 API 500，多设备场景还会让已启动的会话收不到收尾。
+        create_err = None
         with self._lock:
             try:
                 self._handle, self._tmp_first = self.native.session_create(
@@ -185,29 +224,23 @@ class MFCaptureSession:
             except Exception as ex:  # noqa: BLE001  异常转可读失败原因
                 self._handle = 0
                 self._tmp_first = ""
-                return False, f"创建同源录制会话失败：{ex}"
-        try:
-            proc = self._spawn_proc()
-        except Exception as ex:  # noqa: BLE001  启动失败转成可读原因
-            self._teardown_native(discard=True)
-            return False, f"无法启动 screenrecord H264 流：{ex}"
-        self._read_thread = threading.Thread(
-            target=self._read_loop, daemon=True,
-            name=f"mf-h264-read-{safe_name(self.serial)}")
-        self._read_thread.start()
-        if not self._first_data.wait(timeout=FIRST_DATA_TIMEOUT_S):
-            ok = proc.poll() is None
-            self._error = self._error or (
-                f"screenrecord 未在 {FIRST_DATA_TIMEOUT_S:.0f}s 内输出 H264 数据"
-                f"（退出码 {proc.poll()}；请确认设备屏幕已点亮且未锁屏，"
-                "部分车机 ROM 不支持 --output-format=h264）")
-            # stderr 只在启动失败诊断时拼进原因；正常路径绝不把它当错误。
-            if self._stderr_tail and self._stderr_tail not in self._error:
-                self._error = f"{self._error}（{self._stderr_tail}）"
-            if not ok:
-                self._stop.set()
-            return False, self._error
-        if self._error:
+                create_err = ex
+        if create_err is not None:
+            # 放行读线程（它正拿着首块等会话）：否则要多等一个首帧超时；关闭
+            # 进程必须放在锁外——_close_proc 自己也要拿这把不可重入的锁。
+            self._handle_ready.set()
+            self._stop.set()
+            self._close_proc()
+            return False, f"创建同源录制会话失败：{create_err}"
+        # 放行读线程：它手里的首块 H264 从这里开始按到达时刻打时间戳写进 native，
+        # 与音频 0 点（本会话创建时刻）对齐。
+        self._handle_ready.set()
+        # 等首块真正写一次（正常几毫秒）再判成败：写失败必须在本调用内报出。
+        # 只认「写入 H264 流失败」：这一秒里若还冒出续流耗尽这类**流中断**错误，
+        # 它属于运行时失败（failed_serials / 自动死亡收尾）的范畴，不该把
+        # 「首帧已成功写入」的启动判成失败。
+        self._first_write.wait(1.0)
+        if self._error.startswith("写入 H264 流失败"):
             return False, self._error
         # [修复-真机 overflow] 启动音频排空定时器：每 200ms 经 worker 线程主动
         # 排空 native 音频队列。这样即使 screenrecord 的 H264 流稀疏/中断、
@@ -277,6 +310,17 @@ class MFCaptureSession:
                             break
                         if not self._first_data.is_set():
                             self._first_data.set()
+                            # [音画同步根治 v38] 会话还没建好（start() 正是等到
+                            # 这个信号才建）：先拿着这一块等它，期间不再读管道。
+                            # 内核缓冲区兜住这点数据，既不会丢帧也不会溢出；
+                            # 等不到就跳过——绝不拿 handle=0 去写 native。
+                            self._handle_ready.wait(FIRST_DATA_TIMEOUT_S)
+                            if not self._handle:
+                                # 会话没建起来（start() 已判定失败并置 _stop）：
+                                # 直接收工，绝不在这里空转续流——否则秒退的假流/
+                                # 异常流会在 start() 还没收尾时刷满续流上限，
+                                # 把「启动失败」误报成「续流次数耗尽」。
+                                return
                         # 按 NAL 边界切块，避免跨块 NAL 被 native 截断。
                         for nal in nal_buf.feed(chunk):
                             if self._stop.is_set():
@@ -287,6 +331,7 @@ class MFCaptureSession:
                                 need_rotate = self.native.session_write_video(
                                     self._handle, nal)
                                 self._stats["bytes"] += len(nal)
+                                self._first_write.set()
                                 # [收尾慢根治 v20] native 到 170s 只回"请求"信号，
                                 # 重量切段用独立 120s 超时显式执行。老 DLL 不返回
                                 # True（内部同步切段），此分支自动跳过，向后兼容。
@@ -307,6 +352,7 @@ class MFCaptureSession:
                                         self._stats["rotations"] = \
                                             self._stats.get("rotations", 0) + 1
                             except Exception as ex:  # noqa: BLE001
+                                self._first_write.set()   # 写失败也要放行 start() 的成败判定
                                 # [收尾慢根治 v21] 真 native 错误才上报；"MF worker
                                 # 调用超时"是单 worker 被重量操作挤占的排队等待，
                                 # task 非 cancelable、最终仍执行、数据不丢，只记统计。
