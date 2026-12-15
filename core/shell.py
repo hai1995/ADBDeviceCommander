@@ -19,6 +19,73 @@ _ORPHAN_SENTINEL_RE = re.compile(
     r"^__(?:DONE|INIT_DONE|CD_DONE)_[0-9a-fA-F]+__(?:\|.*)?$",
 )
 
+# 「直接执行一个批处理文件」：`x.bat` / `"C:\a b\x.cmd" args` / `cmd /c x.bat`。
+# 这类命令必须走 run_batch（独立控制台），不能塞进 PowerShell 会话 —— 原因见
+# run_batch 的说明。
+_BATCH_CMD_RE = re.compile(
+    r'^\s*(?:cmd(?:\.exe)?\s+/[cCkK]\s+)?'
+    r'(?:"[^"]+\.(?:bat|cmd)"|\S+\.(?:bat|cmd))(?:\s+.*)?$',
+    re.IGNORECASE,
+)
+
+
+def batch_command(cmd):
+    """命令是不是「直接执行一个 .bat / .cmd」（决定是否走独立控制台）。
+
+    只在整条命令就是一条批处理调用时才接管：带管道 / 分号（PowerShell 语句
+    分隔）的复合命令仍交回会话，避免把 PowerShell 语义的写法误当 cmd 语法。
+    """
+    text = (cmd or "").strip()
+    if not text or "\n" in text or "|" in text or ";" in text:
+        return False
+    return bool(_BATCH_CMD_RE.match(text))
+
+
+def run_batch(cmd, on_line=None, timeout=None, should_stop=None):
+    """用**带隐藏控制台**的独立 cmd.exe 执行批处理，返回退出码；中断/超时返回 None。
+
+    为什么不复用持久 PowerShell 会话：会话的 stdin 是管道，批处理里的
+    `timeout` / `choice` / `pause` / `set /p` 一碰 stdin 就打印
+    「ERROR: Input redirection is not supported, exiting the process immediately.」
+    并**立刻返回** —— 脚本里「等几秒再查结果」的等待被整段跳过，随后得到的
+    结论自然不可信（现场：pkiagent_install_crt_v5.5.bat 的
+    `wait for installing crt …` 直接跳过，紧接着就去 check install result）。
+
+    CREATE_NEW_CONSOLE 让 cmd.exe 拿到真正的控制台输入句柄，窗口用 SW_HIDE
+    藏起来（用户看不到黑窗），stdout/stderr 仍接管道，输出照旧逐行回显。
+    """
+    startupinfo = None
+    if hasattr(subprocess, "STARTUPINFO"):
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+    proc = subprocess.Popen(
+        ["cmd.exe", "/d", "/s", "/c", cmd],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=None,
+        text=True, errors="replace",
+        creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+        startupinfo=startupinfo,
+    )
+    deadline = None if timeout is None else time.monotonic() + float(timeout)
+    try:
+        for line in proc.stdout:
+            if on_line is not None:
+                on_line(line.rstrip("\r\n"))
+            if should_stop is not None and should_stop():
+                _kill_tree(proc)
+                with contextlib.suppress(Exception):
+                    proc.kill()
+                return None
+            if deadline is not None and time.monotonic() > deadline:
+                _kill_tree(proc)
+                with contextlib.suppress(Exception):
+                    proc.kill()
+                return None
+        return proc.wait()
+    finally:
+        with contextlib.suppress(Exception):
+            proc.stdout.close()
+
 
 def _kill_tree(proc):
     """终止整个进程树；返回 True 表示已交给系统处理。

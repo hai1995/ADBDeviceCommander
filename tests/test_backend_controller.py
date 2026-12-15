@@ -5714,3 +5714,29 @@ def test_root_switch_not_dispatched_does_not_register_restart(monkeypatch):
     assert wait_until(lambda: not api.state.is_busy())
     assert seen == []
     assert api.session.calls == [], "重复切换必须被跳过，不重启 adbd"
+
+
+def test_bat_custom_command_uses_own_console(monkeypatch):
+    """`.bat` 自定义命令走独立控制台，不塞进 PowerShell 会话。
+
+    回归：批处理里的 `timeout` / `choice` / `pause` / `set /p` 在「stdin 是管道」
+    的会话里会立刻打印「ERROR: Input redirection is not supported, exiting the
+    process immediately.」并返回 —— 脚本里「等几秒再查结果」的等待被整段跳过
+    （现场：pkiagent_install_crt_v5.5.bat 的 wait for installing crt 直接跳过）。
+    """
+    calls = []
+
+    def fake_batch(cmd, on_line=None, timeout=None, should_stop=None):
+        calls.append(cmd)
+        on_line("hello from bat")
+        return 0
+
+    patch_ctrl(monkeypatch, "run_batch", fake_batch)
+    api = _make_api()
+    cmd = r'"D:\Work\J01 TOC\pkiagent_install_crt_v5.5.bat" /quiet'
+    assert api.run_custom(cmd) == {"ok": True}
+    _run_and_settle(api)
+    assert calls == [cmd]
+    assert api.session.calls == [], "批处理不得塞进 PowerShell 会话（stdin 是管道）"
+    out = [p.get("text", "") for p in _events_by_kind(api).get("console", [])]
+    assert any("hello from bat" in t for t in out), out

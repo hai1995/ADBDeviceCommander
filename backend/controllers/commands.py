@@ -6,6 +6,7 @@ import re
 from backend.controller import (
     _EXIT_RE,
     SHELL_INTERACTIVE_RE,
+    batch_command,
     datetime,
     get_pref,
     is_subshell_command,
@@ -17,6 +18,7 @@ from backend.controller import (
     program_dir,
     root_intent,
     root_state,
+    run_batch,
     save_user_commands,
     tempfile,
     time,
@@ -673,6 +675,8 @@ class CommandMixin:
                     "info",
                     "» 已进入交互式 shell：后续命令直接送入该子 shell，"
                     "输入 exit 可退出并恢复逐条执行")
+            is_batch = batch_command(stripped)
+            external_rc = None
             if interactive:
                 ok = sess.run(cmd, interactive=True)
                 if ok and _EXIT_RE.match(stripped):
@@ -684,11 +688,38 @@ class CommandMixin:
                     # 正在退出的那个 shell，留一点间隔再继续。
                     self._interruptible_sleep(0.15)
                     self._push_console("info", "« 已退出交互式子 shell，恢复逐条执行")
+            elif is_batch:
+                # 批处理单独跑在**带隐藏控制台**的 cmd.exe 里（core.shell.run_batch）：
+                # 走 PowerShell 会话的话，脚本里的 timeout / choice / pause / set /p
+                # 会因为 stdin 是管道而立刻报「Input redirection is not supported，
+                # exiting the process immediately.」并直接返回 —— 脚本里「等几秒
+                # 再查结果」的等待被整段跳过，随后的结论自然不可信。
+                external_rc = run_batch(
+                    stripped,
+                    on_line=lambda line: self._push_console("out", line),
+                    timeout=timeout,
+                    should_stop=lambda: bool(self.state.shutting_down))
             else:
                 # 兜底超时：没有它，任何一条"哑"命令（读 stdin 的工具、卡住的
                 # adb）都会永久占用 _user_lock，后续命令全部排队 —— 界面表现
                 # 就是「整程序卡死、点不动」。超时由 run() 内部杀会话并返回 False。
                 ok = sess.run(cmd, timeout=timeout)
+            if is_batch:
+                # 批处理的成败来自 cmd.exe 自己的退出码，与 PowerShell 的
+                # $LASTEXITCODE 无关。
+                if external_rc is None:
+                    self._ws_status("info", "✗ 执行中断：批处理超时或已停止")
+                    return False
+                if external_rc != 0:
+                    failed += 1
+                    self._ws_status(
+                        "err", f"✗ 命令失败（退出码 {external_rc}）：{stripped}")
+                delay0 = 0
+                if 0 <= end_idx < len(entries):
+                    delay0 = int(entries[end_idx].get("delay", 0) or 0)
+                if delay0:
+                    self._interruptible_sleep(delay0 / 1000.0)
+                continue
             if not ok:
                 # 带上会话给的失败原因：只写「执行中断」时，用户分不清是自己点了
                 # 停止、命令超时，还是 powershell 会话被安全软件干掉后静默重建了。

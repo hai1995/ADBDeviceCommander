@@ -1,6 +1,11 @@
 # 修复说明
 
-- **录屏音画不同步（最新一轮）**：成片音频 40.7s / 视频 25.9s（差 15s，全程错位）。
+- **执行 bat 报 Input redirection（最新一轮）**：`pkiagent_install_crt_v5.5.bat` 里的
+  `timeout` 因为会话 stdin 是管道，立刻报「ERROR: Input redirection is not supported,
+  exiting the process immediately.」并返回 —— 脚本「等几秒再查结果」的等待被整段
+  跳过。改为批处理单独跑在**带隐藏控制台**的 cmd.exe 里。详见第 59 轮。
+
+- **录屏音画不同步（第 58 轮）**：成片音频 40.7s / 视频 25.9s（差 15s，全程错位）。
   病根是「先建 native 会话、后拉 screenrecord」：音频时间轴从建会话那一刻起跑，视频
  0 点却是第一块 H264 到达 —— screenrecord 启动的十几秒音频白录进音轨。现已改为
  先拉流、拿到首块再建会话。详见第 58 轮。
@@ -11651,3 +11656,49 @@ screenrecord 从 spawn 到吐出第一帧要几秒，车机更久（推二进制
   正常抖动（一般在几十毫秒内），可在 native 侧按 `adc_session_stats` 的首帧时间戳
   做微调；本轮先把「秒级错位」这个主因去掉。
 - 四通道端点若出现声道互换/单声道化，另开一轮查 WASAPI mix format → AAC 的映射。
+
+
+---
+
+# 第 59 轮（执行 bat：Input redirection is not supported）
+
+## 现象
+
+用户在某批处理控制台执行 `pkiagent_install_crt_v5.5.bat`，输出里出现：
+
+```
+wait for installing crt ......
+ERROR: Input redirection is not supported, exiting the process immediately.
+========= check install result =========
+```
+
+## 根因
+
+那条报错来自**批处理里的 `timeout`**，不是我们发的命令：`timeout` / `choice` /
+`pause` / `set /p` 都需要真正的控制台输入句柄，一旦 stdin 是管道就立刻打印这句话
+并**返回 0 秒**。
+
+而持久 PowerShell 会话正是用 `stdin=subprocess.PIPE` 建的
+（`core/shell.py` 要向 stdin 写命令），子进程全部继承这根管道 —— 于是脚本里
+「等几秒再查结果」的等待被整段跳过，紧接着的 check 自然可能读到还没生效的结果。
+
+## 改动
+
+| 文件 | 改动 |
+| --- | --- |
+| `core/shell.py` | 新增 `batch_command()`（识别「直接执行 .bat/.cmd」，含 `cmd /c x.bat`；带管道/分号的复合命令不接管）与 `run_batch()`：用 `cmd.exe /d /s /c` + **`CREATE_NEW_CONSOLE`** + `SW_HIDE` 独立执行，子进程拿到真控制台 stdin，stdout/stderr 仍接管道逐行回显；支持超时与停止（杀进程树）。 |
+| `backend/controllers/commands.py` | `_run_entries` 命中批处理时改走 `run_batch`，按 cmd 退出码判成败，输出照常推进指令台；超时/停止报「执行中断」。 |
+| `backend/controller.py` | 导出 `batch_command` / `run_batch`。 |
+
+## 验证
+
+- 新增用例：批处理识别的正/反例（管道、分号、`start`、仅提到文件名都不算）；
+  `run_batch` 流式回显 + 退出码、停止即杀、超时即杀；自定义命令 `.bat` 不走会话、
+  输出进指令台。
+- 全量 `pytest`：**2142 passed / 1 skipped**；`ruff` + `pyflakes` 全绿。
+
+## 说明
+
+- 批处理里若有 `pause`，现在会真的停下来等按键（控制台是隐藏的，用户看不到提示）——
+  这时命令会一直占着执行队列，直到超时或点停止。若用户希望 `pause` 直接跳过，
+  下一轮可加「批处理静默模式」（把 `pause` 换成 `rem`）。
