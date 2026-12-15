@@ -38,6 +38,7 @@ from core import runtime_log as _rlog
 from core.constants import (
     ABSENT_STATE,
     ADB_MAINTENANCE_QUIET_S,
+    ADB_RESTART_GRACE_S,
     DEVICE_LONG_POLL_EVERY_S,
     DEVICE_POLL_TIMEOUT,
     DEVICE_RETRY_GAP_S,
@@ -116,6 +117,10 @@ class DeviceManager:
         self.device_state = {}     # serial -> adb state（仅含在列表中的设备）
         self.device_model = {}     # serial -> model（含宽限内设备的最后已知型号）
         self._absent = {}          # serial -> float（宽限内「消失」的首次缺失 monotonic 时刻）
+        # serial -> float：该设备本轮生效的断开宽限（秒）。只在「预期会重启 adbd」
+        # 的场合登记（`adb root` / `adb unroot`，见 expect_adbd_restart），设备回到
+        # 列表或按超宽限遗忘后立刻移除，其余设备走 DEVICE_GONE_GRACE_S。
+        self._grace = {}
         self._busy = False         # 刷新互斥（adb 卡顿时不叠加刷新线程）
         self._busy_since = 0.0     # _busy 被占用的时间戳（强制释放用）
         self._busy_owner = 0       # 持有 _busy 的 refresh 实例 id（防止僵死线程回来误释放）
@@ -190,6 +195,25 @@ class DeviceManager:
         """当前是否处于 adb 服务端维护窗口（窗口内不要跑 adb）。"""
         return time.monotonic() < self._adb_quiet_until
 
+    def expect_adbd_restart(self, serial, seconds=None):
+        """登记「这台设备即将重启设备端 adbd」，临时延长它的断开宽限。
+
+        `adb root` / `adb unroot` 会重启设备端 adbd：设备必然从 `adb devices`
+        里消失一段时间（车机还要再等 USB 重枚举与 system_server 就绪，十几秒
+        回不来是常态），远超默认 `DEVICE_GONE_GRACE_S`。不登记的话：
+          * 设备卡在 15 秒后被判「已断开（已移除）」，勾选记忆一并遗忘；
+          * 设备其实还在重启，用户看到的却是「只执行了一条 adb root，设备就掉了」。
+        登记后这台设备按 `ADB_RESTART_GRACE_S` 计算宽限：宽限内继续以置灰卡片
+        保留勾选，设备回到列表即自动恢复；回到列表（或超宽限遗忘）后登记自动清除。
+        """
+        secs = ADB_RESTART_GRACE_S if seconds is None else float(seconds)
+        if not serial or secs <= 0:
+            return
+        with self._lock:
+            self._grace[serial] = max(self._grace.get(serial, 0.0), secs)
+        _rlog.event("device", "expect_adbd_restart", level="INFO",
+                    serial=serial, grace_s=secs)
+
     def wait_adb_idle(self, timeout=12.0):
         """等待 adb 服务端维护窗口结束，返回是否已可安全执行 adb。
 
@@ -261,7 +285,14 @@ class DeviceManager:
                 self._had_devices = bool(devices)
                 plan = plan_devices(
                     self.device_checked, self.device_state,
-                    self.device_model, devices, prev_absent=self._absent)
+                    self.device_model, devices, prev_absent=self._absent,
+                    grace=self._grace)
+                # 「预期重启 adbd」的延长宽限只服务于那一次重启：设备回到列表
+                # （states）或已按超宽限遗忘（gone）后立刻回归默认宽限，避免
+                # 一次 root 切换让这台设备此后永远多等 90 秒才被判定断开。
+                for _s in [s for s in self._grace
+                           if s in plan["states"] or s in plan["gone"]]:
+                    self._grace.pop(_s, None)
                 # 「首次加载」只在**第一次成功轮询**时成立。
                 # core.devices.plan_devices 判定 first_load 的依据是「勾选 / 状态 /
                 # 消失记忆全为空」—— 一台设备都没有时这三者永远为空，于是每一轮

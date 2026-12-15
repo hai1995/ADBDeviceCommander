@@ -128,6 +128,47 @@ def test_plan_grace_is_time_based_not_refresh_count():
     assert p["gone"] == ["abc123"]
 
 
+def test_plan_grace_can_be_extended_per_serial():
+    """`adb root` / `adb unroot` 会重启 adbd：那台设备的宽限要能单独延长。
+
+    默认 15 秒扛不住 adbd 重启（车机还要等 USB 重枚举），设备会被误判成
+    「已断开（已移除）」并遗忘勾选 —— 用户看到的就是「一执行 adb root 设备
+    就掉了」。grace 按 serial 覆盖，其余设备不受影响。
+    """
+    model = {"abc123": "Pixel", "xyz789": "Pixel2"}
+    others = [("xyz789", "device", "Pixel2")]
+    p = plan_devices({"abc123": True}, {"abc123": "device"}, model, others,
+                     now=500.0)
+    assert p["gone"] == []
+    # 40 秒后：默认宽限早已超时，但登记了 90 秒预期重启 → 仍是「重连中」
+    p = plan_devices(p["checked"], p["states"], model, others,
+                     prev_absent=p["absent_streak"], now=540.0,
+                     grace={"abc123": 90.0})
+    assert p["gone"] == []
+    assert any(it["serial"] == "abc123" and it["state"] == "reconnecting"
+               for it in p["items"])
+    assert p["checked"]["abc123"] is True, "宽限内必须保留勾选记忆"
+    # 超过登记的宽限才真正断开
+    p = plan_devices(p["checked"], p["states"], model, others,
+                     prev_absent=p["absent_streak"], now=590.5,
+                     grace={"abc123": 90.0})
+    assert p["gone"] == ["abc123"]
+
+
+def test_extended_grace_does_not_leak_to_other_devices():
+    """grace 只作用于登记的那台设备：别的设备照旧按 15 秒宽限。"""
+    model = {"abc123": "Pixel", "def456": "Pixel3"}
+    devices = [("xyz789", "device", "Pixel2")]
+    p = plan_devices({"abc123": True, "def456": True},
+                     {"abc123": "device", "def456": "device"},
+                     model, devices, now=100.0)
+    p = plan_devices(p["checked"], p["states"], model, devices,
+                     prev_absent=p["absent_streak"], now=120.0,
+                     grace={"abc123": 90.0})
+    assert "def456" in p["gone"], "未登记的设备仍按默认 15 秒宽限"
+    assert "abc123" not in p["gone"]
+
+
 def test_usable_and_label_helpers():
     assert is_usable("device") is True
     assert is_usable("offline") is False

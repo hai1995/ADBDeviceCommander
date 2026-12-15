@@ -72,7 +72,7 @@ def parse_devices(raw: str):
 
 
 def plan_devices(prev_checked, prev_state, prev_model, devices, prev_absent=None,
-                 now=None):
+                 now=None, grace=None):
     """根据设备列表增量计算 UI 需要的差异信息。
 
     勾选态「粘性」规则（修复「多设备自动刷新误取消勾选」）：
@@ -89,6 +89,11 @@ def plan_devices(prev_checked, prev_state, prev_model, devices, prev_absent=None
       prev_absent:  {serial: float}  上一轮「已消失但在宽限内」的设备 -> 首次缺失的
                                      monotonic 时刻（用于按时间计算宽限）
       now:          float|None       本轮时刻（monotonic 秒）；默认现取
+      grace:        {serial: float}  按设备覆盖断开宽限（秒）。用于「预期会重启
+                                     adbd」的场合（`adb root` / `adb unroot`）：
+                                     这类设备消失十几秒是必然的，按默认 15 秒算
+                                     会被误判成真断开、连勾选一起遗忘。未列出的
+                                     设备一律用 DEVICE_GONE_GRACE_S。
 
     返回 dict：
       {
@@ -119,6 +124,7 @@ def plan_devices(prev_checked, prev_state, prev_model, devices, prev_absent=None
     prev_state = dict(prev_state or {})
     prev_model = dict(prev_model or {})
     prev_absent = dict(prev_absent or {})
+    grace = dict(grace or {})
     now = time.monotonic() if now is None else float(now)
 
     cur = {s: (st, m) for s, st, m in devices}
@@ -140,7 +146,7 @@ def plan_devices(prev_checked, prev_state, prev_model, devices, prev_absent=None
         first = prev_absent.get(s)
         if first is None:
             first = now
-        if now - first >= DEVICE_GONE_GRACE_S:
+        if now - first >= float(grace.get(s, DEVICE_GONE_GRACE_S)):
             gone.append(s)             # 超宽限：真正断开，遗忘勾选
         else:
             kept_absent[s] = first

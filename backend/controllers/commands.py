@@ -536,8 +536,19 @@ class CommandMixin:
                             inject = self._need_inject_serial()
                             for serial in serials:
                                 self._ws_status("info", f"──── 设备: {serial} ────")
-                                if not self._run_entries(entries, serial, inject=inject):
-                                    break
+                                # 与自动轮询共用 adb I/O 锁：设备命令（adb shell /
+                                # adb root / adb pull…）与每 5 秒一次的 `adb devices`
+                                # 轮询不能同时压在一条 USB 链路上 —— 部分车机 adbd
+                                # 在「shell + devices 并发」时会直接断链，现场表现正是
+                                # 「不执行命令一直在线，一执行 adb 命令设备就掉线」。
+                                # 文件管理早已挂在这把锁上（FileService 的 io_lock 就是
+                                # 它），命令下发这条路径一直漏着。
+                                # 轮询侧拿不到锁就跳过本轮（timeout=0.3），所以这里持锁
+                                # 不会拖慢命令；裸 `adb shell` 进交互后，整段序列（含
+                                # 后续直通命令）结束前同样保持持锁。
+                                with self.devices.adb_io_lock:
+                                    if not self._run_entries(entries, serial, inject=inject):
+                                        break
                         else:
                             self._ws_status(
                                 "info", f"──── 执行「{name}」（无需指定设备）────")
@@ -760,6 +771,16 @@ class CommandMixin:
                 "（录屏视频将不完整、日志抓取会断）。已跳过执行——"
                 "请先停止录屏 / 抓取，再执行 root 状态切换。".format(serial, "、".join(busy), cmd.strip()))
             return True
+        # 放行：这次切换会**重启设备端 adbd**，设备必然从 adb 列表里消失一段
+        # 时间（车机还要等 USB 重枚举）。提前登记「预期重启」让这台设备改按
+        # ADB_RESTART_GRACE_S 计算断开宽限 —— 否则 15 秒默认宽限一到，设备卡就
+        # 被判「已断开（已移除）」、勾选一起遗忘，用户看到的就是「一执行
+        # adb root 设备就掉了」。同时把「会短暂离线」说出来，避免再去查线缆。
+        self.devices.expect_adbd_restart(serial)
+        self._push_console(
+            "info",
+            "» `{}` 会重启设备端 adbd：设备可能短暂离线（已保留勾选，"
+            "重连后自动恢复）".format(cmd.strip()))
         return False
 
     def _device_busy_tasks(self, serial):

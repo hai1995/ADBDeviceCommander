@@ -408,6 +408,45 @@ def test_empty_result_with_prior_devices_after_retry_enters_grace(monkeypatch):
     assert absent[0]["ok"] is False
 
 
+def test_expect_adbd_restart_keeps_device_through_adbd_restart(monkeypatch):
+    """`adb root` 之后设备消失：按延长宽限保留卡片与勾选，不判「已断开」。
+
+    真机日志：adb root → 4 秒后设备消失 → 15 秒默认宽限一到就播「设备已断开
+    （已移除）」并遗忘勾选，而设备其实正在重启 adbd。用户看到的就是
+    「只执行了一条 adb root，设备就掉了」。
+    """
+    bus, mgr = _fresh(monkeypatch, [("A1", "device", "Pixel")])
+    mgr.refresh(verbose=False)
+    mgr.toggle("A1", True)
+    bus.take()
+
+    mgr.expect_adbd_restart("A1")
+    assert mgr._grace["A1"] == ds.ADB_RESTART_GRACE_S
+
+    # adbd 重启：设备从列表消失，且距首次缺失已过去 20 秒（默认 15 秒早已超时）
+    monkeypatch.setattr(ds.subprocess, "run",
+                        _fake_run_factory(lines=_adb_lines([])))
+    monkeypatch.setattr(ds.time, "sleep", lambda s: None)   # 可疑空结果重试间隔
+    with mgr._lock:
+        mgr._absent["A1"] = time.monotonic() - 20.0
+    mgr.refresh(verbose=False)
+
+    assert mgr._grace.get("A1") == ds.ADB_RESTART_GRACE_S, \
+        "设备还没回来，延长宽限必须继续生效"
+    items = {i["serial"]: i for i in mgr.get_items()}
+    assert items["A1"]["state"] == "reconnecting"
+    assert items["A1"]["checked"] is True, "adbd 重启窗口内必须保留勾选"
+    assert not any("设备已断开" in e["payload"]["text"]
+                   for e in bus.take() if e["kind"] == "status")
+
+    # 设备回来后：勾选自动恢复，延长宽限随之清除（不长期影响这台设备）
+    monkeypatch.setattr(ds.subprocess, "run", _fake_run_factory(
+        lines=_adb_lines([("A1", "device", "Pixel")])))
+    mgr.refresh(verbose=False)
+    assert "A1" not in mgr._grace
+    assert mgr.selected_serials() == ["A1"]
+
+
 def test_absent_device_stays_visible_with_sticky_check(monkeypatch):
     """宽限内设备：置灰展示、保留勾选与型号、不作为下发目标；重连后自动恢复。"""
     bus, mgr = _fresh(monkeypatch, [("A1", "device", "Pixel"),

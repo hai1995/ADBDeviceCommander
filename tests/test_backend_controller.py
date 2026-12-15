@@ -5543,3 +5543,98 @@ def test_restart_adb_sequence_pauses_device_polling():
     other._run_entries(_entries(("adb devices", 0), ("adb shell ls", 0)), None)
     assert other.devices.adb_paused() is False, "普通 adb 命令不应暂停轮询"
 
+
+
+# ---------------------------------------------------------------------------
+# 命令下发与设备轮询的 adb 链路串行化
+# ---------------------------------------------------------------------------
+def _lock_probe_api(monkeypatch, observed):
+    """构造一个能在 run() 里探测「adb I/O 锁是否被别的线程持有」的 WebApi。"""
+    patch_ctrl(monkeypatch, "root_state", lambda adb, serial: False)
+    holder = {}
+
+    class _Probe(FakeSession):
+        def run(self, script, timeout=None, interactive=False):
+            api = holder["api"]
+
+            def _try():
+                got = api.devices.adb_io_lock.acquire(timeout=0.2)
+                observed.append(got)
+                if got:
+                    api.devices.adb_io_lock.release()
+
+            t = threading.Thread(target=_try)
+            t.start()
+            t.join()
+            return super().run(script, timeout=timeout, interactive=interactive)
+
+    api = _make_api(session=_Probe())
+    holder["api"] = api
+    return api
+
+
+def test_device_command_holds_adb_io_lock_so_polling_skips(monkeypatch):
+    """执行设备命令期间必须持 adb I/O 锁，让 5 秒一次的轮询跳过本轮。
+
+    回归现场（用户原话）：不执行 adb 命令时设备一直在线，一执行就掉线。
+    根因是命令自己的 `adb shell` 与自动轮询的 `adb devices` 同时压在一条
+    USB 链路上 —— 部分车机 adbd 在「shell + devices 并发」时会直接断链。
+    文件管理早就挂在这把锁上（FileService.io_lock 就是它），命令下发这条
+    路径一直漏着。
+    """
+    observed = []
+    api = _lock_probe_api(monkeypatch, observed)
+    api.devices.device_state = {"A1": "device"}
+    api.devices.device_checked = {"A1": True}
+    assert api.run_custom("adb shell date") == {"ok": True}
+    assert wait_until(lambda: observed)
+    assert observed == [False], \
+        "命令执行期间轮询必须拿不到 adb I/O 锁（否则会与设备 shell 抢链路而断连）"
+
+
+def test_pc_only_command_does_not_hold_adb_io_lock(monkeypatch):
+    """纯 PC 侧命令（git status）不碰设备链路，不能占着锁饿死设备轮询。"""
+    observed = []
+    api = _lock_probe_api(monkeypatch, observed)
+    api.state.commands = list(CMDS)
+    assert api.run_command("pc") == {"ok": True}
+    assert wait_until(lambda: observed)
+    assert observed == [True], "PC 侧命令不该持 adb I/O 锁"
+
+
+def test_root_switch_registers_expected_adbd_restart(monkeypatch):
+    """下发 `adb root` 前登记「预期重启 adbd」，并提前告知设备会短暂离线。
+
+    不登记的话，adbd 重启让设备从列表消失 15 秒即被判定「已断开（已移除）」，
+    勾选一并遗忘 —— 正是用户看到的「一执行 adb root 设备就掉了」。
+    """
+    patch_ctrl(monkeypatch, "root_state", lambda adb, serial: False)
+    api = _make_api()
+    api.devices.device_state = {"A1": "device"}
+    api.devices.device_checked = {"A1": True}
+    seen = []
+    monkeypatch.setattr(api.devices, "expect_adbd_restart",
+                        lambda s, seconds=None: seen.append(s))
+
+    assert api.run_custom("adb root") == {"ok": True}
+    assert wait_until(lambda: seen)
+    assert seen == ["A1"]
+    assert api.session.calls[0]["script"].endswith("adb root"), "命令本身仍要下发"
+    consoles = [e["payload"].get("text", "")
+                for e in api.bus.take() if e["kind"] == "console"]
+    assert any("adbd" in t and "短暂离线" in t for t in consoles), consoles
+
+
+def test_root_switch_not_dispatched_does_not_register_restart(monkeypatch):
+    """已在目标状态（已 root，又点一次 root）→ 跳过，不登记任何重启预期。"""
+    patch_ctrl(monkeypatch, "root_state", lambda adb, serial: True)
+    api = _make_api()
+    api.devices.device_state = {"A1": "device"}
+    api.devices.device_checked = {"A1": True}
+    seen = []
+    monkeypatch.setattr(api.devices, "expect_adbd_restart",
+                        lambda s, seconds=None: seen.append(s))
+    assert api.run_custom("adb root") == {"ok": True}
+    assert wait_until(lambda: not api.state.is_busy())
+    assert seen == []
+    assert api.session.calls == [], "重复切换必须被跳过，不重启 adbd"

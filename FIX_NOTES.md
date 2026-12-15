@@ -1,6 +1,15 @@
 # 修复说明
 
-- **booted 事件重放导致工作区翻倍（最新一轮）**：继续审查启动链路时发现一处慢机器
+- **执行 adb 命令导致设备掉线（最新一轮）**：用户现象「不执行 adb 命令时设备一直在线，
+  一执行就掉」。真机日志（runtime-2026-12-15）显示 `adb root` 失败后 4 秒设备消失、
+  19 秒被判「已断开（已移除）」。两处缺陷：① 命令下发路径**没有**挂 `DeviceManager.
+  adb_io_lock` —— 自动轮询每 5 秒一次的 `adb devices` 与命令自己的 `adb shell` 同时
+  压在一条 USB 链路上，部分车机 adbd 在「shell + devices 并发」时会直接断链（这把锁
+  本来就是为这个场景加的，文件管理挂了、命令下发漏了）；② `adb root` / `adb unroot`
+  必然重启 adbd，设备消失十几秒，而默认断开宽限只有 15 秒 —— 设备卡被判「已断开」、
+  勾选一并遗忘。详见第 56 轮。
+
+- **booted 事件重放导致工作区翻倍（上一轮）**：继续审查启动链路时发现一处慢机器
   才容易撞上的真缺陷 —— 后端 `boot()` 在「已 booted」时会把同一份 booted 快照**重放**
   一遍（`backend/controllers/base.py` 的 replay 分支，专治「响应丢了但事件其实到了」），
   而前端 `onBooted` 里的 `restoreWorkspaces` **不是幂等的**：第二次执行会把
@@ -11455,3 +11464,76 @@ kill/start 抢 server**，把设备的重连窗口打碎了。
 > 如果修复后设备在窗口结束（约 8 秒）后仍然消失，说明 `adb devices` 里
 > 确实没有它，属于 USB 线/口/供电或车机 adbd 侧问题——程序无法阻止物理
 > 断连，但不会再用自己的轮询把重连过程搅乱。
+
+---
+
+# 第 56 轮（执行 adb 命令导致设备掉线：命令路径未持 adb I/O 锁 + root 切换宽限太短）
+
+## 1. 用户现象与物证
+
+用户原话：**「设备会掉线，我不执行 adb 命令的话它就一直在线，一执行就掉了」**。
+
+`runtime-2026-12-15.log`（设备 `190D333158554304`，车机）：
+
+```
+11:37:45 启动；11:38:01 之后 4 分半钟完全安静（设备一直在线，轮询无声）
+11:42:30 ⚠ 无法确认设备 … 当前是否 root（adb 未返回 id/whoami 输出），已按指令下发 `adb root`
+11:42:30 ✗ 命令失败（退出码 1）：adb root
+11:42:34 ⚠ device.absent  ← 4 秒后设备从 adb 列表消失
+11:42:49 ⚠ device.gone    ← 15 秒默认宽限到点，设备卡被移除、勾选遗忘
+```
+
+## 2. 根因（两处，同一条链路）
+
+### 2.1 命令下发没有挂 adb I/O 锁（这就是「一执行就掉」）
+
+`DeviceManager.adb_io_lock` 的注释写得很清楚：「轮询（adb devices）与文件列表 /
+**命令 shell** 等短命令不能同时压在一条 USB 链路上。部分车机 adbd 在
+『shell + devices 并发』时会直接断链（现场：列目录期间每 5 秒一次轮询，随后
+`error: closed` / 设备消失）」。
+
+但实现上只有 `FileService` 通过 `io_lock=` 挂在锁上；**命令下发（`_execute` →
+`_run_entries`）从来没有取过这把锁**。于是用户每执行一条 `adb shell` / `adb root`，
+它就跑在一条正在被 5 秒轮询的 USB 链路上：空闲时只有轻量 `adb devices`（稳定），
+一旦有设备命令，两者并发 → 车机 adbd 断链 → 设备消失。这也解释了日志里
+`adb shell id -u` / `whoami` 两个探针**都拿不到任何输出**（那一刻链路已经被扯断）。
+
+### 2.2 `adb root` / `adb unroot` 之后沿用 15 秒宽限
+
+这两条命令必然重启设备端 adbd，设备从 `adb devices` 消失十几秒是必然的（车机还要
+再等 USB 重枚举、system_server 就绪）。默认 `DEVICE_GONE_GRACE_S = 15s` 是给
+「轮询抖动 / server 重启」用的，扛不住 adbd 重启：宽限一到设备卡就被判
+「已断开（已移除）」，勾选记忆一起遗忘 —— 用户看到的就是「执行完 root 设备掉了」，
+而且下次还得重新勾设备。
+
+## 3. 改动
+
+| 文件 | 改动 |
+| --- | --- |
+| `backend/controllers/commands.py` | `_execute` 在按设备下发前 `with self.devices.adb_io_lock:` 包住整段 `_run_entries`（交互式 `adb shell` 在整段序列结束前持续持锁）；轮询侧 `acquire(timeout=0.3)` 拿不到就跳过本轮，命令本身不被拖慢。纯 PC 侧命令（无 serial）不占锁。 |
+| `core/constants.py` | 新增 `ADB_RESTART_GRACE_S = 90.0`：`adb root` / `adb unroot` 之后的断开宽限。 |
+| `core/devices.py` | `plan_devices(..., grace=None)`：按 serial 覆盖断开宽限，未登记的设备仍用 `DEVICE_GONE_GRACE_S`。 |
+| `backend/device_service.py` | 新增 `DeviceManager.expect_adbd_restart(serial)`（登记延长宽限 + 运行日志 `device.expect_adbd_restart`）；`refresh` 把 `_grace` 传给 `plan_devices`，设备回到列表或按超宽限遗忘后自动清除登记。 |
+| `backend/controllers/commands.py` | `_skip_root_switch` 在**放行** root 切换时登记预期重启，并在指令台先说明「会重启 adbd、设备可能短暂离线（已保留勾选，重连后自动恢复）」。 |
+
+效果：
+
+- 命令执行期间不再与轮询抢 USB 链路 → 「一执行 adb 命令就掉线」的触发条件消失；
+- `adb root` 之后设备卡保持置灰「重连中」、勾选保留，adbd 重启完自动恢复，
+  不再被报成「设备已断开（已移除）」；
+- 延长宽限是一次性的：设备回到列表即刻回归 15 秒默认值，不长期放宽判定。
+
+## 4. 验证
+
+- 新增 7 条用例：`plan_devices` 按设备延长宽限、不泄漏到其它设备；
+  `expect_adbd_restart` 让设备扛过 adbd 重启并保留勾选、回到列表后登记清除；
+  设备命令执行期间轮询拿不到 `adb_io_lock`、纯 PC 命令不占锁；
+  root 切换放行时登记预期重启并给出提示、重复切换被跳过时不登记。
+- 全量 `pytest`：**2120 passed / 1 skipped**；`ruff check .` All checks passed。
+
+## 5. 仍未做（明确记录）
+
+- `自我审查`：截图 / 设备信息 / 应用列表等**其它**用户触发的短 adb 调用同样没挂这把
+  锁。它们不像命令台那样被高频连点，本轮不动，避免把锁的持有时间拉长到影响轮询。
+- `adb reconnect` 类主动恢复没有加：设备**不在** `adb devices` 列表里时它无从下手，
+  而 `adb reconnect device` 会顺带重置其它设备。是否物理重连不归程序管。
