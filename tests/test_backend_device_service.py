@@ -447,6 +447,60 @@ def test_expect_adbd_restart_keeps_device_through_adbd_restart(monkeypatch):
     assert mgr.selected_serials() == ["A1"]
 
 
+def test_expect_adbd_restart_also_protects_sibling_devices(monkeypatch):
+    """对 B 下发 `adb root`：A（同一 USB 总线）跟着消失时也要保卡片、保勾选。
+
+    真机日志 runtime-2026-12-16：10:13:40 对 2bacb535 下发 root → 10:13:51 车机
+    190D… 从 `adb devices` 里消失（56 秒后才回来），期间被判「已断开（已移除）」、
+    勾选一并遗忘。adbd 重启会让 Windows 重枚举 USB，同一控制器 / 集线器上的另一端
+    是被连带带下去的 —— 它自己没重启，但同样需要 90 秒宽限。
+    """
+    bus, mgr = _fresh(monkeypatch, [("A1", "device", "Car"),
+                                    ("B2", "device", "Phone")])
+    mgr.refresh(verbose=False)
+    mgr.toggle("A1", True)
+    bus.take()
+
+    mgr.expect_adbd_restart("B2")
+    assert "A1" in mgr._sibling_until, "兄弟设备要进时间窗"
+
+    # B2 重启回来了，A1 被同一次 USB 重枚举带下去；此时距 A1 首次缺失已过去 20 秒
+    monkeypatch.setattr(ds.subprocess, "run", _fake_run_factory(
+        lines=_adb_lines([("B2", "device", "Phone")])))
+    monkeypatch.setattr(ds.time, "sleep", lambda s: None)   # 可疑空结果重试间隔
+    with mgr._lock:
+        mgr._absent["A1"] = time.monotonic() - 20.0
+    mgr.refresh(verbose=False)
+
+    ev = next(e for e in bus.take() if e["kind"] == "devices")
+    assert ev["payload"]["gone"] == [], "兄弟设备不能被判成「已移除」"
+    rec = [i for i in ev["payload"]["items"] if i["serial"] == "A1"]
+    assert rec and rec[0]["state"] == "reconnecting"
+    assert rec and rec[0]["checked"] is True, "兄弟设备掉线期间必须保留勾选"
+
+
+def test_sibling_grace_expires_after_window(monkeypatch):
+    """兄弟宽限是**有时间窗**的：窗口过后再掉线按默认 15 秒判定，不长期放宽。"""
+    bus, mgr = _fresh(monkeypatch, [("A1", "device", "Car"),
+                                    ("B2", "device", "Phone")])
+    mgr.refresh(verbose=False)
+    bus.take()
+
+    mgr.expect_adbd_restart("B2")
+    with mgr._lock:                       # 把窗口人为拨到过去
+        mgr._sibling_until["A1"] = time.monotonic() - 1.0
+    monkeypatch.setattr(ds.subprocess, "run", _fake_run_factory(
+        lines=_adb_lines([("B2", "device", "Phone")])))
+    monkeypatch.setattr(ds.time, "sleep", lambda s: None)
+    with mgr._lock:
+        mgr._absent["A1"] = time.monotonic() - 20.0
+    mgr.refresh(verbose=False)
+
+    ev = next(e for e in bus.take() if e["kind"] == "devices")
+    assert ev["payload"]["gone"] == ["A1"]
+    assert "A1" not in mgr._sibling_until, "过期的窗口要清掉"
+
+
 def test_absent_device_stays_visible_with_sticky_check(monkeypatch):
     """宽限内设备：置灰展示、保留勾选与型号、不作为下发目标；重连后自动恢复。"""
     bus, mgr = _fresh(monkeypatch, [("A1", "device", "Pixel"),

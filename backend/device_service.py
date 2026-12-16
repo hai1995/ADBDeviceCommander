@@ -121,6 +121,13 @@ class DeviceManager:
         # 的场合登记（`adb root` / `adb unroot`，见 expect_adbd_restart），设备回到
         # 列表或按超宽限遗忘后立刻移除，其余设备走 DEVICE_GONE_GRACE_S。
         self._grace = {}
+        # 兄弟设备宽限（serial -> monotonic 截止时刻）：`adb root` 重启的是**目标
+        # 设备**的 adbd，但 Windows 侧随即重枚举 USB，同一控制器 / 集线器上的另一端
+        # 经常被一起带下去（现场日志 runtime-2026-12-16：10:13:40 对 2bacb535 下发
+        # root → 10:13:51 车机 190D… 从 `adb devices` 消失，56 秒后才回来）。
+        # 按「登记时刻 + 宽限」的时间窗生效：窗口内该设备若消失，按 ADB_RESTART_GRACE_S
+        # 计算宽限，不会被判成「已断开（已移除）」、勾选也不会被遗忘。
+        self._sibling_until = {}
         self._busy = False         # 刷新互斥（adb 卡顿时不叠加刷新线程）
         self._busy_since = 0.0     # _busy 被占用的时间戳（强制释放用）
         self._busy_owner = 0       # 持有 _busy 的 refresh 实例 id（防止僵死线程回来误释放）
@@ -211,8 +218,16 @@ class DeviceManager:
             return
         with self._lock:
             self._grace[serial] = max(self._grace.get(serial, 0.0), secs)
+            # 兄弟设备：它们不动 adbd，但可能被同一次 USB 重枚举带下去。
+            # 只登记时间窗，不碰它们自己的 _grace（那是「正在重启」的语义）。
+            until = time.monotonic() + secs
+            for _s in list(self.device_state):
+                if _s and _s != serial:
+                    self._sibling_until[_s] = max(
+                        self._sibling_until.get(_s, 0.0), until)
         _rlog.event("device", "expect_adbd_restart", level="INFO",
-                    serial=serial, grace_s=secs)
+                    serial=serial, grace_s=secs,
+                    siblings=len(self._sibling_until))
 
     def wait_adb_idle(self, timeout=12.0):
         """等待 adb 服务端维护窗口结束，返回是否已可安全执行 adb。
@@ -283,10 +298,21 @@ class DeviceManager:
             # 读旧快照 + 规划 + 写新快照 + 广播必须原子化，与 toggle 等互斥
             with self._lock:
                 self._had_devices = bool(devices)
+                # 本轮生效的宽限 = 目标设备自身的「正在重启」宽限 + 兄弟设备的时间窗
+                # （后者只认截止时刻，过期即丢）。合并放在锁内，与 expect_adbd_restart
+                # 的登记互斥；宽限值统一取 ADB_RESTART_GRACE_S —— 消失是从「它自己
+                # 消失的那一刻」开始算的，不需要再按剩余窗口缩短。
+                now_mono = time.monotonic()
+                grace = dict(self._grace)
+                for _s, _until in list(self._sibling_until.items()):
+                    if _until <= now_mono:
+                        self._sibling_until.pop(_s, None)
+                        continue
+                    grace.setdefault(_s, ADB_RESTART_GRACE_S)
                 plan = plan_devices(
                     self.device_checked, self.device_state,
                     self.device_model, devices, prev_absent=self._absent,
-                    grace=self._grace)
+                    grace=grace)
                 # 「预期重启 adbd」的延长宽限只服务于那一次重启：设备回到列表
                 # （states）或已按超宽限遗忘（gone）后立刻回归默认宽限，避免
                 # 一次 root 切换让这台设备此后永远多等 90 秒才被判定断开。

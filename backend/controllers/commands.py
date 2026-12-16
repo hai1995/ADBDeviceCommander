@@ -829,10 +829,18 @@ class CommandMixin:
         # 被判「已断开（已移除）」、勾选一起遗忘，用户看到的就是「一执行
         # adb root 设备就掉了」。同时把「会短暂离线」说出来，避免再去查线缆。
         self.devices.expect_adbd_restart(serial)
+        # 多设备时把「兄弟设备可能一起掉」说清楚：adbd 重启会触发本机 USB 重枚举，
+        # 同一控制器 / 集线器上的另一台（尤其车机）常被一起带下去，用户看到的是
+        # 「执行了一条 root，结果另一台设备掉线了」——这不是出错，但必须提前讲。
+        siblings = []
+        with contextlib.suppress(Exception):
+            siblings = [s for s in (self.devices.device_state or {}) if s != serial]
+        extra = ("；同一 USB 总线上的其它设备（{}）也可能跟着短暂失联".format(
+            "、".join(siblings)) if siblings else "")
         self._push_console(
             "info",
             "» `{}` 会重启设备端 adbd：设备可能短暂离线（已保留勾选，"
-            "重连后自动恢复）".format(cmd.strip()))
+            "重连后自动恢复）{}".format(cmd.strip(), extra))
         return False
 
     def _device_busy_tasks(self, serial):
