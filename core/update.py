@@ -389,16 +389,24 @@ def check(current: str, feed=None, opener=None, timeout: int = TIMEOUT) -> dict:
                 "checked_at": _now()}
 
     last = None
+    stopped_early = False
     for one in feeds:
         last = _check_one(current, one, opener, timeout)
         if last["status"] != "error":
             return last
+        if last.get("network_error"):
+            # 换一个域名走的是同一条网线：再试一次只是又等满一个超时
+            # （现场日志：github.com + api.github.com 各 10 秒 = 白等 20 秒）。
+            stopped_early = True
+            break
     # 全部失败：把「试过几个源」写进原因，否则用户会以为程序只连了一个地址
     if last is None:                       # 理论上不会发生（feeds 必非空）
         return {"status": "error", "current": current or "", "feed": "",
                 "version": "", "notes": "", "url": "", "asset": {},
                 "error": "没有配置任何更新源。", "checked_at": _now()}
-    if len(feeds) > 1:
+    if stopped_early:
+        last["error"] = f"{last['error']}（网络不可达，已跳过其余 {len(feeds) - 1:d} 个更新源）"
+    elif len(feeds) > 1:
         last["error"] = f"{last['error']}（已按顺序尝试 {len(feeds):d} 个更新源）"
     return last
 
@@ -417,7 +425,11 @@ def _check_one(current: str, feed: str, opener, timeout: int) -> dict:
     try:
         code, body = opener(feed, timeout)
     except Exception as e:                      # 任何网络异常都要翻译成人话  # noqa: BLE001
-        _rlog.error("update", e, scope_detail="fetch", host=_host(feed))
+        # 离线 / 内网是常态，不是故障：记一行 INFO（源 + 原因）就够，别每次往
+        # 日志里灌三十行 traceback（现场日志里两条更新检查占了全文一半篇幅）。
+        _rlog.event("update", "fetch_failed", level="INFO", host=_host(feed),
+                    reason=type(e).__name__, detail=str(e))
+        out["network_error"] = True
         out["error"] = ("检查更新失败：连不上 {}（{}）。若这台机器在内网，"
                         "可在 config.json 里把 update_feed 改成内网可访问的版本地址。".format(_host(feed), e))
         return out

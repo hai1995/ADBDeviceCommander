@@ -227,7 +227,9 @@ def test_motw_does_not_touch_exe_dir_in_onefile(tmp_path, monkeypatch):
     _fake_frozen(monkeypatch, str(meipass), exe)
 
     roots = main._motw_cleanup_dirs()
-    assert str(meipass) in roots, "运行时目录树必须清（它是 DLL 的所在地）"
+    # 单文件模式解出来的文件是引导器当场创建的，不可能带 Zone.Identifier：
+    # 一个目录都不用扫（现场日志里这轮扫描花了 0.578s / 78 个二进制）。
+    assert roots == [], "单文件模式没有 MOTW 可清，直接跳过整轮扫描"
     assert str(exe_dir) not in roots, "单文件模式不得动用户的 exe 同目录"
 
 

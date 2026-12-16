@@ -682,22 +682,21 @@ def _motw_cleanup_dirs():
     if (os.environ.get("ADCDC_PROGRAM_DIR") or "").strip():
         return roots
     meipass = getattr(sys, "_MEIPASS", "")
-    if meipass and path_isdir(meipass):
-        roots.append(meipass)
     exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+    if not (meipass and path_isdir(meipass)):
+        return roots
+    # 判据：_MEIPASS 位于 exe 同目录**之下** → 目录模式（onedir）。
+    # 单文件模式不满足：_MEIPASS 在 %TEMP% 下每次新建，解出来的每个文件都是
+    # 引导器**当场创建**的，不可能带 Zone.Identifier —— 逐文件去删一个不存在的
+    # 数据流纯属白烧启动时间（现场日志：78 个二进制 0.578s，占进程内启动的
+    # 五分之一）。这种情况直接返回空，一次 stat 都不做。
+    if not _is_under(exe_dir, meipass):
+        return roots
+    roots.append(meipass)
     if exe_dir and path_isdir(exe_dir) and exe_dir not in roots:
-        # 判据：_MEIPASS 位于 exe 同目录**之下** → 这是目录模式（onedir）。
-        # 那种布局下 exe 同目录就是程序自己的目录（只有本程序的文件），
+        # 目录模式下 exe 同目录就是程序自己的目录（只有本程序的文件），
         # 老版本 PyInstaller 还会把部分 DLL 平铺在 exe 旁边，一并清掉。
-        #
-        # 单文件模式（onefile）不满足这个判据：_MEIPASS 在 %TEMP% 下每次
-        # 新建，exe 同目录是**用户自己放 exe 的地方**（很可能是「下载」
-        # 文件夹，里面还有别的下载物）。递归扫它会顺手删掉那些文件的
-        # 「来自网络」标记 —— 越界且慢。这种情况下只清 _MEIPASS。
-        #
-        # 这个判据只依赖「目录包含关系」，不依赖 PyInstaller 的内部命名约定。
-        if any(_is_under(exe_dir, r) for r in roots):
-            roots.append(exe_dir)
+        roots.append(exe_dir)
     return roots
 
 

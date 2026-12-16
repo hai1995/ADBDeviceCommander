@@ -310,6 +310,52 @@ def test_check_reports_attempt_count_when_all_feeds_fail():
     assert "2 个更新源" in res["error"]
 
 
+def test_network_error_stops_after_first_feed():
+    """第一个源连不上就不要再等第二个：换域名走的是同一条网线。
+
+    现场日志（runtime-2026-12-16）：github.com 与 api.github.com 各等满 10 秒，
+    合计 20 秒纯等待，还各灌了三十行 traceback。
+    """
+    calls = []
+
+    def opener(url, timeout):
+        calls.append(url)
+        raise TimeoutError("timed out")
+
+    res = update.check("2026.1029.1931",
+                       feed=["https://github.com/a.json", "https://api.github.com/b.json"],
+                       opener=opener, timeout=1)
+    assert res["status"] == "error"
+    assert res.get("network_error") is True
+    assert len(calls) == 1, "网络不可达时不应继续试下一个源"
+    assert "网络不可达" in res["error"]
+
+
+def test_network_error_logs_one_info_line_without_traceback(monkeypatch):
+    """连不上只记一行 INFO，不再往日志里灌 traceback（离线是常态，不是故障）。"""
+    events = []
+    errors = []
+
+    class FakeLog:
+        def event(self, *a, **kw):
+            events.append((a, kw))
+
+        def error(self, *a, **kw):
+            errors.append((a, kw))
+
+    monkeypatch.setattr(update, "_rlog", FakeLog())
+
+    def opener(url, timeout):
+        raise OSError("network unreachable")
+
+    update.check("2026.1029.1931", feed=FEED, opener=opener, timeout=1)
+    assert errors == [], "网络不通不是 error 级故障"
+    assert len(events) == 1
+    args, kwargs = events[0]
+    assert args[1] == "fetch_failed"
+    assert kwargs.get("level") == "INFO"
+
+
 def test_explicit_feed_does_not_fall_back():
     """用户配了内网源就只查它 —— 悄悄又去连 GitHub，用户会以为配置没生效。"""
     calls = []

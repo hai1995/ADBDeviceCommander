@@ -976,7 +976,11 @@ def test_poll_skips_while_file_io_lock_is_held(monkeypatch):
     calls = []
 
     def fake_run(cmd, **kw):
-        calls.append(list(cmd))
+        # 只记主线程发出的调用：别的用例可能泄漏出后台轮询线程，它也会走到这个
+        # 被 monkeypatch 的 subprocess.run，于是 `calls` 里冒出无关的 `adb devices`，
+        # 把「持锁期间必须跳过」的断言带偏（全量跑时偶发，单跑必过）。
+        if threading.current_thread() is threading.main_thread():
+            calls.append(list(cmd))
         return type("R", (), {"stdout": _adb_lines([]), "stderr": "",
                               "returncode": 0})()
 
