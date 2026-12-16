@@ -28,6 +28,7 @@ def test_crash_logs_in_same_second_do_not_overwrite(tmp_path, monkeypatch):
     最后一份把前面全部覆盖 —— 而最先炸的那一份才带着根因。
     """
     monkeypatch.setattr(main, "PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr(main, "program_dir", lambda: str(tmp_path))
     monkeypatch.setattr(main, "time", _FrozenTime)
     paths = []
     for i in range(3):
@@ -62,6 +63,7 @@ def test_crash_logs_are_rotated_to_keep_limit(tmp_path, monkeypatch):
     反复重连的坏循环能在短时间内写出成百上千份，填满程序目录/临时目录磁盘。
     """
     monkeypatch.setattr(main, "PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr(main, "program_dir", lambda: str(tmp_path))
     tick = _TickTime()
     monkeypatch.setattr(main, "time", tick)
     monkeypatch.setattr(main, "CRASH_LOG_KEEP", 5)
@@ -84,6 +86,7 @@ def test_crash_log_survives_lone_surrogate(tmp_path, monkeypatch):
     返回 None —— 最需要日志的崩溃场景反而日志全丢。
     """
     monkeypatch.setattr(main, "PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr(main, "program_dir", lambda: str(tmp_path))
     et, ev, tb = _crash("bad-name-\udcff-suffix")
     path = main._write_crash_log("测试", et, ev, tb)
     assert path is not None, "含 surrogate 的异常也必须写出日志"

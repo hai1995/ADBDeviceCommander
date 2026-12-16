@@ -62,7 +62,7 @@ import time
 import uuid
 from collections import deque
 
-from core.longpath import long_path
+from core.longpath import long_path, path_isdir
 
 _LOG_LEVEL_ENV = "ADBDC_LOG_LEVEL"
 _LOG_DIR_ENV = "ADBDC_LOG_DIR"   # 覆盖落盘目录（测试 / 排障时指向别处）
@@ -198,8 +198,13 @@ def _program_dir():
     """程序自身所在目录（exe 旁目录 / 开发态项目根）。
 
     不 import core.constants：runtime_log 是最底层模块，main.py 在导入业务模块
-    之前就要调用 setup()，反向依赖会形成循环；这里用与 program_dir() 相同的规则。
+    之前就要调用 setup()，反向依赖会形成循环；这里用与 program_dir() 相同的规则
+    （含 ADCDC_PROGRAM_DIR：两段式启动器用它把「分发目录」传给内层程序，
+    日志要和 config.json 落在同一处，而不是运行时缓存目录）。
     """
+    override = (os.environ.get("ADCDC_PROGRAM_DIR") or "").strip()
+    if override and path_isdir(override):
+        return os.path.abspath(override)
     if getattr(sys, "frozen", False):
         return os.path.dirname(os.path.abspath(sys.executable))
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

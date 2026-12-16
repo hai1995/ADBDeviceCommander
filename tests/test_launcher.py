@@ -1,0 +1,282 @@
+# -*- coding: utf-8 -*-
+"""两段式打包的启动器测试（launcher.py + build.py 的组装部分）。
+
+覆盖用户提到的三条要求：
+  1. 首次运行解压到本地缓存，之后**不再解压**（直接复用上次的结果）；
+  2. 每次启动都要比对版本号，不一致就重新解压；
+  3. 解压过程不能留下「看起来有目录、其实缺文件」的残骸（否则每次启动都崩）。
+
+另外守着一条容易回归的约定：用户数据目录必须跟着「分发目录」走
+（config.json / commands.json 不能落到运行时缓存里被版本切换清掉）。
+"""
+import json
+import zipfile
+from pathlib import Path
+
+import pytest
+
+import launcher
+
+EXE_NAME = "ADB设备指令台.exe"
+
+
+def _payload_zip(tmp_path, version="2026.1216.1000", files=None, exe_name=EXE_NAME):
+    Path(tmp_path).mkdir(parents=True, exist_ok=True)
+    payload = Path(tmp_path) / "payload.zip"
+    files = files if files is not None else {
+        EXE_NAME: b"FAKE-APP" * 100,
+        "_internal/base_library.zip": b"PYC" * 200,
+        "frontend/index.html": b"<html></html>",
+    }
+    with zipfile.ZipFile(payload, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(launcher.MANIFEST_NAME,
+                    json.dumps({"version": version, "exe": exe_name}, ensure_ascii=False))
+        for name, data in files.items():
+            zf.writestr(name, data)
+    return payload
+
+
+def _exe_with_payload(tmp_path, version="2026.1216.1000", **kw):
+    payload = _payload_zip(tmp_path, version=version, **kw)
+    exe = tmp_path / "app.bin"
+    exe.write_bytes(b"MZ" + b"\0" * 1024)      # 假装是 exe 头
+    foot = launcher.append_payload(exe, payload, version)
+    assert foot is not None
+    return exe, foot, payload
+
+
+# ---------------------------------------------------------------------------
+# footer
+# ---------------------------------------------------------------------------
+def test_footer_roundtrip(tmp_path):
+    exe, foot, payload = _exe_with_payload(tmp_path)
+    assert foot["version"] == "2026.1216.1000"
+    assert foot["size"] == payload.stat().st_size
+    assert foot["sha256"] == launcher.sha256_file(payload)
+    assert foot["offset"] + foot["size"] + launcher.FOOTER.size == exe.stat().st_size
+
+
+def test_read_footer_rejects_plain_file(tmp_path):
+    plain = tmp_path / "plain.bin"
+    plain.write_bytes(b"not a packaged exe" * 10)
+    assert launcher.read_footer(plain) is None
+
+
+def test_read_footer_rejects_truncated_copy(tmp_path):
+    """拷贝不完整（尾部少一段）必须判成「包不完整」，不能拿去当 zip 解。"""
+    exe, _foot, _payload = _exe_with_payload(tmp_path)
+    data = exe.read_bytes()
+    exe.write_bytes(data[:-100])
+    assert launcher.read_footer(exe) is None
+
+
+def test_read_footer_rejects_tampered_size(tmp_path):
+    """footer 被改写导致「偏移 + 长度 + footer ≠ 文件大小」时判无效。"""
+    exe, foot, _payload = _exe_with_payload(tmp_path)
+    bad = launcher.build_footer(foot["version"], foot["offset"], foot["size"] - 8,
+                                foot["sha256"])
+    data = exe.read_bytes()
+    exe.write_bytes(data[:-launcher.FOOTER.size] + bad)
+    assert launcher.read_footer(exe) is None
+
+
+# ---------------------------------------------------------------------------
+# 首次解压 / 之后复用
+# ---------------------------------------------------------------------------
+def test_ensure_runtime_extracts_once_then_reuses(tmp_path):
+    exe, foot, _payload = _exe_with_payload(tmp_path)
+    root = tmp_path / "cache"
+
+    inner = launcher.ensure_runtime(exe, foot, root=root)
+    assert inner.is_file()
+    assert inner.read_bytes() == b"FAKE-APP" * 100
+    marker = json.loads((inner.parent / launcher.MARKER_NAME).read_text(encoding="utf-8"))
+    assert marker["version"] == foot["version"]
+    assert marker["sha256"] == foot["sha256"]
+    assert marker["exe"] == EXE_NAME
+
+    # 把 exe 尾部的载荷整段抹掉：若是「又解压了一次」，这里必然报错；
+    # 能正常返回同一个内层程序，说明走的是缓存命中（根本没读载荷）。
+    data = bytearray(exe.read_bytes())
+    start = foot["offset"]
+    for i in range(start, start + 64):
+        data[i] = 0
+    exe.write_bytes(bytes(data))
+    again = launcher.ensure_runtime(exe, foot, root=root)
+    assert again == inner
+
+
+def test_version_change_reextracts_into_new_dir(tmp_path):
+    root = tmp_path / "cache"
+    exe1, foot1, _p1 = _exe_with_payload(tmp_path / "v1", version="2026.1216.1000")
+    first = launcher.ensure_runtime(exe1, foot1, root=root)
+
+    exe2, foot2, _p2 = _exe_with_payload(tmp_path / "v2", version="2026.1216.1200",
+                                         files={EXE_NAME: b"NEW-APP", "_internal/x": b"y"})
+    second = launcher.ensure_runtime(exe2, foot2, root=root)
+
+    assert first != second
+    assert second.read_bytes() == b"NEW-APP"
+    assert "2026.1216.1200" in second.parent.name
+    assert "2026.1216.1000" in first.parent.name
+
+
+def test_same_version_but_new_payload_uses_separate_cache(tmp_path):
+    """同一个版本号重新打包（只改了前端）也要失效：目录名带载荷指纹。"""
+    root = tmp_path / "cache"
+    exe1, foot1, _p1 = _exe_with_payload(tmp_path / "a", version="2026.1216.1000")
+    first = launcher.ensure_runtime(exe1, foot1, root=root)
+
+    exe2, foot2, _p2 = _exe_with_payload(tmp_path / "b", version="2026.1216.1000",
+                                         files={EXE_NAME: b"REPACKED"})
+    second = launcher.ensure_runtime(exe2, foot2, root=root)
+
+    assert first.parent != second.parent
+    assert second.read_bytes() == b"REPACKED"
+
+
+def test_missing_inner_exe_in_cache_triggers_reextract(tmp_path):
+    """缓存目录在、但主程序被删了（杀毒误删 / 清理工具）→ 必须重解。"""
+    exe, foot, _payload = _exe_with_payload(tmp_path)
+    root = tmp_path / "cache"
+    inner = launcher.ensure_runtime(exe, foot, root=root)
+    inner.unlink()
+
+    again = launcher.ensure_runtime(exe, foot, root=root)
+    assert again.is_file()
+    assert again.read_bytes() == b"FAKE-APP" * 100
+
+
+def test_corrupt_payload_raises_and_leaves_no_usable_cache(tmp_path):
+    bad = tmp_path / "bad.zip"
+    bad.write_bytes(b"this is not a zip")
+    exe = tmp_path / "app.bin"
+    exe.write_bytes(b"MZ" + b"\0" * 128)
+    foot = launcher.append_payload(exe, bad, "2026.1216.1000")
+    root = tmp_path / "cache"
+
+    with pytest.raises((zipfile.BadZipFile, RuntimeError)):
+        launcher.ensure_runtime(exe, foot, root=root)
+
+    target = launcher.runtime_dir(foot["version"], foot["sha256"], root)
+    assert not target.exists()                      # 没有"半成品"冒充可用缓存
+    leftovers = [p for p in root.iterdir() if p.name.startswith(".staging-")]
+    assert leftovers == []                          # staging 也收干净了
+
+
+def test_payload_without_manifest_is_rejected(tmp_path):
+    payload = tmp_path / "payload.zip"
+    with zipfile.ZipFile(payload, "w") as zf:
+        zf.writestr(EXE_NAME, b"x")
+    exe = tmp_path / "app.bin"
+    exe.write_bytes(b"MZ" + b"\0" * 64)
+    foot = launcher.append_payload(exe, payload, "2026.1216.1000")
+    with pytest.raises(RuntimeError):
+        launcher.ensure_runtime(exe, foot, root=tmp_path / "cache")
+
+
+# ---------------------------------------------------------------------------
+# 旧版本清理
+# ---------------------------------------------------------------------------
+def test_cleanup_old_keeps_current_and_drops_stale(tmp_path):
+    root = tmp_path / "cache"
+    old = root / "2026.1201.0900-aaaaaaaa"
+    (old / "_internal").mkdir(parents=True)
+    (old / launcher.MARKER_NAME).write_text("{}", encoding="utf-8")
+    current = root / "2026.1216.1000-bbbbbbbb"
+    current.mkdir(parents=True)
+    # 正在解压中的 staging（刚创建，不该被别的实例删掉）
+    fresh_staging = root / ".staging-1-2"
+    fresh_staging.mkdir()
+
+    removed = launcher.cleanup_old(root=root, keep=current)
+    assert removed == 1
+    assert current.is_dir()
+    assert not old.exists()
+    assert fresh_staging.is_dir()
+
+
+# ---------------------------------------------------------------------------
+# 「分发目录」传递给内层程序（用户数据不能落到缓存里）
+# ---------------------------------------------------------------------------
+def test_program_dir_honours_launcher_env(monkeypatch, tmp_path):
+    from core import constants
+
+    monkeypatch.setenv(launcher.ENV_PROGRAM_DIR, str(tmp_path))
+    assert Path(constants.program_dir()) == tmp_path.resolve()
+    # 可编辑资源优先从分发目录找
+    (tmp_path / "frontend").mkdir()
+    (tmp_path / "frontend" / "index.html").write_text("x", encoding="utf-8")
+    assert Path(constants.resource_path("frontend/index.html")) == \
+        tmp_path / "frontend" / "index.html"
+
+
+def test_prefs_path_follows_program_dir(monkeypatch, tmp_path):
+    from core import prefs
+
+    monkeypatch.setenv(launcher.ENV_PROGRAM_DIR, str(tmp_path))
+    assert Path(prefs.prefs_path()) == tmp_path / "config.json"
+
+
+def test_runtime_log_dir_follows_program_dir(monkeypatch, tmp_path):
+    from core import runtime_log
+
+    monkeypatch.setenv(launcher.ENV_PROGRAM_DIR, str(tmp_path))
+    assert Path(runtime_log._program_dir()) == tmp_path.resolve()
+
+
+# ---------------------------------------------------------------------------
+# build.py 的两段式组装
+# ---------------------------------------------------------------------------
+def _build_args():
+    import argparse
+    return argparse.Namespace(
+        mode="launcher", console=False, clean=True, with_numpy=False,
+        dist_dir=Path("dist"), work_dir=Path("build"), log_level="WARN",
+    )
+
+
+def test_launcher_build_args_are_onefile_and_carry_entry_only():
+    import build
+
+    args = build.launcher_pyinstaller_args(_build_args())
+    assert "--onefile" in args
+    assert "--onedir" not in args
+    assert str(build.ROOT / "launcher.py") in args
+    joined = " ".join(args)
+    assert "frontend" not in joined            # 启动器不带业务资源
+    assert "--add-data" not in args
+
+
+def test_payload_build_args_are_onedir_with_separate_dirs():
+    import build
+
+    args = build.pyinstaller_args(_build_args(), mode="onedir",
+                                  dist=build.payload_stage_dir("build"),
+                                  work=build.payload_work_dir("build"))
+    assert "--onedir" in args and "--onefile" not in args
+    assert str(build.payload_stage_dir("build")) in args
+    assert str(build.payload_work_dir("build")) in args
+    assert "--add-data" in args                # 载荷必须带 frontend
+
+
+def test_verify_launcher_exe_reports_missing_payload(tmp_path):
+    import build
+
+    plain = tmp_path / "plain.exe"
+    plain.write_bytes(b"MZ" + b"\0" * 4096)
+    assert build.verify_launcher_exe(plain)      # 没有 footer → 有问题
+
+    exe, _foot, _payload = _exe_with_payload(tmp_path)
+    assert build.verify_launcher_exe(exe) == []
+
+
+def test_launcher_mode_is_default():
+    """默认模式必须是两段式（否则用户拿到的还是「每次启动都解压」的旧行为）。"""
+    import build
+
+    parser = build.build_arg_parser()
+    assert parser.parse_args([]).mode == "launcher"
+    assert parser.parse_args(["--launcher"]).mode == "launcher"
+    assert parser.parse_args(["--onefile"]).mode == "onefile"
+    assert parser.parse_args(["--onedir"]).mode == "onedir"

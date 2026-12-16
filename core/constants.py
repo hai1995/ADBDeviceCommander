@@ -482,7 +482,16 @@ def program_dir() -> str:
 
     命令导入 / 导出默认值落到此处：用户不指定路径时，备份文件就生成在
     程序同目录，方便随程序一起拷贝分发，也符合「程序运行处的路径」直觉。
+
+    两段式打包（启动器 + 运行时缓存）下要特别注意：内层程序实际跑在
+    %LOCALAPPDATA%\\...\\runtime\\<版本>-<指纹>\\ 里，**不是**用户放 exe 的地方。
+    启动器通过环境变量 ADCDC_PROGRAM_DIR 把「分发目录」传进来，这里优先采用
+    —— 否则 config.json / commands.json 会写进缓存目录，换版本清缓存时用户的
+    配置和命令库会跟着一起消失。
     """
+    override = (os.environ.get("ADCDC_PROGRAM_DIR") or "").strip()
+    if override and path_exists(override):
+        return os.path.abspath(override)
     if getattr(sys, "frozen", False):
         return os.path.dirname(os.path.abspath(sys.executable))
     return PROJECT_ROOT
@@ -496,10 +505,7 @@ def resource_path(rel: str) -> str:
     打包后，可编辑资源（commands.json / assets / frontend）优先使用 exe
     旁那份；不存在时才回退到内置解包副本。
     """
-    if getattr(sys, "frozen", False):
-        base_dir = os.path.dirname(os.path.abspath(sys.executable))
-    else:
-        base_dir = PROJECT_ROOT
+    base_dir = program_dir()
     local = os.path.join(base_dir, rel)
     if path_exists(local):
         return local

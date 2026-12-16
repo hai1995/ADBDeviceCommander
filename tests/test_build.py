@@ -346,25 +346,36 @@ def test_webview_start_never_uses_ssl():
 # ---------------------------------------------------------------------------
 # 命令行开关：文档里写过的写法必须真的可用
 # ---------------------------------------------------------------------------
-def test_default_mode_is_onefile(monkeypatch):
-    """默认必须是**单文件**模式：分发件就是一个 exe，同事双击即用。
+def test_default_mode_is_two_stage_launcher(monkeypatch):
+    """默认必须是**两段式单文件**：分发件只有一个 exe，且后续启动不再解压整包。
 
-    回归锁定（两次方向相反的教训）：
+    历史教训（两次方向相反的）：
     * 曾经默认 onedir（目录 + _internal/）—— 分发件要拷整个文件夹，且从网上
       下载解压后每个 DLL 都带 Zone.Identifier，.NET 的 CAS 加载器**拒绝加载**
       托管 DLL（WebView2 的 Microsoft.Web.WebView2.Core.dll），程序直接崩。
-    * 曾经默认 onefile 但整包含 numpy（68.7MB）—— 每次启动解压整包，用户实报
-      「启动二十多秒」。
-    现在默认 onefile + 不打 numpy：崩溃从结构上消失，exe 体积也降了 21%。
+    * 后来默认 onefile（整包塞进 exe）—— 崩溃从结构上消失了，但 PyInstaller
+      每次启动都要把整包解到 %TEMP%，用户实报「启动二十多秒」。
+    现在默认 launcher：启动器（单文件 exe）+ 尾部运行时载荷，首次运行解压到
+    本地缓存、之后直接复用；载荷由我们自己解压，Zone.Identifier 那条崩溃依然
+    不会回来。
     """
     seen = []
     monkeypatch.setattr(build, "check_sources", lambda: [])
     monkeypatch.setattr(build, "clean_junk", lambda root: [])
+    # 两段式要求 PyInstaller ≥ 6；测试机不一定装了，这里直接放行版本闸门
+    monkeypatch.setattr(build, "check_launcher_pyinstaller", lambda: None)
     monkeypatch.setattr(build, "run_pyinstaller",
                         lambda args, dry: seen.append(args) or (0, ""))
     assert build.main(["--dry-run", "--no-deps"]) == 0
-    assert seen and "--onefile" in seen[0], seen
-    assert "--onedir" not in seen[0]
+    assert len(seen) == 2, seen
+    payload_args, launcher_args = seen
+    # 载荷：onedir（启动快的目录形态），带业务资源
+    assert "--onedir" in payload_args and "--onefile" not in payload_args
+    assert "--add-data" in payload_args
+    # 启动器：onefile（分发件只有一个 exe），只带 launcher.py
+    assert "--onefile" in launcher_args and "--onedir" not in launcher_args
+    assert str(build.ROOT / "launcher.py") in launcher_args
+    assert "--add-data" not in launcher_args
 
 
 def test_documented_onedir_flag_is_accepted(monkeypatch):

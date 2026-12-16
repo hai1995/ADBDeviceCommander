@@ -325,10 +325,9 @@ def _write_crash_log(title, exc_type, exc, tb):
     ])
     # 优先写程序（exe / 脚本）所在目录，方便同事把崩溃日志随包发回；
     # 目录不存在 / 无写权限时退回系统临时目录兜底。
-    if getattr(sys, "frozen", False):
-        base = os.path.dirname(os.path.abspath(sys.executable))
-    else:
-        base = PROJECT_ROOT
+    # program_dir() 已处理两段式启动器的「分发目录」覆盖（ADCDC_PROGRAM_DIR）：
+    # 崩溃日志要和 config.json 落在同一处，而不是运行时缓存目录。
+    base = program_dir()
     candidates = [base]
     import tempfile
     candidates.append(tempfile.gettempdir())
@@ -677,6 +676,11 @@ def _motw_cleanup_dirs():
     目录找不到 → MOTW 清理**静默跳过** → 那个崩溃又回来了，还查不出原因。
     """
     roots = []
+    # 两段式打包：内层程序跑在启动器解压出来的运行时缓存目录里。那些文件是
+    # 启动器**自己写盘**的，本来就不带 Zone.Identifier，再逐文件扫一遍纯属浪费
+    # 启动时间（2000+ 个文件）。判据用启动器注入的环境变量。
+    if (os.environ.get("ADCDC_PROGRAM_DIR") or "").strip():
+        return roots
     meipass = getattr(sys, "_MEIPASS", "")
     if meipass and path_isdir(meipass):
         roots.append(meipass)

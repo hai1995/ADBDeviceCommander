@@ -6,7 +6,10 @@
 # 里，和本次提交毫无关系。build.yml 特意把 ubuntu-24.04 写死、升级由我们自己
 # 挑时间做，依赖这边应当是同一套策略。要升级时显式改这里，跑一遍完整构建。
 pywebview>=6.0,<7        # Web 版宿主（Windows 基于 WebView2），main.py 必需
-pyinstaller>=5.0,<7      # 打包成 exe（仅构建时需要；由 python build.py 调用）
+pyinstaller>=6.0,<7      # 打包成 exe（仅构建时需要；由 python build.py 调用）
+                         # ≥6 是硬要求：两段式打包把运行时载荷追加在 exe 尾部，
+                         # 只有 6.x 的引导器会「从尾部向前扫描」找自己的归档 cookie
+                         # （旧版按 EOF 定位，追加数据会导致 exe 起不来）
 # 可选（装了会更快：截图写系统剪贴板时的 PNG filter 还原 / BGR 换位向量化，
 # 1080x2400 快 2 倍以上；缺省时 core/clipboard.py 自动回退纯 Python，结果一致）
 numpy>=1.21,<3

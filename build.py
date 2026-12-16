@@ -10,7 +10,9 @@
 
 用法
 ----
-    python build.py                 # 单文件 exe（默认）：分发件就是**一个 exe**
+    python build.py                 # 单文件 exe（默认）：启动器 + 内置运行时载荷
+    python build.py --launcher      # 等价于上面的默认值（写出来更明确）
+    python build.py --onefile       # 旧式单文件：整包塞进 exe，每次启动都要解压
     python build.py --onedir        # 目录模式（仅供本机排查：启动快，但分发要整目录）
     python build.py --console       # 保留控制台窗口（排查「闪一下就没」）
     python build.py --bump          # 打包前先用 tools/bump_version.py 递增版本号
@@ -45,28 +47,44 @@ Framework 的程序集加载器**拒绝加载**带此标记的托管 DLL，于�
       (异常来自 HRESULT: 0x80131515)
     ---> System.NotSupportedException: 尝试从一个网络位置加载程序集 ...
 
-单文件模式**从结构上根除**这个问题：exe 每次启动把内置归档解压到
-%TEMP% 下新建的目录，那些文件是**当场创建**的，没有也不可能有
-Zone.Identifier —— .NET 不会再拒绝加载。代价是每次启动都要解压整包
-（见下节「启动速度」）。
+单文件模式**从结构上根除**这个问题：运行时文件由程序**当场创建**，没有也不
+可能有 Zone.Identifier —— .NET 不会再拒绝加载。
 
-启动速度：单文件模式怎么把解压耗时压下来
-------------------------------------------
-单文件模式每次启动都要把整包解压到 %TEMP%，这一步完全在 Python 代码
-之前发生（程序内部任何计时都看不到），是「双击到窗口出现」的主要成本。
-三件事一起做，把它压到可接受：
+启动速度：启动器 + 一次性解压缓存（v2026.1216 起）
+--------------------------------------------------
+旧做法是「整包打进 exe」，PyInstaller onefile 每次启动都要先把 50MB+ / 2000+
+个文件解压到 %TEMP%\\_MEIxxxx\\，这一步完全在 Python 代码之前发生（程序内部任何
+计时都看不到），是「双击 → 窗口出现」的主要成本。
+
+现在改成两段式，分发件仍然是**一个 exe**：
+
+    ADB设备指令台.exe = 启动器（launcher.py，很小） + [运行时载荷 zip] + [footer]
+
+* 载荷是真正的应用（onedir 布局），追在 exe 尾部，footer 记录版本号与载荷指纹；
+* 启动器每次启动只读 footer、比对缓存，命中就直接拉起缓存里的程序，
+  **不解压任何东西**；只有「首次运行」或「版本号 / 载荷指纹变了」才解压一次，
+  解到 %LOCALAPPDATA%\\ADBDeviceCommander\\runtime\\<版本>-<指纹>\\；
+* 用户数据（config.json / commands.json / logs）通过环境变量
+  ADCDC_PROGRAM_DIR 指回**分发目录**，不随缓存一起被清掉或换版本；
+* 载荷是我们自己解压的，解出来的文件同样没有 Zone.Identifier —— 上面那条
+  .NET 拒绝加载的崩溃依然不会回来。
+
+首次运行仍然要解一次包，所以下面这些「减小解压量」的优化照旧保留：
 
 1. **默认不把 numpy 打进包**（`--with-numpy` 可显式打开）。numpy 在
    requirements.txt 里本就是**可选**加速项（PNG filter 还原 / BGR 换位
    向量化），缺它时 core/clipboard.py 自动回退纯 Python，**结果逐字节
    一致**（tests/test_core_clipboard.py 有对拍用例）。而 numpy 的 Windows
    轮子装完约 40MB、1184 个文件 —— 实测单文件 exe 从 68.7MB 降到 54.2MB
-   （-21%），解压的文件数也少一大截，杀毒软件的逐文件扫描同步变快。
+   （-21%），解包的文件数也少一大截，杀毒软件的逐文件扫描同步变快。
 2. **前端分步加载**：窗口先出加载页，再按「上次停留的 tab → 用户切到
    哪个 tab 就加载哪个」逐块加载（见 frontend/js/app.js 的 prepareTab）。
    指令库、Logcat 包列表（一次设备调用）等重活不再挤在启动关键路径上。
 3. **exe 同目录优先的资源查找**：frontend/ 等资源仍打进包内（走
    resource_path 的 _MEIPASS 回退），不依赖 exe 旁边的任何文件。
+
+需要旧行为（整包 onefile、每次启动都解压）时用 `--onefile`：它保留原路径，
+用于排查「是不是启动器这一层引入的问题」。
 
 `frontend/`（界面代码）与使用说明都只打进 exe 内部，使用者无需也不会去改；
 使用说明在程序「关于」页的「使用说明」子 tab 内直接阅读。
@@ -284,12 +302,20 @@ def bundled_native_dll():
 # ---------------------------------------------------------------------------
 # 命令构造
 # ---------------------------------------------------------------------------
-def pyinstaller_args(args) -> list:
-    """把命令行参数翻译成 PyInstaller 参数列表。"""
+def pyinstaller_args(args, mode=None, entry=None, dist=None, work=None) -> list:
+    """把命令行参数翻译成 PyInstaller 参数列表。
+
+    默认用 args.mode / main.py / build 下的暂存目录；两段式打包会显式传入
+    mode="onedir" 与独立的 dist/work（载荷与启动器各建各的，互不覆盖）。
+    """
+    mode = mode or args.mode
+    entry = entry or ENTRY
+    dist = Path(dist) if dist is not None else stage_dir(args.work_dir)
+    work = Path(work) if work is not None else Path(args.work_dir).resolve()
     out = ["--noconfirm"]
     if args.clean:
         out.append("--clean")
-    out.append("--onefile" if args.mode == "onefile" else "--onedir")
+    out.append("--onefile" if mode == "onefile" else "--onedir")
     if not args.console:
         out.append("--windowed")          # 无控制台窗口（GUI 程序）
     out += ["--name", APP_NAME]
@@ -323,17 +349,183 @@ def pyinstaller_args(args) -> list:
     # 先打进 build/ 下的暂存目录，再由本脚本拷进 dist/：
     # 直接把 dist/ 当 --distpath 时，PyInstaller 会先 os.remove 旧 exe —— 一旦那一步
     # 失败（文件被占用，或被「安全删除」类钩子拦截）整个构建就白跑了。
-    out += ["--distpath", str(stage_dir(args.work_dir)),
-            "--workpath", str(Path(args.work_dir).resolve()),
-            "--specpath", str(Path(args.work_dir).resolve()),  # spec 只在 build/ 里
+    out += ["--distpath", str(dist),
+            "--workpath", str(work),
+            "--specpath", str(work),  # spec 只在 build/ 里
             "--log-level", args.log_level,
-            str(ROOT / ENTRY)]
+            str(ROOT / entry)]
     return out
 
 
 def stage_dir(work_dir) -> Path:
     """PyInstaller 的真正输出目录（build/ 下的暂存区，不直接落在 dist/）。"""
     return Path(work_dir).resolve() / "dist_stage"
+
+
+# ---------------------------------------------------------------------------
+# 两段式打包：启动器（单文件）+ 追加在尾部的运行时载荷
+# ---------------------------------------------------------------------------
+# 为什么要分两段：PyInstaller onefile 每次启动都要把整包解到 %TEMP%，那是
+# 「双击 → 窗口出现」的主要成本。把真正的应用打成 onedir 载荷追在 exe 尾部，
+# 由 launcher.py 首次运行时解压到本地缓存、之后直接复用，启动就只剩「启动器
+# 自身解压（很小）+ 读 footer」。
+LAUNCHER_ENTRY = "launcher.py"
+
+# 两段式打包要求 PyInstaller ≥ 6：6.x 的引导器会「从文件尾部向前扫描」查找自己的
+# 归档 cookie（bootloader/src/pyi_archive.c 的 _pyi_archive_find_pkg_cookie_offset），
+# 所以尾部追加的运行时载荷不会让它找不到归档；5.x 是按 EOF 直接定位 cookie 的，
+# 追加数据会让 exe 起不来（双击无反应 / "Cannot open self"）。
+_MIN_PYI_FOR_LAUNCHER = (6, 0)
+
+
+def check_launcher_pyinstaller():
+    """校验 PyInstaller 版本，返回 None 表示可用，否则返回中文原因。"""
+    try:
+        from PyInstaller import __version__ as pyi_version
+    except Exception:                       # noqa: BLE001  没装就是不可用
+        return "未安装 PyInstaller"
+    try:
+        nums = tuple(int(x) for x in re.findall(r"\d+", pyi_version)[:2])
+    except ValueError:
+        return f"无法识别 PyInstaller 版本：{pyi_version}"
+    if nums < _MIN_PYI_FOR_LAUNCHER:
+        return (f"当前 PyInstaller {pyi_version} 太旧：两段式打包需要 6.0+"
+                "（旧版引导器不支持在 exe 尾部附加数据）。"
+                "请执行 pip install -U 'pyinstaller>=6,<7'，"
+                "或改用 --onefile 打旧式单文件包。")
+    return None
+
+
+def payload_stage_dir(work_dir) -> Path:
+    """载荷（onedir 应用）的暂存目录。"""
+    return Path(work_dir).resolve() / "payload_stage"
+
+
+def payload_work_dir(work_dir) -> Path:
+    """载荷构建的 PyInstaller 工作目录（与启动器分开，spec / 缓存不打架）。"""
+    return Path(work_dir).resolve() / "payload"
+
+
+def launcher_work_dir(work_dir) -> Path:
+    """启动器构建的 PyInstaller 工作目录。"""
+    return Path(work_dir).resolve() / "launcher"
+
+
+def launcher_pyinstaller_args(args) -> list:
+    """启动器的 PyInstaller 参数：只有 launcher.py，不带任何业务数据。
+
+    体积直接决定每次启动的解压量，所以这里刻意加 --onefile（启动器必须是单个
+    exe）+ 排除一切本项目用不到的模块，绝不把 frontend / native 之类打进来。
+    """
+    out = ["--noconfirm"]
+    if args.clean:
+        out.append("--clean")
+    out += ["--onefile", "--windowed", "--name", APP_NAME]
+    icon = ROOT / "assets" / "app.ico"
+    if icon.exists():
+        out += ["--icon", str(icon)]
+    for mod in EXCLUDE_MODULES + OPTIONAL_EXCLUDE_MODULES:
+        out += ["--exclude-module", mod]
+    out += ["--distpath", str(stage_dir(args.work_dir)),
+            "--workpath", str(launcher_work_dir(args.work_dir)),
+            "--specpath", str(launcher_work_dir(args.work_dir)),
+            "--log-level", args.log_level,
+            str(ROOT / LAUNCHER_ENTRY)]
+    return out
+
+
+def make_payload_zip(app_dir: Path, dest: Path, version: str, exe_name: str) -> Path:
+    """把 onedir 产物压成载荷 zip（根目录放清单 + 主程序 + _internal/）。"""
+    import json
+    import time as _time
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    count = 0
+    total = 0
+    manifest = {"version": version, "exe": exe_name,
+                "built_at": int(_time.time())}
+    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        zf.writestr("payload.json", json.dumps(manifest, ensure_ascii=False))
+        for dirpath, dirnames, filenames in os.walk(app_dir):
+            dirnames.sort()
+            for fn in sorted(filenames):
+                p = Path(dirpath) / fn
+                if not p.is_file():
+                    continue
+                zf.write(p, p.relative_to(app_dir).as_posix())
+                count += 1
+                total += p.stat().st_size
+    print(f"运行时载荷：{dest}（{count:d} 个文件，原始 {total / 1024 / 1024:.1f} MB，"
+          f"压缩后 {dest.stat().st_size / 1024 / 1024:.1f} MB）")
+    return dest
+
+
+def build_payload(args):
+    """打 onedir 载荷并压成 zip，返回 (载荷 zip 路径, 版本号)；失败返回 (None, 版本)。"""
+    version = app_version()
+    dist = payload_stage_dir(args.work_dir)
+    work = payload_work_dir(args.work_dir)
+    if not args.dry_run:
+        shutil.rmtree(dist, ignore_errors=True)
+    rc, log = run_pyinstaller(
+        pyinstaller_args(args, mode="onedir", dist=dist, work=work), args.dry_run)
+    if rc != 0:
+        verdict, why = diagnose_build_failure(
+            log, dist / APP_NAME / (APP_NAME + (".exe" if os.name == "nt" else "")))
+        if verdict != "tolerable":
+            print(f"[错误] 载荷构建失败（PyInstaller 退出码 {rc:d}）。{why}",
+                  file=sys.stderr)
+            return None, version
+        print(f"[警告] {why}（载荷本体完整，继续）")
+    if args.dry_run:
+        return None, version
+    app_dir = dist / APP_NAME
+    if not app_dir.is_dir():
+        print(f"[错误] 未找到载荷产物目录：{app_dir}", file=sys.stderr)
+        return None, version
+    exe_name = APP_NAME + (".exe" if os.name == "nt" else "")
+    if not (app_dir / exe_name).is_file():
+        print(f"[错误] 载荷里缺少主程序：{app_dir / exe_name}", file=sys.stderr)
+        return None, version
+    payload = Path(args.work_dir).resolve() / "payload.zip"
+    return make_payload_zip(app_dir, payload, version, exe_name), version
+
+
+def build_launcher_exe(args, payload_zip: Path, version: str):
+    """打启动器并把载荷追到尾部，返回暂存区里的最终 exe（失败返回 None）。"""
+    import launcher as launcher_mod
+    rc, log = run_pyinstaller(launcher_pyinstaller_args(args), args.dry_run)
+    if args.dry_run:
+        print("（--dry-run：未真正追加载荷）")
+        return None
+    if rc != 0:
+        print(f"[错误] 启动器构建失败（PyInstaller 退出码 {rc:d}）。{log[-800:]}",
+              file=sys.stderr)
+        return None
+    staged = exe_dir(stage_dir(args.work_dir), "onefile") \
+        / (APP_NAME + (".exe" if os.name == "nt" else ""))
+    if not staged.is_file():
+        print(f"[错误] 未找到启动器产物：{staged}", file=sys.stderr)
+        return None
+    foot = launcher_mod.append_payload(staged, payload_zip, version)
+    if not foot:
+        print("[错误] 追加载荷后 footer 校验失败（exe 可能被截断）", file=sys.stderr)
+        return None
+    print(f"启动器 + 载荷：{staged.name}（版本 {version}，载荷 "
+          f"{foot['size'] / 1024 / 1024:.1f} MB）")
+    return staged
+
+
+def verify_launcher_exe(exe: Path) -> list:
+    """发布前自检：单文件 exe 尾部必须有可解析的载荷 footer。"""
+    import launcher as launcher_mod
+    problems = []
+    foot = launcher_mod.read_footer(exe)
+    if not foot:
+        problems.append(f"未在 exe 尾部找到运行时载荷（footer 解析失败）：{exe}")
+    elif not foot.get("version") or foot.get("size", 0) <= 0:
+        problems.append(f"载荷 footer 内容异常（version={foot.get('version')!r}，"
+                        f"size={foot.get('size')!r}）：{exe}")
+    return problems
 
 
 def check_sources() -> list:
@@ -658,20 +850,24 @@ def publish_from_stage(src_dir: Path, target: Path, exe: Path, mode: str):
     return exe
 
 
-def main(argv=None) -> int:
+def build_arg_parser() -> argparse.ArgumentParser:
+    """构建命令行解析器。独立成函数，便于测试直接断言默认模式等约定。"""
     ap = argparse.ArgumentParser(description="用 PyInstaller 打包 ADB 设备指令台")
-    ap.add_argument("--mode", choices=("onefile", "onedir"), default="onefile",
-                    help="onefile=单文件 exe（默认）：分发件就是一个 exe，"
-                         "从结构上根除「解压出来的 DLL 带 Zone.Identifier → "
-                         ".NET 拒绝加载」的崩溃；onedir=目录模式（仅供本机"
-                         "排查：启动快，但分发要整目录，且会带上那个崩溃）")
+    ap.add_argument("--mode", choices=("launcher", "onefile", "onedir"),
+                    default="launcher",
+                    help="launcher=单文件 exe（默认）：启动器 + 尾部载荷，首次运行"
+                         "解压到本地缓存、之后直接复用（启动快得多）；"
+                         "onefile=旧式单文件（每次启动都解压整包，仅供排错对比）；"
+                         "onedir=目录模式（仅供本机排查：启动快，但分发要整目录）")
     # 文档（本文件头部说明与 README）一直写着 `--onedir` / `--onefile`，但实际只存在
     # `--mode`：照文档执行会直接 `error: unrecognized arguments: --onedir` 退出码 2。
     # 这里补成同义开关，两条路都能走。
+    ap.add_argument("--launcher", dest="mode", action="store_const", const="launcher",
+                    help="等价于默认的两段式单文件（启动器 + 尾部载荷）")
     ap.add_argument("--onedir", dest="mode", action="store_const", const="onedir",
                     help="等价于 --mode onedir（目录模式：仅供本机排查）")
     ap.add_argument("--onefile", dest="mode", action="store_const", const="onefile",
-                    help="等价于 --mode onefile（单文件 exe：默认）")
+                    help="等价于 --mode onefile（旧式单文件：每次启动都解压整包）")
     ap.add_argument("--with-numpy", dest="with_numpy", action="store_true",
                     help="把 numpy 也打进 exe（默认不打：单文件模式每次启动"
                          "都要解压整包，numpy 的 ~40MB/1184 个文件直接变成"
@@ -703,7 +899,11 @@ def main(argv=None) -> int:
                          "缺失即中止打包，绝不静默产出「无同源录制扩展」的包。"
                          "开发态默认不加此开关，缺 dll 时仍可打包（但录屏不可用）。")
     ap.set_defaults(clean=True)
-    args = ap.parse_args(argv)
+    return ap
+
+
+def main(argv=None) -> int:
+    args = build_arg_parser().parse_args(argv)
 
     args.dist_dir = Path(args.dist_dir).resolve()
     args.work_dir = Path(args.work_dir).resolve()
@@ -792,19 +992,34 @@ def main(argv=None) -> int:
         return 5
 
     # 5) 打包（输出到 build/ 下的暂存区，随后再拷进 dist/）
-    rc, log = run_pyinstaller(pyinstaller_args(args), args.dry_run)
-    if rc != 0:
-        verdict, why = diagnose_build_failure(log, staged_exe)
-        if verdict == "tolerable":
-            # exe 已完整落盘，只差一个装饰性时间戳——按构建成功继续，
-            # 否则用户要为「面子字段」重打一遍（还得再赌一次杀毒不扫描）。
-            print(f"[警告] {why}")
-            print("        exe 本体完整可用，仅嵌入的构建时间戳缺失（不影响运行），"
-                  "按「构建成功」继续发布。")
-        else:
-            print(f"[错误] PyInstaller 退出码 {rc:d}，打包失败。{why}",
-                  file=sys.stderr)
-            return rc
+    if args.mode == "launcher":
+        # 两段式：先把应用打成 onedir 载荷 → 再打启动器 → 把载荷追到 exe 尾部。
+        why = check_launcher_pyinstaller()
+        if why:
+            print("[错误] " + why, file=sys.stderr)
+            return 9
+        payload, payload_version = build_payload(args)
+        if args.dry_run:
+            build_launcher_exe(args, payload, payload_version)   # 只打印命令
+            return 0
+        if payload is None:
+            return 8
+        if build_launcher_exe(args, payload, payload_version) is None:
+            return 8
+    else:
+        rc, log = run_pyinstaller(pyinstaller_args(args), args.dry_run)
+        if rc != 0:
+            verdict, why = diagnose_build_failure(log, staged_exe)
+            if verdict == "tolerable":
+                # exe 已完整落盘，只差一个装饰性时间戳——按构建成功继续，
+                # 否则用户要为「面子字段」重打一遍（还得再赌一次杀毒不扫描）。
+                print(f"[警告] {why}")
+                print("        exe 本体完整可用，仅嵌入的构建时间戳缺失（不影响运行），"
+                      "按「构建成功」继续发布。")
+            else:
+                print(f"[错误] PyInstaller 退出码 {rc:d}，打包失败。{why}",
+                      file=sys.stderr)
+                return rc
 
     target = exe_dir(args.dist_dir, args.mode)
     exe = target / (APP_NAME + (".exe" if os.name == "nt" else ""))
@@ -826,6 +1041,10 @@ def main(argv=None) -> int:
     # 用户下载解压后根本打不开，且全程无人报错。自检失败的代价是构建变红，
     # 远好过把不能运行的包发到用户手里。
     problems = verify_dist(target, args.mode, exe)
+    if args.mode == "launcher":
+        # 两段式还要多一道：单文件 exe 尾部必须真的带着可解析的载荷 footer。
+        # 少了它，用户双击后启动器只会弹「程序文件不完整」，而构建却是绿的。
+        problems += verify_launcher_exe(exe)
     if problems:
         print(f"[错误] 产物完整性自检发现 {len(problems):d} 项问题，中止发布：",
               file=sys.stderr)
@@ -841,6 +1060,10 @@ def main(argv=None) -> int:
     print(f"\n打包完成：{exe}（{exe.stat().st_size / 1024 / 1024:.1f} MB）")
     if args.mode == "onedir":
         print(f"把整个 {target} 目录一起拷给同事（exe 只是启动器，_internal/ 缺一不可）。")
+    elif args.mode == "launcher":
+        print("把 exe 单独拷给同事即可：首次运行解压一次运行环境到 "
+              "%LOCALAPPDATA%\\ADBDeviceCommander\\runtime，之后启动直接复用；"
+              "config.json / commands.json / logs 仍落在 exe 同目录。")
     else:
         print(f"把整个 {target} 目录一起拷给同事（dist 仅含 exe 本体；使用说明见程序内「关于 → 使用说明」）。")
     print("提示：同事机器若报「WebView2 Runtime 未安装 / 过旧」，到 "

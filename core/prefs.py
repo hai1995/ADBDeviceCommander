@@ -86,10 +86,9 @@ dist/（与 exe 同目录），用户打开目录就能看到全部可配置项�
 import contextlib
 import json
 import os
-import sys
 import threading
 
-from core.constants import PROJECT_ROOT, resource_path
+from core.constants import program_dir, resource_path
 from core.filelock import exclusive_file_lock, lock_path_for
 from core.longpath import long_path, path_isdir, path_isfile
 
@@ -613,16 +612,16 @@ def prefs_path() -> str:
 
     刻意**不走** resource_path() 的 _MEIPASS 回退：config.json 是全部用户
     数据里唯一允许写入的文件，而 _MEIPASS 是 PyInstaller 每次运行解压出来
-    的临时目录——读写它意味着「设置改完、重启即丢」，且毫无异常可查
+    的临时目录（两段式打包下则是启动器的运行时缓存目录）——读写它意味着
+    「设置改完、重启即丢」或「换版本清缓存时配置一起没」，且毫无异常可查
     （最坏的一种 bug）。因此它只以「同目录可编辑文件」的形式存在：
-    build.py 负责把默认副本放进 dist/，启动时 ensure_prefs_file() 补建，
-    save_prefs() 原子覆盖。**它也从不被打进 exe 内部**（build.py 的
-    BUNDLED_DATA 刻意不含它），见那里的注释。
+    启动时 ensure_prefs_file() 补建，save_prefs() 原子覆盖。它也从不被打进
+    exe 内部（build.py 的 BUNDLED_DATA 刻意不含它），见那里的注释。
+
+    目录来源统一走 program_dir()：两段式启动器会把「分发目录」通过
+    ADCDC_PROGRAM_DIR 传进来（内层程序跑在缓存目录里）。
     """
-    if getattr(sys, "frozen", False):
-        return os.path.join(os.path.dirname(os.path.abspath(sys.executable)),
-                            PREFS_FILE)
-    return os.path.join(PROJECT_ROOT, PREFS_FILE)
+    return os.path.join(program_dir(), PREFS_FILE)
 
 
 def legacy_prefs_path() -> str:

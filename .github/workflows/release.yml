@@ -284,10 +284,11 @@ jobs:
         run: python tools/check_native_dll.py
 
       - name: 构建（exe + 分发 zip + 源码 zip）
-        # 单文件模式（--onefile）：分发件里只有**一个** exe，同事双击即用。
+        # 两段式单文件（--launcher）：分发件里只有**一个** exe，同事双击即用；
+        # 首次运行解压一次运行时载荷到本地缓存，之后启动直接复用（不再解包）。
         # 显式写出这个开关，让发版命令自解释（默认值改了也不误读）。
         # --require-native：缺 dll 时 build.py 直接失败，绝不静默打出无扩展残包。
-        run: python build.py --onefile --package --zip --require-native
+        run: python build.py --launcher --package --zip --require-native
 
       - name: 生成 SHA256 校验和
         shell: pwsh
