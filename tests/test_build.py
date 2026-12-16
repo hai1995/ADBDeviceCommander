@@ -17,6 +17,18 @@ if str(ROOT) not in sys.path:
 import build  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _skip_pyinstaller_version_gate(monkeypatch):
+    """放行「两段式需要 PyInstaller ≥ 6」的版本闸门。
+
+    CI 的 Python 测试作业只装 pytest（不装 PyInstaller），而这里不少用例会直接
+    调用 build.main() 验证 CLI 行为；真正的打包在专用的 Windows 作业里跑，版本
+    闸门那边由 requirements.txt 的 >=6 保证。其余打包步骤本来就都被 monkeypatch
+    桩住了。
+    """
+    monkeypatch.setattr(build, "check_launcher_pyinstaller", lambda: None)
+
+
 def _args(**kw):
     """构造一个 argparse 命名空间（只含 pyinstaller_args 用到的字段）。"""
     base = dict(mode="onedir", console=False, clean=True,
@@ -362,8 +374,6 @@ def test_default_mode_is_two_stage_launcher(monkeypatch):
     seen = []
     monkeypatch.setattr(build, "check_sources", lambda: [])
     monkeypatch.setattr(build, "clean_junk", lambda root: [])
-    # 两段式要求 PyInstaller ≥ 6；测试机不一定装了，这里直接放行版本闸门
-    monkeypatch.setattr(build, "check_launcher_pyinstaller", lambda: None)
     monkeypatch.setattr(build, "run_pyinstaller",
                         lambda args, dry: seen.append(args) or (0, ""))
     assert build.main(["--dry-run", "--no-deps"]) == 0
