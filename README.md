@@ -221,9 +221,9 @@ python main.py --debug    # 附加 WebView2 开发者工具（调前端用）
 ### 打包成 exe（推荐给同事用）
 
 ```bat
-python build.py                # 单文件 exe（默认）：启动器 + 尾部运行时载荷
-python build.py --launcher     # 同上（写出来更明确）
-python build.py --onefile      # 旧式单文件：整包塞进 exe，每次启动都解压
+python build.py                # 单文件 exe（默认）：分发件就是**一个 exe**
+python build.py --onefile      # 同上（写出来更明确）
+python build.py --launcher     # 两段式（实验）：启动器 + 尾部载荷，首次解压后复用缓存
 python build.py --onedir       # 目录模式（仅供本机排查：启动快，但分发要整目录）
 python build.py --console      # 保留控制台窗口（排查「闪一下就没」）
 python build.py --bump         # 打包前先用 tools/bump_version.py 递增版本号
@@ -242,22 +242,19 @@ python build.py --with-numpy   # 把 numpy 也打进包（默认不打，见下�
 > `0x80131515`）。单文件分发时，运行时文件全部由程序**当场创建**，不带此标记
 > —— **从结构上根除**「下载即崩」这一整类问题。
 
-> **启动速度：只解压一次（v2026.1216 起）**：旧做法把整包塞进 exe，PyInstaller
-> onefile 每次启动都要把 50MB+ / 2000+ 个文件解到 `%TEMP%\_MEIxxxx\`，那是
-> 「双击 → 窗口出现」的主要成本。现在 exe 是两段式：
+> **启动速度（可选实验：`--launcher`）**：默认的单文件 exe 每次启动都要把整包解到
+> `%TEMP%\_MEIxxxx\`（50MB+ / 2000+ 个文件），这是「双击 → 窗口出现」的主要成本。
+> 另有一条实验路线：exe = 启动器 + 尾部运行时载荷 + footer（版本号 + 载荷指纹），
+> 启动器每次只比对缓存、命中就直接拉起缓存里的程序，只有首次运行 / 版本或指纹变了
+> 才解压一次到 `%LOCALAPPDATA%\ADBDeviceCommander\runtime\<版本>-<指纹>\`。
 >
-> ```
-> ADB设备指令台.exe = 启动器（launcher.py） + [运行时载荷 zip] + [footer]
-> ```
->
-> 启动器每次只读尾部 footer、比对缓存，命中就**直接拉起缓存里的程序**，不解压
-> 任何东西；只有首次运行 / 版本号或载荷指纹变了，才解压一次到
-> `%LOCALAPPDATA%\ADBDeviceCommander\runtime\<版本>-<指纹>\`（目录名带载荷指纹，
-> 同版本重新打包也会自动失效）。旧版本缓存会在启动后自动清理。
-> 载荷是启动器自己写盘的，同样没有 Zone.Identifier。
-> 用户数据（`config.json` / `commands.json` / `logs`）通过环境变量
-> `ADCDC_PROGRAM_DIR` 指回**分发目录**（exe 所在处），升级换版本不会丢配置。
-> 排查「是不是启动器这层引入的问题」时用 `--onefile`（旧行为）。
+> **暂未设为默认**，原因是现场反馈：① 体积从 14.6MB 涨到 22.5MB（启动器自身约
+> 8MB）；② 在装了企业 EDR 的机器上双击无反应（很可能是拦了「释放 exe 到
+> LOCALAPPDATA 再执行」这个动作）。需要时用 `python build.py --launcher` 自行打包，
+> 启动器会把每一步写进 exe 同目录的 `launcher.log`（不可写则退回 `%TEMP%\ADBDeviceCommander_launcher.log`），
+> 便于确认卡在哪一步。详见 FIX_NOTES 第 61 / 63 轮。
+> 用户数据（`config.json` / `commands.json` / `logs`）在两种模式下都落在**分发目录**
+> （exe 所在处），升级换版本不会丢配置。
 
 > **首次运行的体积/耗时怎么兼顾**：解压只发生一次，但仍尽量小 ——
 > ① 默认**不把 numpy 打进包**（它在 requirements 里本就是可选加速项，缺它时

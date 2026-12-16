@@ -28,7 +28,7 @@ def _assert_native_gate(name):
     # 3) 指纹自证闸门：DLL 指纹必须等于源码，防止旧 DLL 混进产物
     assert "tools/check_native_dll.py" in block, name
     # 4) 构建命令必须开 --require-native，缺 dll 直接失败不静默降级
-    assert "python build.py --launcher --package --zip --require-native" in block, name
+    assert "python build.py --onefile --package --zip --require-native" in block, name
 
 
 def test_release_workflow_native_gate():

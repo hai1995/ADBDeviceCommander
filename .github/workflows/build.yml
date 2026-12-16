@@ -203,14 +203,13 @@ jobs:
         # --package 产出发给同事的 ADBDeviceCommander_v<版本>_win64.zip
         # --zip     同时产出源码分发包（给要看代码的人）
         #
-        # 默认就是两段式单文件（--launcher）：分发件里只有**一个** exe，
-        # 同事双击即用；exe 尾部带着运行时载荷，首次运行解压到本地缓存，
-        # 之后每次启动只比对版本号、直接复用缓存（不再解压整包）。
-        # 这同时从结构上根除了「从网上下载解压后，DLL 带 Zone.Identifier →
-        # .NET 拒绝加载 → 启动即崩」的老问题（载荷由启动器自己写盘，文件干净）。
-        # 显式写上 --launcher 是为了让这行命令自解释（默认值变了也不误读）。
+        # 单文件模式（--onefile）：分发件里只有**一个** exe，同事双击即用。
+        # 运行时文件由程序当场创建，不带 Zone.Identifier ——「从网上下载解压后
+        # DLL 被 .NET 拒绝加载 → 启动即崩」的老问题从结构上消失。
+        # 两段式（--launcher，首次解压后复用缓存、启动更快）先不设为默认：
+        # 现场反馈「体积 +8MB、在带 EDR 的机器上双击无反应」，见 FIX_NOTES 第 63 轮。
         # --require-native：缺 dll 时 build.py 直接失败，绝不静默打出无扩展残包。
-        run: python build.py --launcher --package --zip --require-native
+        run: python build.py --onefile --package --zip --require-native
 
       - name: 生成 SHA256 校验和
         shell: pwsh

@@ -358,18 +358,18 @@ def test_webview_start_never_uses_ssl():
 # ---------------------------------------------------------------------------
 # 命令行开关：文档里写过的写法必须真的可用
 # ---------------------------------------------------------------------------
-def test_default_mode_is_two_stage_launcher(monkeypatch):
-    """默认必须是**两段式单文件**：分发件只有一个 exe，且后续启动不再解压整包。
+def test_default_mode_is_onefile(monkeypatch):
+    """默认必须是**单文件 onefile**（分发件只有一个 exe，双击即用）。
 
-    历史教训（两次方向相反的）：
+    历史教训：
     * 曾经默认 onedir（目录 + _internal/）—— 分发件要拷整个文件夹，且从网上
       下载解压后每个 DLL 都带 Zone.Identifier，.NET 的 CAS 加载器**拒绝加载**
       托管 DLL（WebView2 的 Microsoft.Web.WebView2.Core.dll），程序直接崩。
-    * 后来默认 onefile（整包塞进 exe）—— 崩溃从结构上消失了，但 PyInstaller
-      每次启动都要把整包解到 %TEMP%，用户实报「启动二十多秒」。
-    现在默认 launcher：启动器（单文件 exe）+ 尾部运行时载荷，首次运行解压到
-    本地缓存、之后直接复用；载荷由我们自己解压，Zone.Identifier 那条崩溃依然
-    不会回来。
+    * 曾经默认 onefile 但整包含 numpy（68.7MB）—— 每次启动解压整包，用户实报
+      「启动二十多秒」。
+    * 有一版默认改成两段式（启动器 + 尾部载荷）—— 启动确实快了，但用户现场
+      双击无反应、体积还 +8MB（很可能是企业 EDR 拦了「释放 exe 到 LOCALAPPDATA
+      再执行」），现已降级为 --launcher 可选实验（见 FIX_NOTES 第 63 轮）。
     """
     seen = []
     monkeypatch.setattr(build, "check_sources", lambda: [])
@@ -377,15 +377,25 @@ def test_default_mode_is_two_stage_launcher(monkeypatch):
     monkeypatch.setattr(build, "run_pyinstaller",
                         lambda args, dry: seen.append(args) or (0, ""))
     assert build.main(["--dry-run", "--no-deps"]) == 0
+    assert len(seen) == 1, seen
+    assert "--onefile" in seen[0]
+    assert "--onedir" not in seen[0]
+
+
+def test_launcher_flag_builds_two_stage(monkeypatch):
+    """`--launcher`：先 onedir 载荷，再 onefile 启动器（两次 PyInstaller）。"""
+    seen = []
+    monkeypatch.setattr(build, "check_sources", lambda: [])
+    monkeypatch.setattr(build, "clean_junk", lambda root: [])
+    monkeypatch.setattr(build, "check_launcher_pyinstaller", lambda: None)
+    monkeypatch.setattr(build, "run_pyinstaller",
+                        lambda args, dry: seen.append(args) or (0, ""))
+    assert build.main(["--launcher", "--dry-run", "--no-deps"]) == 0
     assert len(seen) == 2, seen
     payload_args, launcher_args = seen
-    # 载荷：onedir（启动快的目录形态），带业务资源
-    assert "--onedir" in payload_args and "--onefile" not in payload_args
-    assert "--add-data" in payload_args
-    # 启动器：onefile（分发件只有一个 exe），只带 launcher.py
-    assert "--onefile" in launcher_args and "--onedir" not in launcher_args
+    assert "--onedir" in payload_args and "--add-data" in payload_args
+    assert "--onefile" in launcher_args and "--add-data" not in launcher_args
     assert str(build.ROOT / "launcher.py") in launcher_args
-    assert "--add-data" not in launcher_args
 
 
 def test_documented_onedir_flag_is_accepted(monkeypatch):

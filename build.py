@@ -10,9 +10,9 @@
 
 用法
 ----
-    python build.py                 # 单文件 exe（默认）：启动器 + 内置运行时载荷
-    python build.py --launcher      # 等价于上面的默认值（写出来更明确）
-    python build.py --onefile       # 旧式单文件：整包塞进 exe，每次启动都要解压
+    python build.py                 # 单文件 exe（默认）：分发件就是**一个 exe**
+    python build.py --onefile       # 同上（写出来更明确）
+    python build.py --launcher      # 两段式（实验）：启动器 + 尾部载荷，首次解压后复用缓存
     python build.py --onedir        # 目录模式（仅供本机排查：启动快，但分发要整目录）
     python build.py --console       # 保留控制台窗口（排查「闪一下就没」）
     python build.py --bump          # 打包前先用 tools/bump_version.py 递增版本号
@@ -315,7 +315,7 @@ def pyinstaller_args(args, mode=None, entry=None, dist=None, work=None) -> list:
     out = ["--noconfirm"]
     if args.clean:
         out.append("--clean")
-    out.append("--onefile" if mode == "onefile" else "--onedir")
+    out.append("--onedir" if mode == "onedir" else "--onefile")
     if not args.console:
         out.append("--windowed")          # 无控制台窗口（GUI 程序）
     out += ["--name", APP_NAME]
@@ -853,17 +853,21 @@ def publish_from_stage(src_dir: Path, target: Path, exe: Path, mode: str):
 def build_arg_parser() -> argparse.ArgumentParser:
     """构建命令行解析器。独立成函数，便于测试直接断言默认模式等约定。"""
     ap = argparse.ArgumentParser(description="用 PyInstaller 打包 ADB 设备指令台")
-    ap.add_argument("--mode", choices=("launcher", "onefile", "onedir"),
-                    default="launcher",
-                    help="launcher=单文件 exe（默认）：启动器 + 尾部载荷，首次运行"
-                         "解压到本地缓存、之后直接复用（启动快得多）；"
-                         "onefile=旧式单文件（每次启动都解压整包，仅供排错对比）；"
+    ap.add_argument("--mode", choices=("onefile", "onefile-launcher", "onedir"),
+                    default="onefile",
+                    help="onefile=单文件 exe（默认）：整包打进 exe，从结构上根除"
+                         "「下载解压出的 DLL 带 Zone.Identifier → .NET 拒绝加载」，"
+                         "代价是每次启动都要解压整包；"
+                         "onefile-launcher=两段式（实验）：启动器 + 尾部载荷，首次运行"
+                         "解压到本地缓存、之后直接复用，启动快但体积 +约 8MB，"
+                         "且在带 EDR 的机器上可能被拦（详见 FIX_NOTES 第 63 轮）；"
                          "onedir=目录模式（仅供本机排查：启动快，但分发要整目录）")
     # 文档（本文件头部说明与 README）一直写着 `--onedir` / `--onefile`，但实际只存在
     # `--mode`：照文档执行会直接 `error: unrecognized arguments: --onedir` 退出码 2。
     # 这里补成同义开关，两条路都能走。
-    ap.add_argument("--launcher", dest="mode", action="store_const", const="launcher",
-                    help="等价于默认的两段式单文件（启动器 + 尾部载荷）")
+    ap.add_argument("--launcher", dest="mode", action="store_const",
+                    const="onefile-launcher",
+                    help="两段式单文件（实验）：启动器 + 尾部载荷，首次解压后直接复用缓存")
     ap.add_argument("--onedir", dest="mode", action="store_const", const="onedir",
                     help="等价于 --mode onedir（目录模式：仅供本机排查）")
     ap.add_argument("--onefile", dest="mode", action="store_const", const="onefile",
@@ -992,7 +996,7 @@ def main(argv=None) -> int:
         return 5
 
     # 5) 打包（输出到 build/ 下的暂存区，随后再拷进 dist/）
-    if args.mode == "launcher":
+    if args.mode == "onefile-launcher":
         # 两段式：先把应用打成 onedir 载荷 → 再打启动器 → 把载荷追到 exe 尾部。
         why = check_launcher_pyinstaller()
         if why:
@@ -1041,7 +1045,7 @@ def main(argv=None) -> int:
     # 用户下载解压后根本打不开，且全程无人报错。自检失败的代价是构建变红，
     # 远好过把不能运行的包发到用户手里。
     problems = verify_dist(target, args.mode, exe)
-    if args.mode == "launcher":
+    if args.mode == "onefile-launcher":
         # 两段式还要多一道：单文件 exe 尾部必须真的带着可解析的载荷 footer。
         # 少了它，用户双击后启动器只会弹「程序文件不完整」，而构建却是绿的。
         problems += verify_launcher_exe(exe)
@@ -1060,7 +1064,7 @@ def main(argv=None) -> int:
     print(f"\n打包完成：{exe}（{exe.stat().st_size / 1024 / 1024:.1f} MB）")
     if args.mode == "onedir":
         print(f"把整个 {target} 目录一起拷给同事（exe 只是启动器，_internal/ 缺一不可）。")
-    elif args.mode == "launcher":
+    elif args.mode == "onefile-launcher":
         print("把 exe 单独拷给同事即可：首次运行解压一次运行环境到 "
               "%LOCALAPPDATA%\\ADBDeviceCommander\\runtime，之后启动直接复用；"
               "config.json / commands.json / logs 仍落在 exe 同目录。")

@@ -231,7 +231,7 @@ def test_runtime_log_dir_follows_program_dir(monkeypatch, tmp_path):
 def _build_args():
     import argparse
     return argparse.Namespace(
-        mode="launcher", console=False, clean=True, with_numpy=False,
+        mode="onefile-launcher", console=False, clean=True, with_numpy=False,
         dist_dir=Path("dist"), work_dir=Path("build"), log_level="WARN",
     )
 
@@ -271,12 +271,13 @@ def test_verify_launcher_exe_reports_missing_payload(tmp_path):
     assert build.verify_launcher_exe(exe) == []
 
 
-def test_launcher_mode_is_default():
-    """默认模式必须是两段式（否则用户拿到的还是「每次启动都解压」的旧行为）。"""
+def test_launcher_mode_is_opt_in():
+    """两段式必须是**可选**的：默认仍是单文件 onefile（现场双击无反应那次教训）。"""
     import build
 
     parser = build.build_arg_parser()
-    assert parser.parse_args([]).mode == "launcher"
-    assert parser.parse_args(["--launcher"]).mode == "launcher"
+    assert parser.parse_args([]).mode == "onefile"
     assert parser.parse_args(["--onefile"]).mode == "onefile"
+    assert parser.parse_args(["--launcher"]).mode == "onefile-launcher"
+    assert parser.parse_args(["--mode", "onefile-launcher"]).mode == "onefile-launcher"
     assert parser.parse_args(["--onedir"]).mode == "onedir"

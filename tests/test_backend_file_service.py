@@ -737,7 +737,10 @@ def test_upload_stream_forces_progress_flag(monkeypatch):
 
     class FakeProc:
         def __init__(self, argv, **kw):
-            captured["argv"] = list(argv)
+            # 只记录 push 那条：别的用例泄漏出来的后台轮询可能先打一条
+            # `adb devices`，覆盖掉唯一的那份 argv，导致断言对着无关命令报错。
+            if "push" in list(argv):
+                captured["argv"] = list(argv)
             self.stdout = io.StringIO("[ 50%] /sdcard/a\r[100%] /sdcard/a\r")
             self.returncode = 0
 

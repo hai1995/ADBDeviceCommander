@@ -389,14 +389,44 @@ def _fail(message: str) -> int:
     return 1
 
 
+def _log(message: str, program_dir=None) -> None:
+    """尽力写一行启动器日志（失败静默，绝不因为写日志而启动不了）。
+
+    为什么需要：窗口版 exe 没有任何控制台，启动器一旦在"拉起内层程序之前"就失败，
+    用户看到的是「双击没反应、也没有程序日志」——现场无法复现、也无法取证。
+    日志写在 exe 同目录（解压缓存就在本机，这里必然可写）；不可写时退回 %TEMP%。
+    """
+    line = "[{}] {}\n".format(time.strftime("%Y-%m-%d %H:%M:%S"), message)
+    candidates = []
+    with contextlib.suppress(Exception):        # 兜底：路径构造失败也不能因此启动不了
+        candidates.append(Path(program_dir or Path(sys.executable).parent) / "launcher.log")
+    candidates.append(Path(os.environ.get("TEMP") or os.environ.get("TMP") or "/tmp")
+                      / "ADBDeviceCommander_launcher.log")
+    for path in candidates:
+        try:
+            if path.exists() and path.stat().st_size > 256 * 1024:
+                path.write_text("", encoding="utf-8")   # 防止无限增长
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(line)
+            return
+        except OSError:
+            continue
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     exe_path = sys.executable if getattr(sys, "frozen", False) else __file__
+    program_dir = Path(exe_path).resolve().parent
+    _log("启动器启动：exe={} argv={}".format(exe_path, argv), program_dir)
     try:
         foot = read_footer(exe_path)
         if foot is None:
+            _log("失败：exe 尾部未找到载荷 footer（文件不完整 / 被截断 / 被杀软改写过）",
+                 program_dir)
             return _fail("程序文件不完整：未找到内置运行环境。\n"
                          "请重新下载完整的 exe（拷贝中断 / 被截断都会这样）。")
+        _log("footer 正常：version={} payload={:.1f}MB".format(
+            foot["version"], foot["size"] / 1024 / 1024), program_dir)
         try:
             inner = ensure_runtime(exe_path, foot)
         except PermissionError:
@@ -404,11 +434,18 @@ def main(argv=None) -> int:
             # 这次启动会慢一些，但至少能用。
             temp_root = Path(os.environ.get("TEMP") or os.environ.get("TMP")
                              or "/tmp") / APP_DIRNAME / "runtime"
+            _log("缓存目录不可写，退回临时目录：{}".format(temp_root), program_dir)
             inner = ensure_runtime(exe_path, foot, root=temp_root)
+        _log("运行环境就绪：{}".format(inner), program_dir)
         cleanup_old(keep=inner.parent)
-        return launch(inner, Path(exe_path).resolve().parent, argv)
+        _log("拉起内层程序，program_dir={}".format(program_dir), program_dir)
+        code = launch(inner, program_dir, argv)
+        _log("内层程序退出，code={}".format(code), program_dir)
+        return code
     except Exception as exc:                    # noqa: BLE001  顶层兜底：任何异常都要能说清
-        return _fail("启动失败：{}\n\n{}".format(exc, _traceback_hint()))
+        hint = _traceback_hint()
+        _log("启动失败：{}\n{}".format(exc, hint), program_dir)
+        return _fail("启动失败：{}\n\n{}".format(exc, hint))
 
 
 def _traceback_hint() -> str:
