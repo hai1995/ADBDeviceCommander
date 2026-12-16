@@ -34,7 +34,6 @@ PyInstaller 的 onefile 是把「整个运行时」压进 exe 尾部，**每次�
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import io
 import json
 import os
@@ -65,6 +64,14 @@ ENV_PROGRAM_DIR = "ADCDC_PROGRAM_DIR"
 # 载荷 footer
 # ---------------------------------------------------------------------------
 def sha256_file(path) -> str:
+    """算文件摘要（**仅构建期用**：build.py 追加载荷时写 footer）。
+
+    刻意在函数里 import hashlib：启动器运行时只读 footer 里的 sha256 字符串，
+    从不自己算摘要。顶层 import 会让 PyInstaller 把 `_hashlib` 及其依赖（Windows
+    上还会带 OpenSSL 的 crypto/ssl DLL）打进启动器，而启动器是"每次启动都要解压"
+    的那一份，能省的依赖都省掉。
+    """
+    import hashlib
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
