@@ -71,6 +71,26 @@ def _wait_done(api, serial, timeout=2.0):
     return api._monkey_runs.get(serial, {})
 
 
+def _wait_file_text(path, timeout=2.0):
+    """等文件落盘并读到内容（报告由 worker 异步写，done 不保证已写完）。
+
+    报告本身是「先写 .tmp 再原子改名」的（见 backend/controllers/monkey.py 的
+    _write_text_atomic），所以这里要么读不到文件、要么读到完整内容；等待是为了
+    避开「done 已置位、报告还在写」的那一小段，避免测试偶发读到空字符串。
+    """
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            if text:
+                return text
+        except OSError:
+            pass
+        time.sleep(0.01)
+    return None
+
+
 def test_start_rejects_bad_params_before_adb(api, monkeypatch):
     calls = []
     monkeypatch.setattr(ctrl.subprocess, "Popen",
@@ -610,15 +630,15 @@ def test_worker_auto_writes_report_into_log_dir(api, monkeypatch, tmp_path):
     log_dir = run["log_dir"]
     assert log_dir, "应有日志目录"
     report = os.path.join(log_dir, "report.txt")
-    assert os.path.isfile(report), "测试结束应自动在日志目录生成 report.txt"
-    text = open(report, encoding="utf-8").read()
+    text = _wait_file_text(report)
+    assert text is not None, "测试结束应自动在日志目录生成 report.txt"
     assert "Monkey 测试报告" in text
     assert "设备：A1" in text
     assert "java.lang.RuntimeException: boom" in text, "报告含崩溃栈"
     # 可视化 HTML 也自动落盘（同一份统计口径）
     report_html = os.path.join(log_dir, "report.html")
-    assert os.path.isfile(report_html), "测试结束应自动生成 report.html"
-    page = open(report_html, encoding="utf-8").read()
+    assert _wait_file_text(report_html), "测试结束应自动生成 report.html"
+    page = _wait_file_text(report_html)
     assert page.startswith("<!DOCTYPE html>")
     assert "java.lang.RuntimeException: boom" in page
     # 快照把报告路径透出给前端

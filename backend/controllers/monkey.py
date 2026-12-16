@@ -38,6 +38,21 @@ _EVENTS_RE = re.compile(r"Events injected:\s*(\d+)")
 _RUN_TOKENS = itertools.count(1)
 
 
+def _write_text_atomic(path, text, encoding="utf-8"):
+    """先写 `.tmp` 再原子改名：读者要么看不到文件，要么看到完整内容。
+
+    直接 `open(path, "w")` 存在「文件已创建、内容还没写进去」的瞬间 —— 测试里
+    偶发读到空报告（`assert 'Monkey 测试报告' in ''`），界面上快速点开正在生成的
+    报告也会看到空白页。改名是原子操作，能把这个窗口彻底消掉。
+    """
+    tmp = path + ".tmp"
+    with open(long_path(tmp), "w", encoding=encoding) as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(long_path(tmp), long_path(path))
+
+
 class MonkeyMixin:
     """Monkey 测试面板的 WebApi 动作。"""
 
@@ -476,8 +491,7 @@ class MonkeyMixin:
         path = os.path.join(log_dir, "report.txt")
         try:
             os.makedirs(long_path(log_dir), exist_ok=True)
-            with open(long_path(path), "w", encoding="utf-8") as f:
-                f.write(text)
+            _write_text_atomic(path, text)
         except OSError:
             return ""
         # 同一份快照再落一份可视化的 HTML（写失败不影响文本报告）。
@@ -486,8 +500,7 @@ class MonkeyMixin:
             html_text = monkey_report.build_html_report(
                 [snap], generated_at=generated_at)
             html_path = os.path.join(log_dir, "report.html")
-            with open(long_path(html_path), "w", encoding="utf-8") as f:
-                f.write(html_text)
+            _write_text_atomic(html_path, html_text)
         except OSError:
             html_path = ""
         with self._monkey_lock:
