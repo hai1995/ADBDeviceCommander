@@ -273,6 +273,12 @@ class RecordMixin:
         if (sess or {}).get("logcat_captures"):
             sess["logcat_notes"] = self._logcat_coverage_notes(
                 sess, sess.get("logcat_captures") or {})
+        # [重启续录] 先留一份会话统计：stop_all 会清空 _sessions，之后再问只剩空表。
+        # 用它如实说出「录制期间掉线 / 重启过几次、画面缺了多久」—— 这类缺口若
+        # 只躺在日志里，用户回放时看到画面跳变会以为整段录坏了。
+        mf_stats = {}
+        with contextlib.suppress(Exception):
+            mf_stats = self.mf_capture.stats() or {}
         results = self.mf_capture.stop_all()   # {serial: ([路径], 错误)}
         files = []
         # [真失败根治 v28] 视频成片与 logcat 等附带文件分开记：完成提示必须按
@@ -295,6 +301,17 @@ class RecordMixin:
                     self._push_status("ok", f"✓ {s} {video_kind}已保存: {p}")
         sess["mf_videos"] = videos
         sess["mf_errors"] = errors
+        # 录制期间设备掉线 / 重启过：画面在缺口时段是黑的（时间轴被压缩），
+        # 其余部分完整可播 —— 必须说清楚，否则用户会以为整段录废了。
+        for s, st in mf_stats.items():
+            gaps = int(st.get("reconnects") or 0)
+            if not gaps:
+                continue
+            gap_s = int(round(float(st.get("gap_s") or 0.0)))
+            self._push_toast(
+                "warn", f"⚠ {s} 录制期间设备掉线 / 重启 {gaps} 次，"
+                        f"画面缺失约 {_fmt_span(gap_s)}（缺失时段没有画面，"
+                        "其余部分可正常播放）")
         # logcat 文件一并进产物列表
         for p in (sess.get("logcat_captures") or {}).values():
             if p and path_exists(p):

@@ -54,6 +54,24 @@ class AutoRefreshMixin:
             with contextlib.suppress(Exception):
                 self._reap_gone_tools()
 
+    def _rec_flag_list(self, name):
+        """从录屏的两套会话表各取一次同名 one-shot 标记。
+
+        v36 起画面实际由 `mf_capture` 的同源会话产出，旧 `video`（VideoRecorder）
+        只在非 MF 兜底收尾时还有会话。只查其中一边，等于把另一边的事件（车机重启
+        时的「等待恢复 / 已恢复」）整个漏掉 —— 用户看到画面卡住却没有任何解释。
+        """
+        out = []
+        for svc in (self.video, self.mf_capture):
+            fn = getattr(svc, name, None)
+            if fn is None:
+                continue
+            try:
+                out.extend(fn() or [])
+            except Exception:  # noqa: BLE001  标记读取失败不能拖垮自动轮询
+                continue
+        return list(dict.fromkeys(out))
+
     def _reap_dead_recordings(self):
         """发现「无人停止却退出」的录屏进程即派后台 worker 自动收尾。
 
@@ -68,23 +86,20 @@ class AutoRefreshMixin:
         # 自动分段：录满一段后程序自己接上下一段，用户什么都没做。这件事必须
         # 说出来 —— 否则保存目录里凭空多出一个 _p2.mp4，没人说得清它是哪来的，
         # 更没人敢相信「停止的时候不会漏掉它」。
-        roll_fn = getattr(self.video, "rolled_serials", None)
-        for s, n in (roll_fn() if roll_fn else []) or []:
+        for s, n in self._rec_flag_list("rolled_serials"):
             self._push_status(
                 "info", f"⏱ {s} 已录满一段，已自动接着录第 {n:d} 段（无需操作）")
         # 设备掉线（典型是车机重启）→ 等待窗口内自动续录。进入等待和恢复
         # 各有一次性标记，只在翻转的当口播报，不重复刷状态栏。
-        wait_fn = getattr(self.video, "reboot_wait_notes", None)
-        for s in (wait_fn() if wait_fn else []) or []:
+        for s in self._rec_flag_list("reboot_wait_notes"):
             self._push_status(
                 "warn",
                 f"⏸ {s} 连接中断（可能是设备重启），正在等待恢复（最长 {REC_REBOOT_WAIT_S:d} 秒）：设备回来后会自动继续录制，重启前已录的片段不会丢失；不想等可直接点「停止」，已录内容照样保存")
-        resume_fn = getattr(self.video, "resumed_serials", None)
-        for s in (resume_fn() if resume_fn else []) or []:
+        for s in self._rec_flag_list("resumed_serials"):
             self._push_status(
                 "info",
-                "▶ {} 已恢复连接，已自动继续录制（重启前那一段已保留，"
-                "停止时会一并合并）".format(s))
+                "▶ {} 已恢复连接，已自动继续录制（重启前录到的画面已保留在同一个视频里，"
+                "停止时照常收尾 / 打包）".format(s))
         # 上一轮「死亡收尾」还在跑（停止设备端 / 拉段 / 合并 / 打包，秒级）时
         # 先不取标记：died_serials() / limit_serials() 取完即清，而 Workers.spawn
         # 对同名存活线程会直接丢弃新参数 —— 标记被消耗、收尾却没收到，那台
@@ -153,6 +168,15 @@ class AutoRefreshMixin:
                     notes = note_fn() or {}
                 except Exception:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
                     notes = {}
+            # MF 会话的失败原因（重连窗口耗尽 / 续流次数耗尽）记在 mf_capture 里，
+            # 不带出来就只剩一句笼统的「被意外中断」，用户不知道是设备没回来还是
+            # 录屏自己坏了。
+            mf_reasons_fn = getattr(self.mf_capture, "failed_reasons", None)
+            if mf_reasons_fn is not None:
+                with contextlib.suppress(Exception):
+                    for s, why in (mf_reasons_fn() or {}).items():
+                        if why:
+                            notes.setdefault(s, why)
             self._push_toast(
                 "warn", self._build_death_message(sorted(dead), notes=notes))
         # 完整收尾：停掉其余设备 / 麦 / 设备音频、恢复指针位置/触摸圆点、合成与打包
@@ -184,8 +208,8 @@ class AutoRefreshMixin:
         for s in dead:
             why = (notes or {}).get(s)
             if why:
-                seg_txt += ("；{} 的分段续录中断：{}（此前已录好的部分完整保留，"
-                            "收尾时会合并成一个视频，见保存目录）".format(s, why))
+                seg_txt += ("；{} 的续录中断：{}（此前已录内容完整保留，"
+                            "见保存目录）".format(s, why))
         if gone:
             return ("⚠ 检测到录屏中断（{}）：设备连接已断开（USB 掉线 / adb 失去连接），"
                     "已保留已录片段。常见诱因是 USB 接触不良、系统 USB 省电"
@@ -249,6 +273,15 @@ class AutoRefreshMixin:
             waiting = set(self.video.reboot_wait_serials())
         except Exception:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
             waiting = set()
+        # [v36 MF 补漏] 车机重启时真正在录的是 mf_capture 的同源会话；它的
+        # 「等设备回来」状态只记在 MF 服务里，旧 VideoRecorder 那边永远是空的。
+        # 只查旧服务，重启超过 15 秒宽限后就会被这里当成「已移除设备」强停，
+        # 整场录制提前结束 —— 正好是用户反馈的「重启后录制失效」。
+        wait_fn = getattr(self.mf_capture, "reboot_wait_serials", None)
+        if wait_fn is not None:
+            # 探测失败按「没在等」处理（不能因为查不到就豁免强停）。
+            with contextlib.suppress(Exception):
+                waiting |= set(wait_fn() or ())
         rec_gone = [s for s in candidates if s not in waiting]
         if rec_gone:
             self.workers.spawn(

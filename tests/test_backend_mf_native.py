@@ -1331,6 +1331,9 @@ def test_read_loop_restarts_on_stream_eof(monkeypatch, tmp_path):
         return FakeProc([nal])               # FakeProc.poll() 恒 None → 读完不再续流
 
     monkeypatch.setattr(mcs.subprocess, "Popen", fake_popen)
+    # 续流判定会先探设备是否掉线：这里的替身 adb 走的是同一份 fake_popen
+    # （get-state 返回空串会被判成「设备不在线」），显式声明设备在线。
+    monkeypatch.setattr(mcs, "device_present", lambda *a, **k: True)
     fake = FakeNative(available=True)
     svc = mcs.MFCaptureService(native=fake)
     ok, _, _ = svc.start_all(["s1"], str(tmp_path / "save"), {}, {}, None)
@@ -1366,6 +1369,11 @@ def test_restart_cap_prevents_endless_respawn(monkeypatch, tmp_path):
 
     monkeypatch.setattr(mcs.subprocess, "Popen", fake_popen)
     monkeypatch.setattr(mcs, "MF_RESTART_MAX", 2)
+    # 「拉起来一帧都不产出」走的是更宽的未就绪额度（MF_QUICK_FAIL_MAX），
+    # 额度按秒退次数收窄，退避清零，让用例在毫秒级跑完。
+    monkeypatch.setattr(mcs, "MF_QUICK_FAIL_MAX", 2)
+    monkeypatch.setattr(mcs, "MF_RESTART_BACKOFF_S", 0.0)
+    monkeypatch.setattr(mcs, "device_present", lambda *a, **k: True)
     fake = FakeNative(available=True)
     svc = mcs.MFCaptureService(native=fake)
     ok, _, _ = svc.start_all(["s1"], str(tmp_path / "save"), {}, {}, None)
@@ -1375,8 +1383,9 @@ def test_restart_cap_prevents_endless_respawn(monkeypatch, tmp_path):
         if sess._read_done.is_set():
             break
         time.sleep(0.02)
-    # 首段 1 次 + 续流最多 MF_RESTART_MAX 次，须停手不能无限重拉
-    assert spawned["n"] <= 1 + 2, f"续流须受上限约束，实际拉起 {spawned['n']} 次"
+    # 首段 1 次 + 续流 1 次（首段确实录到了数据）+ 未就绪重拉 2 次（MF_QUICK_FAIL_MAX）
+    # = 4；再往后就不再拉起，绝不能无限重拉。
+    assert spawned["n"] <= 4, f"续流须受上限约束，实际拉起 {spawned['n']} 次"
     assert sess._error, "续流耗尽上限须记录错误，不得静默成功"
     svc.stop_all()
 
@@ -1514,6 +1523,7 @@ def test_restart_does_not_concat_stale_nal_with_new_process(monkeypatch, tmp_pat
         return SecondProc()
 
     monkeypatch.setattr(mcs.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(mcs, "device_present", lambda *a, **k: True)
 
     class RecordingNative(FakeNative):
         def __init__(self, *a, **kw):

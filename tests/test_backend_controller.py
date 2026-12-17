@@ -1211,6 +1211,77 @@ def test_reap_dead_recordings_announces_reboot_wait_and_resume(monkeypatch):
     assert "已录内容照样保存" in joined, "要明确告诉用户等待期间停止也能保住数据"
 
 
+def test_reap_dead_announces_mf_reboot_wait(monkeypatch):
+    """v36 后画面由 MF 会话产出：它的「等待恢复 / 已恢复」标记也要播报。
+
+    回归：旧实现只问 `self.video`（VideoRecorder）。MF 会话的等待状态记在
+    mf_capture 里，只查旧服务 → 车机重启时画面卡住却没有任何解释，用户以为
+    程序卡死。
+    """
+    api = _make_api()
+
+    class FakeVideo:
+        def died_serials(self): return []
+        def limit_serials(self): return []
+        def rolled_serials(self): return []
+
+    class FakeMF:
+        def reboot_wait_notes(self): return ["CAR1"]
+        def resumed_serials(self): return ["CAR2"]
+
+    api.video = FakeVideo()
+    api.mf_capture = FakeMF()
+    api._reap_dead_recordings()
+
+    texts = [p.get("text", "") for p in _events_by_kind(api).get("status", [])]
+    joined = "\n".join(texts)
+    assert "CAR1" in joined and "正在等待恢复" in joined, texts
+    assert "CAR2" in joined and "已自动继续录制" in joined, texts
+
+
+def test_reap_gone_tools_keeps_mf_reboot_wait(monkeypatch):
+    """车机重启时真正在录的是 MF 会话：它的「等设备回来」状态也必须豁免强停。
+
+    回归：`_reap_gone_tools` 只查旧 VideoRecorder 的 reboot_wait_serials()（v36
+    后恒为空）。重启超过 15 秒宽限、设备被判「已移除」时，MF 会话会被当成孤儿
+    强停，整场录制提前结束 —— 用户反馈的「重启后录制失效」有这一半原因。
+    """
+    api = _make_api()
+    api.devices.device_state = {"A1": "device"}   # CAR2 正在重启（已判移除）
+    api.devices.device_checked = {"A1": True}
+    api._rec_session = {
+        "videos": {"A1": "v_a.mp4", "CAR2": "v_c.mp4"},
+        "devaudio": {}, "logcat_captures": {}, "mic_path": None,
+    }
+    stopped_v = []
+
+    class FakeVideo:
+        def is_recording(self, s): return True
+        def reboot_wait_serials(self): return []     # v36 后恒为空
+        def stop(self, s): stopped_v.append(s)
+
+    class FakeMF:
+        def reboot_wait_serials(self): return ["CAR2"]
+
+    class FakeMon:
+        def running_serials(self): return []
+        def stop(self, s, **kw): pass
+
+    api.video = FakeVideo()
+    api.mf_capture = FakeMF()
+    api.device_audio = FakeMon()
+    api.logcat_monitor = FakeMon()
+    api.logcat_capture = FakeMon()
+
+    spawned = []
+    monkeypatch.setattr(api.workers, "spawn",
+                        lambda key, fn, *a, **kw: spawned.append(key))
+
+    api._reap_gone_tools()
+    assert stopped_v == [], "正在等重启的 MF 会话不能被强停"
+    assert "rec-reap" not in spawned, spawned
+
+
 # ---------------------------------------------------------------------------
 # 录屏进程意外死亡（adb root / adbd 重启）的自动收尾
 # ---------------------------------------------------------------------------

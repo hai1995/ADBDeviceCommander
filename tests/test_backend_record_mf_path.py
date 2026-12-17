@@ -561,3 +561,203 @@ def test_stop_multi_device_toast_says_per_device_not_unmerged(monkeypatch, tmp_p
     assert done, f"应有完成提示，实际: {toasts}"
     assert "2 台设备各 1 个视频" in done[0], done[0]
     assert "未能合并" not in done[0] and "段已合并" not in done[0], done[0]
+
+
+# ---------------------------------------------------------------------------
+# 车机「录制期间重启」：视频流必须等设备回来，不能把续流额度烧在掉线上
+# ---------------------------------------------------------------------------
+class _EofStream:
+    """读到 EOF 的假管道（进程退出后的样子）。可以先吐一段数据再 EOF。"""
+
+    def __init__(self, data=b""):
+        self._data = data
+        self.closed = False
+
+    def read1(self, _n):
+        data, self._data = self._data, b""
+        return data
+
+    def close(self):
+        self.closed = True
+
+
+class _EofProc:
+    """已经退出的假 adb 进程：poll() 立刻返回退出码、stdout 立即 EOF。"""
+
+    def __init__(self, data=b""):
+        self.stdout = _EofStream(data)
+        self.stderr = _EofStream()
+
+    def poll(self):
+        return 0
+
+    def wait(self, timeout=None):
+        return 0
+
+    def terminate(self):
+        pass
+
+
+class _DummyNative:
+    """只记「有没有往 native 写东西」的假 native（不碰真实 DLL）。"""
+
+    available = True
+
+    def __init__(self):
+        self.video = []
+
+    def session_write_video(self, _handle, data):
+        self.video.append(data)
+        return False
+
+
+def _mk_mf_session(mcs, native=None):
+    """造一个不碰真实 adb / native 的会话：只跑 _read_loop 的续流决策。"""
+    sess = mcs.MFCaptureSession(native if native is not None else _DummyNative(),
+                                "CAR1", ".", "stem", 1080, 1920,
+                                mic_fmt=None, adb="adb", size=None)
+    sess._handle = 1
+    sess._proc = _EofProc()
+    return sess
+
+
+def test_read_loop_waits_out_car_reboot_without_burning_restarts(monkeypatch):
+    """车机重启：等待窗口内**不占**续流次数，设备回来后自动接着录。
+
+    回归：旧实现读到 EOF 立刻 `_spawn_proc()`，重启的二三十秒里每次拉起的
+    adb 都立刻 EOF，MF_RESTART_MAX(20) 在一两秒内被烧光 → 判死 → controller
+    自动收尾，整场录制结束。用户反馈的「录制期间重启车机，录制就失效」即此。
+    """
+    import importlib
+    mcs = importlib.import_module("backend.mf_capture_service")
+    monkeypatch.setattr(mcs, "MF_REBOOT_POLL_S", 0.01)
+    monkeypatch.setattr(mcs, "MF_REBOOT_WAIT_S", 1.0)
+    monkeypatch.setattr(mcs, "MF_RESTART_BACKOFF_S", 0.0)
+    probes = {"n": 0}
+
+    def fake_present(adb, serial, timeout=5):
+        probes["n"] += 1
+        return probes["n"] > 3          # 前 3 次「设备不在」，之后恢复
+
+    monkeypatch.setattr(mcs, "device_present", fake_present)
+
+    sess = _mk_mf_session(mcs)
+    spawned = []
+
+    def fake_spawn():
+        proc = _EofProc()
+        sess._proc = proc
+        spawned.append(proc)
+        if len(spawned) >= 2:           # 恢复后已重新拉起，测试收工
+            sess._stop.set()
+        return proc
+
+    monkeypatch.setattr(sess, "_spawn_proc", fake_spawn)
+    sess._read_loop()
+
+    assert probes["n"] >= 4, "掉线期间应持续探测设备是否回来"
+    assert sess.error == "", sess.error
+    assert sess._stats["reconnects"] == 1, sess._stats
+    assert sess._stats["gap_s"] > 0, sess._stats
+    assert sess._stats.get("restarts", 0) <= 1, \
+        "等设备重启不能消耗续流额度：%r" % (sess._stats,)
+
+
+def test_read_loop_reports_when_reboot_window_expires(monkeypatch):
+    """重连窗口耗尽：明确失败并说清「已录内容保留」，不能静默停住。"""
+    import importlib
+    mcs = importlib.import_module("backend.mf_capture_service")
+    monkeypatch.setattr(mcs, "MF_REBOOT_POLL_S", 0.01)
+    monkeypatch.setattr(mcs, "MF_REBOOT_WAIT_S", 0.05)
+    monkeypatch.setattr(mcs, "device_present", lambda *a, **k: False)
+
+    sess = _mk_mf_session(mcs)
+    sess._read_loop()
+
+    assert "重连窗口内未恢复" in sess.error, sess.error
+    assert "已录内容保留" in sess.error, sess.error
+    assert sess.failed, "窗口耗尽必须进入『自动收尾』通道，不能让界面停在录制中"
+
+
+def test_read_loop_quick_fail_uses_its_own_budget(monkeypatch):
+    """设备在线却一帧都拉不到：按「未就绪」单独计次退避，不烧正常续流额度。"""
+    import importlib
+    mcs = importlib.import_module("backend.mf_capture_service")
+    monkeypatch.setattr(mcs, "device_present", lambda *a, **k: True)
+    monkeypatch.setattr(mcs, "MF_RESTART_BACKOFF_S", 0.0)
+    monkeypatch.setattr(mcs, "MF_QUICK_FAIL_MAX", 2)
+
+    sess = _mk_mf_session(mcs)
+    spawned = []
+
+    def fake_spawn():
+        proc = _EofProc()
+        sess._proc = proc
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(sess, "_spawn_proc", fake_spawn)
+    sess._read_loop()
+
+    assert "没有产出任何画面" in sess.error, sess.error
+    assert len(spawned) <= 3, "连续空转要尽快收手：%d 次" % len(spawned)
+    assert sess._stats.get("restarts", 0) == 0, sess._stats
+
+
+def test_read_loop_does_not_count_healthy_segments_as_restarts(monkeypatch):
+    """每段都录到过画面就不烧续流额度：重日志把链路打得断续时别把录制判死。
+
+    回归：旧实现每次 EOF 都 restarts += 1。车机日志量大的场景一分钟能断好几次，
+    20 次额度二十来分钟就烧光 → 整场录制结束，正是用户反馈的「因为日志的原因，
+    经常性录制失效」。
+    """
+    import importlib
+    mcs = importlib.import_module("backend.mf_capture_service")
+    monkeypatch.setattr(mcs, "device_present", lambda *a, **k: True)
+    monkeypatch.setattr(mcs, "MF_HEALTHY_SEG_S", 0.0)   # 视每段为「健康段落」
+    monkeypatch.setattr(mcs, "MF_RESTART_MAX", 0)       # 只要记账就必然判死
+
+    sess = _mk_mf_session(mcs)
+    spawned = []
+
+    def fake_spawn():
+        proc = _EofProc(b"\x00\x00\x01\x65" + b"\xaa" * 16)   # 每段都吐一帧
+        sess._proc = proc
+        spawned.append(proc)
+        if len(spawned) >= 3:
+            sess._stop.set()
+        return proc
+
+    monkeypatch.setattr(sess, "_spawn_proc", fake_spawn)
+    sess._read_loop()
+
+    assert len(spawned) >= 3 and sess.error == "", sess.error
+    assert sess._stats.get("restarts", 0) == 0, \
+        "健康段落不该消耗续流额度：%r" % (sess._stats,)
+    assert sess.native.video, "录到的画面应写进同一个 native 会话"
+
+
+def test_teardown_reports_reboot_gap_per_device(monkeypatch, tmp_path):
+    """录制期间掉线 / 重启过：收尾要如实说「画面缺失多久」，别让用户以为录废了。"""
+    api = _api(monkeypatch, tmp_path)
+    toasts = []
+    api._push_toast = lambda kind, text: toasts.append((kind, text))
+    api._push_status = lambda *a, **k: None
+    api._push_logcat_notes = lambda *a, **k: None
+
+    class RebootedMF(FakeMFCapture):
+        def stats(self):
+            return {"SER1": {"reconnects": 2, "gap_s": 95.4}}
+
+    api.mf_capture = RebootedMF()
+    api._rec_session = {
+        "ts": "20261216_150823", "dir": str(tmp_path), "with_zip": False,
+        "mf": True, "videos": {"SER1": "v1.mp4"}, "mic_path": None,
+        "mic_started": False, "devaudio": {}, "logcat_captures": {},
+        "pointer_location_prev": {}, "show_touches_prev": {},
+    }
+    api.screen_record_stop()
+
+    gap = [t for k, t in toasts if k == "warn" and "录制期间设备掉线" in t]
+    assert gap, toasts
+    assert "2 次" in gap[0] and "1 分 35 秒" in gap[0], gap[0]

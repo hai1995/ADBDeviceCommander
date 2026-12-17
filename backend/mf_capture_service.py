@@ -22,8 +22,15 @@ import tempfile
 import threading
 import time
 
+from backend.screen_service import device_present
 from core import runtime_log as _rlog
-from core.constants import no_window_flags, safe_name, unique_path
+from core.constants import (
+    REC_REBOOT_POLL_S,
+    REC_REBOOT_WAIT_S,
+    no_window_flags,
+    safe_name,
+    unique_path,
+)
 from core.longpath import long_path, path_getsize, path_isfile
 from core.tmpfiles import MF_WORKDIR_PREFIX
 
@@ -61,6 +68,26 @@ PUBLISH_POLL_EXTRA_S = 20.0
 # write_video 驱动也随之中止（只剩 p1）。这里给续流次数设上限（约 20×170s
 # ≈ 57min，与 REC_MAX_SEGMENTS 对齐），防设备端反复秒退时无限空转。
 MF_RESTART_MAX = 20
+# [车机重启续录] 设备掉线 / 重启期间等待恢复的窗口与轮询间隔（复用 REC_REBOOT_*，
+# 与旧 VideoRecorder 的「等重启再续录」同一套口径：300 秒覆盖车机冷启动）。
+# 等待**不占**上面的续流次数：设备回来就继续往同一个 SinkWriter 写，整场录制
+# 不中断。旧实现不看设备状态也不退避，重启的二三十秒里每次拉起的 adb 都立刻
+# EOF，MF_RESTART_MAX 在 1~2 秒内就烧光 → 判死 → controller 自动收尾，车机
+# 「录制期间重启」因此 100% 失效。
+MF_REBOOT_WAIT_S = REC_REBOOT_WAIT_S
+MF_REBOOT_POLL_S = REC_REBOOT_POLL_S
+# 设备仍在线、screenrecord 却退出的退避（秒，逐次翻倍封顶）：立刻重连往往撞上
+# 同一个诱因（USB 带宽被满缓冲日志拉满 / 系统刚起来还没就绪 / logd 重启）。
+MF_RESTART_BACKOFF_S = 1.0
+MF_RESTART_BACKOFF_MAX_S = 8.0
+# 「拉起来却一帧都没产出」的连续上限：设备在线但录屏不可用（ROM 拒绝、系统
+# 未就绪）时别无限空转。按退避梯度算约覆盖数分钟。
+MF_QUICK_FAIL_MAX = 40
+# 「健康段落」的时长门槛（秒）：一段录满这么久才断，说明链路正常（正常续流是
+# 180s 一滚），**不消耗**续流额度。重日志 / USB 带宽紧张时可能一分钟断好几次，
+# 若每次断都计数，MF_RESTART_MAX(20) 会在二十来分钟内烧光，整场录制被判死 ——
+# 用户反馈的「车机因为日志的原因，经常性录制失效」就是这一档。
+MF_HEALTHY_SEG_S = 60.0
 # [v25 单文件完整录制] native 每 170s 的墙钟切段（ADC_ROTATE_PENDING）初衷是
 # 配合旧架构「screenrecord 180s 退出即断流」——每段对应一次进程生命周期。v24
 # 续流后视频流全程连续、同一个 SinkWriter 可持续写，切段反而把一条连续流切成
@@ -143,8 +170,14 @@ class MFCaptureSession:
         # 失败），（b）即使录制完全成功也可能在收尾时报一句无关的"警告"。
         self._stderr_tail = ""
         self._lock = threading.Lock()
-        self._stats = {"bytes": 0, "first_ok": False}
+        self._stats = {"bytes": 0, "raw_bytes": 0, "first_ok": False,
+                       "reconnects": 0, "gap_s": 0.0, "quick_fails": 0}
         self._tmp_first = ""
+        # [车机重启续录] 「正在等设备回来」标记：controller 据此豁免「设备已移除
+        # → 强停录屏」，也有 one-shot 标记供自动轮询播报（进入等待一次、恢复一次）。
+        self.reboot_wait = False
+        self._reboot_wait_note = False
+        self._resumed_note = False
 
     def _spawn_proc(self):
         """拉起一条 adb exec-out screenrecord H264 进程 + stderr 消费者。
@@ -282,9 +315,42 @@ class MFCaptureSession:
             except Exception:  # noqa: BLE001  尽力调用：超时只丢本轮，继续重试
                 self._stats["drain_fail_streak"] = self._stats.get("drain_fail_streak", 0) + 1
 
+    def _wait_device_back(self):
+        """设备掉线（重启 / 拔线）后等它回来，返回是否恢复。
+
+        重启窗口内的等待**不占**续流次数：车机冷启动常 60~180 秒，若按续流次数
+        计，二三十秒的重启就会把额度烧光、整场录制被判死。等待期间 `reboot_wait`
+        置位，controller 据此豁免「设备已从列表消失 → 强停录屏」，并各播报一次
+        「等待恢复 / 已恢复」。用户点「停止」时 `_stop` 立刻生效，不会干等窗口。
+        """
+        t0 = time.time()
+        self.reboot_wait = True
+        self._reboot_wait_note = True
+        while not self._stop.is_set():
+            if device_present(self.adb, self.serial) is True:
+                gap = max(0.0, time.time() - t0)
+                self.reboot_wait = False
+                self._resumed_note = True
+                self._stats["reconnects"] = self._stats.get("reconnects", 0) + 1
+                self._stats["gap_s"] = self._stats.get("gap_s", 0.0) + gap
+                return True
+            if time.time() - t0 >= MF_REBOOT_WAIT_S:
+                break
+            # wait 而不是 sleep：用户点「停止」要能立刻打断这段等待。
+            self._stop.wait(MF_REBOOT_POLL_S)
+        self.reboot_wait = False
+        return False
+
     def _read_loop(self):
         nal_buf = __import__("backend.mf_native", fromlist=["NalBuffer"]).NalBuffer()
         restarts = 0
+        # 本段进程拉起时已收到的原始字节数：用来区分「真录过东西又断了」与
+        # 「拉起来一帧都没产出就退」。按**读到的字节**算，不按写进 native 的
+        # 字节算 —— 一条 NAL 会留在 NalBuffer 里等下一个起始码，进程 EOF 时
+        # 它还没落盘，按写入量算会把「录到了东西」误判成「什么都没录到」。
+        read_at_spawn = self._stats.get("raw_bytes", 0)
+        # 本段进程拉起的时刻：用来判断这一段算不算「健康段落」（见 MF_HEALTHY_SEG_S）。
+        seg_start = time.time()
         try:
             # [长录制续流根治] 外层循环：screenrecord 有 180s 硬上限，到点进程
             # 自行退出、stdout EOF。旧实现读到空就 break，视频流断后再无
@@ -308,6 +374,7 @@ class MFCaptureSession:
                         chunk = stream.read1(READ_CHUNK)
                         if not chunk:
                             break
+                        self._stats["raw_bytes"] = self._stats.get("raw_bytes", 0) + len(chunk)
                         if not self._first_data.is_set():
                             self._first_data.set()
                             # [音画同步根治 v38] 会话还没建好（start() 正是等到
@@ -381,18 +448,6 @@ class MFCaptureSession:
                     # 进程仍活着却 EOF：非正常到期的异常中断，按旧行为退出。
                     break
 
-                restarts += 1
-                if restarts > MF_RESTART_MAX:
-                    self._error = self._error or (
-                        f"screenrecord 已续流 {MF_RESTART_MAX} 次后仍中断，停止录制")
-                    break
-                # [竞态根治 v26] stop 可能恰在上面 proc.wait(timeout=2) 期间置位：
-                # 285 行的 stop 检查在 wait 之前，wait 返回后到 spawn 之间没有检查。
-                # 若此时继续续流，新进程会在 stop 的 _close_proc 之后才拉起，成为
-                # 无人 terminate 的孤儿——设备屏幕被占、下次录制起不来。spawn 前
-                # 先检查一次，spawn 后再复查（见下）。
-                if self._stop.is_set():
-                    break
                 # 清理旧进程残留句柄（进程已退出，只 close 流 + 回收 wait）。
                 for name in ("stdout", "stderr"):
                     with contextlib.suppress(Exception):
@@ -401,8 +456,62 @@ class MFCaptureSession:
                             s.close()
                 with contextlib.suppress(Exception):
                     proc.wait(timeout=2)
+
+                # [车机重启续录] 先分清「设备掉了（重启 / 拔线）」与「设备还在、
+                # screenrecord 自己崩了」。旧实现不看设备状态也不退避：重启的
+                # 二三十秒里每次拉起的 adb 都立刻 EOF，MF_RESTART_MAX(20) 在一两
+                # 秒内就被烧光 → 判死 → controller 自动收尾，整场录制结束。
+                # 「录制期间重启车机」因此 100% 失效，这是本轮要修的主症状。
+                online = device_present(self.adb, self.serial)
+                if online is False:
+                    # 掉线等待**不占**续流次数：设备回来就继续往同一个 writer 写。
+                    if not self._wait_device_back():
+                        if self._stop.is_set():
+                            break
+                        self._error = self._error or (
+                            f"设备在 {MF_REBOOT_WAIT_S:g} 秒重连窗口内未恢复，"
+                            "已停止录制（此前已录内容保留）")
+                        break
+                else:
+                    got_bytes = self._stats.get("raw_bytes", 0) > read_at_spawn
+                    seg_s = max(0.0, time.time() - seg_start)
+                    if got_bytes and seg_s >= MF_HEALTHY_SEG_S:
+                        # 段落得够久：链路是健康的（正常 180s 一滚也是走这里），
+                        # 不算「续流失败」，不消耗额度、并清掉偶发退避计数。
+                        self._stats["quick_fails"] = 0
+                    elif got_bytes:
+                        # 短暂断续（重日志拉满 USB 带宽 / adb 抖动）：计数并限次，
+                        # 防止病态链路无限空转。
+                        restarts += 1
+                        self._stats["quick_fails"] = 0
+                        if restarts > MF_RESTART_MAX:
+                            self._error = self._error or (
+                                f"screenrecord 已续流 {MF_RESTART_MAX} 次后仍中断，停止录制")
+                            break
+                    else:
+                        # 拉起来了却一帧都没有：设备在线但录屏不可用（系统刚重启
+                        # 还没就绪 / ROM 拒绝）。按「未就绪」计次，另给一份更宽的
+                        # 额度，别把正常续流次数白白烧在空转上。
+                        self._stats["quick_fails"] = self._stats.get("quick_fails", 0) + 1
+                        if self._stats["quick_fails"] > MF_QUICK_FAIL_MAX:
+                            self._error = self._error or (
+                                f"screenrecord 连续 {MF_QUICK_FAIL_MAX} 次没有产出任何画面"
+                                "（设备在线但录屏不可用），已停止录制")
+                            break
+                        # 退避：立刻重连往往撞上同一个诱因（系统尚未就绪 / USB
+                        # 带宽被满缓冲日志拉满 / logd 重启）。梯度 1s→2s→…→8s 封顶。
+                        delay = min(
+                            MF_RESTART_BACKOFF_S * (2 ** min(
+                                self._stats["quick_fails"] - 1, 6)),
+                            MF_RESTART_BACKOFF_MAX_S)
+                        if self._stop.wait(delay):
+                            break
+                if self._stop.is_set():
+                    break
                 # 重拉新进程，继续喂同一个 native session（handle 不变）。
                 try:
+                    read_at_spawn = self._stats.get("raw_bytes", 0)
+                    seg_start = time.time()
                     new_proc = self._spawn_proc()
                     self._stats["restarts"] = restarts
                     # [竞态根治 v26] spawn 期间 stop 若恰好置位，_close_proc 可能
@@ -502,6 +611,25 @@ class MFCaptureSession:
         """
         return bool(self._error and self._read_done.is_set()
                     and not self._user_stop)
+
+    @property
+    def error(self):
+        """首个失败原因（没有错误时为空串），供 controller 据实播报。"""
+        return self._error
+
+    def take_reboot_wait_note(self):
+        """取走「刚进入等待重启」标记（一次性，给 controller 播报用）。"""
+        if not self._reboot_wait_note:
+            return False
+        self._reboot_wait_note = False
+        return True
+
+    def take_resumed_note(self):
+        """取走「刚恢复连接、已继续录制」标记（一次性，给 controller 播报用）。"""
+        if not self._resumed_note:
+            return False
+        self._resumed_note = False
+        return True
 
     def _stop_producers(self):
         """[多设备收尾根治 v31·阶段1] 停 adb 进程 + 停音频定时器 + 等读线程退出。
@@ -1083,6 +1211,31 @@ class MFCaptureService:
         with self._lock:
             pairs = list(self._sessions.items())
         return [s for s, sess in pairs if getattr(sess, "failed", False)]
+
+    def failed_reasons(self):
+        """{serial: 首个失败原因}：给「意外中断」的收尾提示提供准确原因。"""
+        with self._lock:
+            pairs = list(self._sessions.items())
+        return {s: getattr(sess, "error", "") for s, sess in pairs
+                if getattr(sess, "failed", False) and getattr(sess, "error", "")}
+
+    def reboot_wait_serials(self):
+        """正在等设备重启后自动续录的设备（controller 据此豁免「设备移除强停」）。"""
+        with self._lock:
+            pairs = list(self._sessions.items())
+        return [s for s, sess in pairs if getattr(sess, "reboot_wait", False)]
+
+    def reboot_wait_notes(self):
+        """取走「刚进入等待重启」的设备（一次性，controller 轮询播报）。"""
+        with self._lock:
+            pairs = list(self._sessions.items())
+        return [s for s, sess in pairs if sess.take_reboot_wait_note()]
+
+    def resumed_serials(self):
+        """取走「刚恢复连接、已继续录制」的设备（一次性，controller 轮询播报）。"""
+        with self._lock:
+            pairs = list(self._sessions.items())
+        return [s for s, sess in pairs if sess.take_resumed_note()]
 
     def stop_all(self):
         """[多设备收尾根治 v31] 三阶段收尾，返回 {serial: ([路径], 错误)}。
