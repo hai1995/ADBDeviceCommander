@@ -122,6 +122,17 @@ def test_doctype_entities_stripped_before_parse():
     assert "<hierarchy" in cleaned and "<node" in cleaned
 
 
+def test_strip_doctype_handles_many_unclosed_declarations_linearly():
+    """重复未闭合 DOCTYPE 不能触发正则回溯 DoS（旧实现 26KB 就要数百毫秒）。"""
+    import time
+    xml = "<!DOCTYPE a [" * 5000 + "<hierarchy rotation='0'/>"
+    t0 = time.monotonic()
+    cleaned = u._strip_doctype(xml)
+    elapsed = time.monotonic() - t0
+    assert "<!DOCTYPE" not in cleaned
+    assert elapsed < 1.0, "线性扫描不应被大量 DOCTYPE 拖慢: %.2fs" % elapsed
+
+
 def test_build_tree_oversize_xml_rejected():
     """超过上限的 hierarchy 直接拒绝，避免超大输出打爆内存。"""
     big = ('<?xml version="1.0"?><hierarchy rotation="0">'

@@ -21,6 +21,7 @@ import collections
 import contextlib
 import os
 import queue
+import re
 import subprocess
 import threading
 import time
@@ -123,6 +124,12 @@ def _now_mono():
 # 又不至于为每条日志起 adb 子进程。
 PKG_PID_REFRESH_S = 5.0
 
+# 包名白名单（与 core.appmgr / perf_service 保持同一口径）。用户可直接编辑
+# 过滤表达式（pkg:xxx），而 adb shell 会把参数拼成远端 shell 命令：
+# `pkg:x;reboot`、`pkg:$(id)` 若原样传给 `pidof` 就是设备端命令注入。
+# 合法 Android 包名只含字母数字、下划线、点，且首字符不能是点。
+_PKG_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.]*\Z")
+
 
 def pkg_pids_of(adb, serial, package, timeout=6):
     """把包名解析成当前进程 pid 集合（字符串集合）；解析不到返回 set()。
@@ -135,6 +142,10 @@ def pkg_pids_of(adb, serial, package, timeout=6):
     """
     pkg = (package or "").strip()
     if not pkg:
+        return set()
+    # 严格校验后再拼进 adb shell 参数位：非法包名不是「查不到」而是恶意输入，
+    # 直接返回空集且不起子进程，避免 `;`/`$()`/空格把命令拆到设备端 shell 执行。
+    if not _PKG_RE.match(pkg):
         return set()
     with contextlib.suppress(Exception):
         r = subprocess.run(  # noqa: PLW1510  失败不致命，调用方自行核对 returncode

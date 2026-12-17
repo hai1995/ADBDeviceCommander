@@ -12549,3 +12549,25 @@ release run 慢一拍就红。这不是产品缺陷——前端是被动收 `mon
   新增 `tests/frontend/device_sidebar_global.test.cjs`，扩充 `ui_inspector.test.cjs`；
   台账同步 `AUDIT_CHECKLIST.md` / `FIX_NOTES.md`。
 - 全量前端 129 文件 0 失败、Python 全绿、pyflakes/ruff 全绿。
+
+---
+
+## 第74轮：增量安全复审（2026-12-17）
+
+本轮对 core / backend / 前端 / 构建脚本做独立复审，修复 14 项真实漏洞缺陷：
+
+1. **设备端命令注入（高）**：`logcat_service.pkg_pids_of` 对用户可编辑的 `pkg:` 过滤值未校验，直接拼进 `adb shell pidof <pkg>`；`mirror_size` 直接拼进 `screenrecord --size`。分别增加包名白名单与尺寸正则，非法值不启子进程 / 回退自动尺寸。
+2. **本地打开黑名单缺口（高）**：`_UNSAFE_OPEN_EXTS` 补 `.inf` / `.msc` / `.mst` / `.appinstaller`，堵住「设备端放文件 → 查看 → 系统外壳执行」链路。
+3. **源码包泄露凭据（高）**：`tools/package.py` 排除表与 `build.py` 对齐，加入 `.git-credential` / `.git-push-log.txt` / `commands.json` / `crash_*.log` / `.uploads/` / exe/pdb/preview 等。
+4. **更新源 URL 解析差异（中高）**：`_host_allowed` 拒绝反斜杠、空白控制符、userinfo；`update._host` 畸形 URL 不再回退输出含凭据原文。
+5. **Windows 下载范式（中高）**：`download` / `download_stream` 用 `safe_name` 净化文件名并向 `adb pull` 传显式目标文件路径，避免 `report.txt::$DATA` 写 NTFS 数据流 / `a:b` 误判成功。
+6. **UI XML ReDoS（中高）**：`ui_dump._strip_doctype` 改为线性扫描，消除重复未闭合 DOCTYPE 的 O(n²) 回溯。
+7. **日志脱敏缺口（中）**：`runtime_log` 支持 camelCase 凭据键（accessToken/dbPassword 等）和带空格的引号值整段打码。
+8. **批处理超时失效（中）**：`shell.run_batch` 改读线程+队列轮询，静默阻塞时 timeout/停止也能杀进程；`run()` 超时改 monotonic。
+9. **关闭漏恢复设备 overlay（中）**：`shutdown` 清空 `_rec_session` 前调用 `_restore_overlays`。
+10. **投屏停止误杀录制（中）**：管道投屏命令加 `--time-limit=179` 独有标记并更新清理匹配；`rec_guard` 纳入 MF 录制活跃会话。
+11. **投屏停止漏目标/摘表竞态（中低）**：`mirror_stop(None)` 停表内全部并按对象身份摘表。
+12. **前端上传竞态/重试串目标（中低）**：分片在途取消后不再回弹 uploading；重试使用任务创建时的设备/目录快照。
+13. **PowerShell 弯引号注入（中）**：`adb_inject` 统一把 U+2018–U+201B 归一为 ASCII 单引号后再转义，堵住恶意设备序列号提前闭合引号的链路。
+
+验证：ruff 全绿；相关与全量 Python 测试见 CI/本地结果；文档同步 `AUDIT_CHECKLIST.md` / `FIX_NOTES.md`。

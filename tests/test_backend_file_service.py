@@ -291,8 +291,8 @@ def test_download_sanitizes_illegal_remote_name(monkeypatch, tmp_path):
 
     def fake_run(cmd, **kw):
         if "pull" in cmd:
-            # adb pull <remote> <local_dir>：在净化后的本地路径上造出文件
-            with open(os.path.join(cmd[-1], "a_b.txt"), "wb") as f:
+            # 显式目标文件路径（已净化）就是本次落盘位置
+            with open(cmd[-1], "wb") as f:
                 f.write(b"data")
             return type("R", (), {"stdout": "", "stderr": "",
                                   "returncode": 0})()
@@ -306,20 +306,18 @@ def test_download_sanitizes_illegal_remote_name(monkeypatch, tmp_path):
     assert ":" not in os.path.basename(local), "本地文件名不得含冒号：%s" % local
 
 
-def test_download_finds_file_pulled_under_original_name(monkeypatch, tmp_path):
-    """adb 只按**设备端原名**落盘，它不认识我们的净化规则。
+def test_download_passes_sanitized_target_to_adb(monkeypatch, tmp_path):
+    """远端名含冒号时，adb 的本地目标必须是净化后的显式文件路径。
 
-    回归：早前 pull 成功后只查净化后的路径，于是真机上「文件其实已经下载好了」
-    被判成失败，而且错误文本是 None —— 界面显示「下载失败 /sdcard/a:b.txt: None」。
-    这里复现「落盘用的是原名」，断言仍能拿到路径、并尽量改成净化名。
+    只给目录的话 adb 按远端原名落地，Windows 上会写到 NTFS 备用数据流
+    （`a` 的 `b.txt` 流）或直接失败；显式目标路径彻底避开 ADS 且行为跨平台一致。
     """
-    import pytest
-    if os.name == "nt":
-        pytest.skip("Windows 不允许创建含冒号的文件名，无法复现该场景")
+    seen = {}
 
     def fake_run(cmd, **kw):
         if "pull" in cmd:
-            with open(os.path.join(cmd[-1], "a:b.txt"), "wb") as f:
+            seen["dest"] = cmd[-1]
+            with open(cmd[-1], "wb") as f:
                 f.write(b"data")
         return type("R", (), {"stdout": "", "stderr": "", "returncode": 0})()
 
@@ -329,7 +327,30 @@ def test_download_finds_file_pulled_under_original_name(monkeypatch, tmp_path):
     assert err is None, "文件确实下载成功了，不能报错：%r" % (err,)
     assert local and os.path.exists(local)
     assert ":" not in os.path.basename(local), "应已改名为净化后的名字"
+    assert seen["dest"] == local and ":" not in os.path.basename(seen["dest"])
     assert os.path.exists(os.path.join(str(tmp_path), "a_b.txt"))
+
+
+def test_download_ads_name_is_sanitized_not_written_as_stream(monkeypatch, tmp_path):
+    """设备端 `report.txt::$DATA` 不得按 NTFS 数据流写到已有 report.txt 上。"""
+    existing = tmp_path / "report.txt"
+    existing.write_text("keep", encoding="utf-8")
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        if "pull" in cmd:
+            seen["dest"] = cmd[-1]
+            with open(cmd[-1], "wb") as f:
+                f.write(b"payload")
+        return type("R", (), {"stdout": "", "stderr": "", "returncode": 0})()
+
+    monkeypatch.setattr(fs_mod.subprocess, "run", fake_run)
+    local, err = FileService().download(
+        "SERIAL", "/sdcard/report.txt::$DATA", str(tmp_path))
+    assert err is None, err
+    assert seen["dest"] == local and ":" not in os.path.basename(local)
+    assert existing.read_text(encoding="utf-8") == "keep", "不得覆盖已有默认流"
+    assert tmp_path.joinpath(os.path.basename(local)).read_bytes() == b"payload"
 
 
 def test_download_overwrites_preexisting_sanitized_file(monkeypatch, tmp_path):
@@ -346,7 +367,8 @@ def test_download_overwrites_preexisting_sanitized_file(monkeypatch, tmp_path):
 
     def fake_run(cmd, **kw):
         if "pull" in cmd:
-            (tmp_path / "a:b.txt").write_bytes(b"new")
+            with open(cmd[-1], "wb") as f:
+                f.write(b"new")
         return type("R", (), {"stdout": "", "stderr": "", "returncode": 0})()
 
     monkeypatch.setattr(fs_mod.subprocess, "run", fake_run)
@@ -1259,7 +1281,7 @@ def test_cancel_cleanup_excludes_preexisting_file(tmp_path, monkeypatch):
 
     def fake_pull(serial, remote, local_dir, progress, timeout, idle_timeout,
                   task_id, cleanup, with_p=True, preserve_cancel=False,
-                  probe=None):
+                  probe=None, dest=None):
         seen["cleanup"] = cleanup
         return True, False, "已取消", 0
 

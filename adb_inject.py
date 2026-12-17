@@ -28,6 +28,19 @@ _SERIAL_TOKEN = r"(?:'[^']*'|\"[^\"]*\"|\S+)"
 # 不加引号，拼进命令行后被换行截断、adb 收到错误参数。\Z 才是真正的串尾。
 _SAFE_SERIAL_RE = re.compile(r"^[A-Za-z0-9._:+-]+\Z")
 
+# PowerShell 把弯单引号（U+2018–U+201B）也识别为单引号定界符。序列号来自设备
+# 描述符，可含这些字符：只翻倍 ASCII `'` 的话，`x’ ; calc #` 会提前闭合
+# 单引号串并在本机执行命令。统一归一成 ASCII `'` 再按单引号规则转义。
+_PS_SMART_QUOTES = str.maketrans({
+    "\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'",
+})
+
+
+def ps_single_quote(text: str) -> str:
+    """PowerShell 单引号字面量转义（含弯引号归一）。"""
+    s = str(text or "").translate(_PS_SMART_QUOTES)
+    return "'" + s.replace("'", "''") + "'"
+
 
 def quote_serial(serial: str) -> str:
     r"""把序列号拼进命令行所需的安全形式（PowerShell 语义）。
@@ -47,8 +60,8 @@ def quote_serial(serial: str) -> str:
     s = str(serial or "")
     if not s or _SAFE_SERIAL_RE.match(s):
         return s
-    # PowerShell 单引号串：内部单引号写成两个（'' 表示一个 '）
-    return "'" + s.replace("'", "''") + "'"
+    # PowerShell 单引号串：内部单引号（含弯引号）统一转义为两个（''）
+    return ps_single_quote(s)
 
 
 # 匹配 adb 或 adb.exe，且可附带已存在的 -s <serial>
@@ -261,7 +274,7 @@ def _ps_quote(text: str) -> str:
     不能用双引号：双引号串里 ``$`` 会做变量展开、`` ` `` 是转义符，
     设备端命令里出现 ``$PATH`` / ``$1`` 这类写法时会被本地 PowerShell 先吃一遍。
     """
-    return "'" + text.replace("'", "''") + "'"
+    return ps_single_quote(text)
 
 
 def _build_shell(shell_cmd: str, inner: list) -> str:

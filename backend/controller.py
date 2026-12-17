@@ -96,18 +96,36 @@ _UPDATE_HOSTS = (
     "objects.githubusercontent.com", "raw.githubusercontent.com",
     "github-releases.githubusercontent.com",
 )
+_BAD_URL_CHARS = re.compile(r"[\\\s\x00-\x1f\x7f]")
+
+
 def _host_allowed(url: str, extra=()) -> bool:
-    """URL 是否为 http(s) 且主机在白名单（或 extra）内。"""
+    """URL 是否为 http(s) 且主机在白名单（或 extra）内。
+
+    浏览器（WHATWG URL）把反斜杠当路径分隔符，且会解析 userinfo；而 Python
+    urlparse 对 `https://evil.com\\@github.com/x` 会给出 hostname=github.com。
+    若只看 hostname，白名单就被绕过并真的打开 evil.com。因此统一先拒绝：
+    URL 里任何反斜杠/空白/控制字符、netloc 里的 `@` userinfo、以及任何
+    username/password 字段。
+    """
     from urllib.parse import urlparse
+    if not isinstance(url, str) or not url:
+        return False
+    if _BAD_URL_CHARS.search(url):
+        return False
     try:
-        p = urlparse(url or "")
-    except Exception:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
+        p = urlparse(url)
+        if p.scheme not in ("http", "https"):
+            return False
+        if "@" in p.netloc or p.username is not None or p.password is not None:
+            return False
+        # 触发端口解析校验（非法端口会抛 ValueError）
+        _ = p.port
+        # 去尾点：DNS 合法绝对 FQDN（如 github.com.）与 feed_url_allowed 的判定
+        # 必须一致，否则「检查更新」放行、打开下载页却被白名单误拒。
+        host = (p.hostname or "").lower().rstrip(".")
+    except Exception:  # noqa: BLE001  解析异常一律拒绝
         return False
-    if p.scheme not in ("http", "https"):
-        return False
-    # 去尾点：DNS 合法绝对 FQDN（如 github.com.）与 feed_url_allowed 的判定
-    # 必须一致，否则「检查更新」放行、打开下载页却被白名单误拒。
-    host = (p.hostname or "").lower().rstrip(".")
     if not host:
         return False
     for h in tuple(_UPDATE_HOSTS) + tuple(extra):

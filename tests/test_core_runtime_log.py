@@ -283,6 +283,30 @@ def test_fields_text_masks_suffixed_secret_keys():
     assert "path=C:/x" in text and "compatible=yes" in text
 
 
+def test_redact_masks_camelcase_and_quoted_values():
+    """JS 常见 camelCase 键与带空格的引号值也必须整段打码。"""
+    for raw, secret in (
+        ("accessToken=abc123", "abc123"),
+        ("refreshToken: r123", "r123"),
+        ("dbPassword=p@ssw0rd", "p@ssw0rd"),
+        ("clientSecret=zzz", "zzz"),
+        ("password=\"hunter 2\"", "hunter 2"),
+    ):
+        out = rl.redact(raw)
+        assert secret not in out, (raw, out)
+    out = rl.redact('{"accessToken": "abc def", "path": "C:/x"}')
+    assert "abc def" not in out and '"accessToken": "***"' in out
+    assert "path" in out
+
+
+def test_fields_text_masks_camelcase_secret_keys():
+    text = rl._fields_text({"accessToken": "abc", "dbPassword": "p@ss",
+                            "path": "C:/x", "compatible": "yes"})
+    assert "abc" not in text and "p@ss" not in text
+    assert "accessToken=***" in text and "dbPassword=***" in text
+    assert "path=C:/x" in text and "compatible=yes" in text
+
+
 def test_redact_truncates_long_values():
     out = rl.redact("x" * 1000, limit=40)
     assert len(out) < 80

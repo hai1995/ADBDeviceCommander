@@ -21,6 +21,7 @@ from backend.controller import (
     time,
     zipfile,
 )
+from backend.mirror_service import safe_mirror_size
 from backend.screen_service import device_clock
 from core import runtime_log as _rlog
 from core.constants import LOGCAT_COVERAGE_WARN_S, unique_path
@@ -1029,7 +1030,9 @@ class RecordMixin:
             p = {}
         return {
             "player_path": str(p.get("mirror_player_path") or ""),
-            "size": str(p.get("mirror_size") or ""),
+            # 配置/前端可直接写入 mirror_size，进入 adb exec-out 参数前先校验；
+            # 非法值（如带 `;` 的命令串）丢弃，回退到 plan_size 自动尺寸。
+            "size": safe_mirror_size(p.get("mirror_size")),
             "bitrate": int(p.get("mirror_bitrate") or 8),
             "fps": int(p.get("mirror_fps") or 2),
         }
@@ -1078,6 +1081,30 @@ class RecordMixin:
             table.pop(serial, None)    # 死条目摘掉，腾出「可重开」的位置
         return None
 
+    def _any_recording_active(self):
+        """当前是否有任意录制在跑（含 MF 同源录制与旧 VideoRecorder）。
+
+        投屏收尾清理设备端 screenrecord 时，必须把 MF 录制也算进来：
+        只查 self.video.any_recording() 在 v36 全走 MF 后恒为 False，
+        于是「录屏 + 投屏同时开，停止投屏」会按名字误杀录制那条。
+        查询异常一律按「正在录屏」保守处理。
+        """
+        try:
+            if self.video.any_recording():
+                return True
+        except Exception:  # noqa: BLE001  探活失败按正在录制处理
+            return True
+        try:
+            if (self._rec_session or {}).get("mf"):
+                return True
+            cap = getattr(self, "mf_capture", None)
+            sessions = getattr(cap, "_sessions", None)
+            if sessions:
+                return True
+        except Exception:  # noqa: BLE001  探活失败按正在录制处理
+            return True
+        return False
+
     def _start_one_mirror(self, serial, pref, mode):
         """对单台设备按 mode 逐级降级地开投屏，返回 {mode, frame_url} 或 {error}。
 
@@ -1102,7 +1129,7 @@ class RecordMixin:
                 m = PipeMirror(self.state.adb_path, serial, kind, exe, size,
                                pref["bitrate"], 60,
                                on_status=self._on_mirror_error,
-                               rec_guard=self.video.any_recording)
+                               rec_guard=self._any_recording_active)
                 ok, err = m.start()
                 if ok:
                     self._mirror_pipes[serial] = m
@@ -1199,30 +1226,36 @@ class RecordMixin:
                 "skipped": skipped, "failed": failed}
 
     def mirror_stop(self, serial=None):
-        """停止备用投屏（管道 / 低帧率预览），不含 scrcpy 窗口（由用户自己关）。"""
-        targets = self._target_serials(serial)
+        """停止备用投屏（管道 / 低帧率预览），不含 scrcpy 窗口（由用户自己关）。
+
+        serial=None 表示「停止全部」：不能只取当前勾选设备——取消勾选 / 宽限期
+        失联的设备仍在登记表里，按勾选列表过滤会让它们永远停不掉。
+        """
+        targets = None if not serial else [serial]
         stopped = []
         # 启动窗口内（_start_one_mirror 同步等首帧）设备还没进表，mirror_stop
         # 单看表会漏掉它们。持锁把「正在启动」的目标记进 stopreq：start 登记
         # 成功后会复查该标记并立刻停掉刚起来的实例（见 mirror_start 的 finally）。
         with self._mirror_lock:
             for s in self._mirror_starting:
-                if not targets or s in targets:
+                if targets is None or s in targets:
                     self._mirror_stopreq.add(s)
-        for s, m in list(self._mirror_pipes.items()):
-            if targets and s not in targets:
-                continue
+            entries = []
+            for table in (self._mirror_pipes, self._mirror_snaps):
+                for s, m in list(table.items()):
+                    if targets is None or s in targets:
+                        entries.append((table, s, m))
+        for table, s, m in entries:
             with contextlib.suppress(Exception):
                 m.stop()
-            self._mirror_pipes.pop(s, None)
-            stopped.append(s)
-        for s, m in list(self._mirror_snaps.items()):
-            if targets and s not in targets:
-                continue
-            with contextlib.suppress(Exception):
-                m.stop()
-            self._mirror_snaps.pop(s, None)
-            stopped.append(s)
+            # 只摘掉自己停掉的那个实例：m.stop() 可能耗时（等设备端 screenrecord
+            # 收尾），期间另一条 mirror_start 若已为同一设备登记了新实例，无条件
+            # pop 会把新实例从表里删掉，它继续运行却再也无法被停止。
+            with self._mirror_lock:
+                if table.get(s) is m:
+                    table.pop(s, None)
+            if s not in stopped:
+                stopped.append(s)
         if stopped:
             self._push_status("info", "ℹ 已停止投屏：{}".format("、".join(stopped)))
         return {"ok": True, "stopped": stopped}

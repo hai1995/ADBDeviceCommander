@@ -286,6 +286,14 @@ def test_plain_serial_stays_unquoted():
         "adb -s emulator-5554 shell date"
 
 
+def test_serial_with_unicode_smart_quote_is_escaped():
+    """PowerShell 也把 U+2018–U+201B 当单引号：不能只翻倍 ASCII 单引号。"""
+    from adb_inject import quote_serial
+    got = quote_serial("x\u2019 ; calc #")
+    assert "\u2019" not in got
+    assert got == "'x'' ; calc #'"
+
+
 def test_serial_with_space_is_quoted():
     """mDNS 冲突时 adb 打印的序列号本身含空格 —— 必须**整体**交给 adb。
 

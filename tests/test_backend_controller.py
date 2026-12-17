@@ -898,6 +898,22 @@ def test_shutdown_stops_device_audio_for_recorded_serials():
     assert stopped == ["A1"]
 
 
+def test_shutdown_restores_record_overlays():
+    """关闭程序也必须把 pointer_location / show_touches 恢复原值。"""
+    api = _make_api()
+    api._rec_session = {
+        "ts": "ts1", "dir": "d", "devaudio": {}, "videos": {},
+        "logcat_captures": {},
+        "pointer_location_prev": {"A1": "0"},
+        "show_touches_prev": {"A1": "null"},
+    }
+    seen = []
+    api._restore_overlays = lambda sess: seen.append(dict(sess)) or {}
+    api.shutdown()
+    assert seen, "shutdown 必须调用 _restore_overlays 撤销设备端 overlay"
+    assert seen[0].get("pointer_location_prev") == {"A1": "0"}
+
+
 def test_screen_record_stop_collects_output_when_session_already_finished(tmp_path):
     """会话已被其他路径收尾弹出后，用户点「停止」仍要收走产物。
 
@@ -2165,6 +2181,8 @@ def test_open_local_file_blocks_uppercase_executable(monkeypatch, tmp_path):
     # 其它会加载可执行内容的类型
     ".diagcab", ".gadget", ".xll", ".jnlp", ".theme", ".themepack",
     ".chm", ".pyc", ".pyz",
+    # 安装器 / 管理单元：同样会被外壳/系统直接执行
+    ".inf", ".msc", ".mst", ".appinstaller",
 ])
 def test_open_local_file_blocks_script_host_and_installer_extensions(
         monkeypatch, tmp_path, ext):

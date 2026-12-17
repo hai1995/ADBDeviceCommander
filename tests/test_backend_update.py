@@ -403,6 +403,12 @@ def test_host_allowed_strips_trailing_dot_consistently():
     # 非白名单仍拒绝，去尾点没有放宽安全边界
     assert _host_allowed("https://github.com.evil.com/x") is False
     assert _host_allowed("https://evil.com/x", extra=("github.com.",)) is False
+    # 浏览器把反斜杠当路径分隔符、解析 userinfo；urlparse 的 hostname 却报
+    # github.com —— 必须直接拒绝，不能只看 hostname。
+    assert _host_allowed("https://evil.com\\@github.com/x") is False
+    assert _host_allowed("https://github.com@evil.com/x") is False
+    assert _host_allowed("https://user:pass@github.com/x") is False
+    assert _host_allowed("https://github.com/x\\y") is False
 
 
 def test_update_open_does_not_claim_success_when_browser_refuses(api, monkeypatch):

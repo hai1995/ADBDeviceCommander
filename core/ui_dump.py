@@ -102,13 +102,11 @@ MAX_TREE_NODES = 5000                # 节点数：超过前端也渲染不动
 MAX_TREE_DEPTH = 200                  # 嵌套深度：递归 walk 的安全边界
 
 
-# 内部子集的 DOCTYPE：<!DOCTYPE name [ ... ]>（实体定义都在 [...] 里）。
-# 用正则而非手写扫描：doctype 名是 XML 名称字符，内部子集里可能出现 ']'（在
-# 实体值 / 注释里），这里用非贪婪 + 以 `]>` 收尾匹配到第一个闭合，足够覆盖
-# uiautomator 场景（它根本不该带 DOCTYPE）。
-_DOCTYPE_RE = re.compile(r"<!DOCTYPE\s+[^>\[]*\[.*?\]>", re.DOTALL | re.IGNORECASE)
-# 无内部子集的 DOCTYPE（如 <!DOCTYPE hierarchy SYSTEM "x.dtd">）。
-_DOCTYPE_SIMPLE_RE = re.compile(r"<!DOCTYPE\s+[^>]*>", re.IGNORECASE)
+# 内部子集的 DOCTYPE 不再用正则剥离：`<!DOCTYPE a [` 重复数千次会让非贪婪
+# 跨行正则产生 O(n²) 回溯（设备端不可信 XML 可借此冻住工作线程数小时）。
+# 改为单遍线性扫描：找到 <!DOCTYPE 后按引号 / 内部子集方括号深度扫描到
+# 对应的 '>'，每个字符只被看一次。
+_DOCTYPE_OPEN_RE = re.compile(r"<!DOCTYPE", re.IGNORECASE)
 
 
 def _strip_doctype(xml_text):
@@ -119,10 +117,40 @@ def _strip_doctype(xml_text):
     被上层翻译成友好错误——这正是我们要的「拒绝」而非「展开」。
 
     纯字符串处理，零依赖；不依赖 expat 版本，故在旧 Python / 嵌入环境同样安全。
+    扫描是线性的，恶意构造的大量未闭合 DOCTYPE 不会触发正则回溯 DoS。
     """
     if not xml_text:
         return xml_text
-    return _DOCTYPE_SIMPLE_RE.sub("", _DOCTYPE_RE.sub("", xml_text))
+    out = []
+    pos = 0
+    n = len(xml_text)
+    while pos < n:
+        m = _DOCTYPE_OPEN_RE.search(xml_text, pos)
+        if not m:
+            out.append(xml_text[pos:])
+            break
+        out.append(xml_text[pos:m.start()])
+        i = m.end()
+        depth = 0
+        quote = None
+        while i < n:
+            ch = xml_text[i]
+            if quote:
+                if ch == quote:
+                    quote = None
+            elif ch in ('"', "'"):
+                quote = ch
+            elif ch == "[":
+                depth += 1
+            elif ch == "]":
+                if depth:
+                    depth -= 1
+            elif ch == ">" and depth == 0:
+                i += 1
+                break
+            i += 1
+        pos = i
+    return "".join(out)
 
 
 def _tree_depth(root):

@@ -8719,8 +8719,10 @@
   /* 真正把一个已缓存的 File 提交上去。首次上传与「重试」共用这一条路径，
      保证两者的进度/事件行为完全一致。 */
   async function submitUpload(task) {
-    const serial = fileSerial;
-    const dir = filePath;
+    // 重试时使用任务创建时快照的设备/目录；读全局 fileSerial/filePath 会在
+    // 用户失败后切换设备/目录时把文件静默传到新的目标。
+    const serial = task.serial || fileSerial;
+    const dir = task.dir || filePath;
     if (!serial) {
       failUpload(task.id, "未选中设备");
       return;
@@ -8767,6 +8769,10 @@
           failUpload(task.id, r.reason || "上传失败");
           return;
         }
+        // 分片请求期间用户点了取消：不要用 uploading 覆盖已取消状态，也
+        // 不要再继续送下一片（后端取消标记同时已置位）。取消操作与在途
+        // 回调的竞态曾导致进度条从「已取消」弹回上传中并继续 push。
+        if (uploadTasks[task.id] && uploadTasks[task.id].status === "cancelled") return;
         setUploadTask(task.id, {
           status: "uploading",
           percent: Math.round((i + 1) / total * UPLOAD_STAGING_PCT),

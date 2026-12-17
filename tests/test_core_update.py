@@ -555,4 +555,7 @@ def test_host_strips_userinfo():
     from core.update import _host
     assert _host("https://user:pass@example.com/x") == "example.com"
     assert _host("https://example.com:8443/x") == "example.com"
+    # urlsplit 抛 ValueError 的畸形地址也不能回退吐出 userinfo
+    bad = _host("https://user:secret@[::1/x")
+    assert "secret" not in bad and "user" not in bad
     assert _host("") == "更新源"

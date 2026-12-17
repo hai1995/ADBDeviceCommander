@@ -86,9 +86,21 @@ _file_handler = None
 # 的结尾切掉，导致前缀正则匹配不上，反而把前半段明文写进日志。
 # ---------------------------------------------------------------------------
 _SECRET_ASSIGN = re.compile(
-    r"(?i)([\"']?)\b(token|pat|password|passwd|pwd|secret|access[_-]?token|"
-    r"refresh[_-]?token|client[_-]?secret|secret[_-]?key|api[_-]?key|"
-    r"authorization|cookie)\1(\s*[:=]\s*)([\"']?)([^\s,;\"']+)",
+    r"""(?ix)
+    ([\"']?)
+    (
+      [A-Za-z0-9_-]*?(?:token|secret|password|passwd|pwd|api[_-]?key)
+      | (?<![A-Za-z0-9_])pat(?![A-Za-z0-9_])
+      | authorization | cookie
+    )
+    \1
+    (\s*[:=]\s*)
+    (?:
+      ([\"'])((?:\\.|(?!\4)[^\\])*)\4
+      |
+      ([^\s,;\"'|]+)
+    )
+    """,
 )
 # 值本身是多段（`Authorization: Basic xxx`、`Cookie: a=b; c=d`）时，按 key=value
 # 只打掉第一段会留下后半截凭据。这类头部整段打码，直到行尾或日志字段分隔符 `|`。
@@ -106,16 +118,29 @@ _BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._\-]+")
 _SECRET_KEY = re.compile(
     r"(?i)(^|[_-])(token|secret|password|passwd|pwd|pat|api[_-]?key|"
     r"authorization|cookie)($|[_-])")
+_CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])")
+
+
+def _is_secret_key(key):
+    """字段名是否属于凭据（支持 accessToken / dbPassword 这类 camelCase）。"""
+    s = str(key or "").strip().strip("\"'")
+    s = _CAMEL_RE.sub(r"\1_\2", s)
+    return bool(_SECRET_KEY.search(s))
 
 
 def _mask_assignment(match):
     """字段赋值打码；已打码过的 Bearer 保留上下文，不重复叠 ***。"""
-    q1, key, sep, q2, val = match.groups()
+    q1, key, sep, q2, quoted_val, plain_val = match.groups()
+    val = quoted_val if quoted_val is not None else plain_val
     if val in ("***", "Bearer", "bearer"):
         return match.group(0)
-    if val.lower().startswith("bearer"):
-        return q1 + key + q1 + sep + q2 + "Bearer ***"
-    return q1 + key + q1 + sep + q2 + "***"
+    if val and val.lower().startswith("bearer"):
+        masked = "Bearer ***"
+    else:
+        masked = "***"
+    if quoted_val is not None:
+        return q1 + key + q1 + sep + q2 + masked + q2
+    return q1 + key + q1 + sep + masked
 
 
 def _mask_auth_line(match):
@@ -497,7 +522,7 @@ def _fields_text(fields):
         if v is None:
             continue
         key_text = redact(k, 64)
-        if _SECRET_KEY.search(str(k).strip()):
+        if _is_secret_key(k):
             parts.append(f"{key_text}=***")
         else:
             parts.append(f"{key_text}={redact(v)}")

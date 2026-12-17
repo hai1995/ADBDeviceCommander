@@ -126,8 +126,15 @@ def _download_base(remote):
     误伤面远小于越界写盘。
     """
     leaf = _download_leaf(remote)
-    base = os.path.basename(leaf) or safe_name(remote)
-    if base in (".", "..") or "\\" in leaf:
+    if not leaf or leaf in (".", "..") or "\\" in leaf:
+        return ""
+    # 统一净化成 Windows 安全文件名：不能只靠 os.path.basename（Windows 上
+    # `a:b.txt` 会被当成盘符相对路径截成 `b.txt`，而 adb 按远端原名落地，
+    # 既可能写成 NTFS 备用数据流 `report.txt::$DATA` 覆盖已有文件，也会让
+    # finalize 把无关的 b.txt 当成本次下载结果）。safe_name 把冒号/非法字符
+    # 换成下划线，并去掉末尾点/空格，配合下面显式目标路径落盘彻底避开 ADS。
+    base = safe_name(leaf)
+    if not base or base in (".", ".."):
         return ""
     return base
 
@@ -555,8 +562,10 @@ class FileService:
             os.makedirs(long_path(local_dir), exist_ok=True)
         except Exception as e:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
             return None, f"无法创建保存目录 {local_dir}：{e}"
+        # 显式给出净化后的本地目标文件路径（而不是只给目录）：adb 就不会按
+        # 远端原名落地，Windows 上不会写出 `name::$DATA` 这类 NTFS 数据流。
         r = subprocess.run(  # noqa: PLW1510  失败不致命，调用方自行核对 returncode
-            [self.adb, "-s", serial, "pull", remote, local_dir],
+            [self.adb, "-s", serial, "pull", remote, target],
             **adb_kwargs(120))
         if r.returncode != 0:
             return None, _err_text(r, "pull 失败（adb 没有给出原因）")
@@ -610,9 +619,10 @@ class FileService:
         except Exception as e:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
             return None, f"无法创建保存目录 {local_dir}：{e}"
 
-        # cancel 时删除的半成品：adb 可能已开始写原名 / 净化名两处
-        raw_local = os.path.join(local_dir, base)
-        safe_local = os.path.join(local_dir, safe_name(base))
+        # base 已净化，目标路径唯一；显式传给 adb 防止按远端原名写出 ADS。
+        target = os.path.join(local_dir, base)
+        raw_local = target
+        safe_local = target
         # 下载前就已存在的同名文件绝不能删（用户可能故意留了个旧版对照）。
         # 只清理「本次尝试新产生」的半成品：adb 中途断开/超时/非 0 返回时，
         # 它已经往落地文件写了部分字节，旧实现直接 return，残留残缺文件被
@@ -639,7 +649,7 @@ class FileService:
                 serial, remote, local_dir, progress, timeout, idle_timeout,
                 task_id, cancel_paths, with_p,
                 preserve_cancel=(with_p is False),
-                probe=(raw_local, safe_local))
+                probe=(raw_local, safe_local), dest=target)
             if cancelled:
                 return None, "已取消"
             if reason is None:      # 成功
@@ -660,7 +670,7 @@ class FileService:
 
     def _pull_once(self, serial, remote, local_dir, progress, timeout,
                    idle_timeout, task_id, cleanup, with_p=True,
-                   preserve_cancel=False, probe=None):
+                   preserve_cancel=False, probe=None, dest=None):
         """执行一次 adb pull；返回 (cancelled, rejected_p, reason, last_pct)。
 
         reason 为 None 表示成功；rejected_p 为真表示老 adb 不认 -p（可重试）。
@@ -668,7 +678,7 @@ class FileService:
         argv = [self.adb, "-s", serial, "pull"]
         if with_p:
             argv.append("-p")
-        argv += [remote, local_dir]
+        argv += [remote, dest or local_dir]
         proc = subprocess.Popen(
             argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             **adb_popen_kwargs())

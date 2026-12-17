@@ -158,6 +158,18 @@ def test_adb_cmd_omits_size_when_unset():
     assert "--size" not in m._adb_cmd()
 
 
+def test_adb_cmd_rejects_injected_size():
+    """mirror_size 来自配置/前端，绝不能带 `;` 等把设备端 shell 切开。"""
+    m = svc.PipeMirror("adb", "S1", "ffplay", "/bin/ffplay",
+                       size="720x1280;reboot")
+    cmd = m._adb_cmd()
+    assert "--size" not in cmd, cmd
+    assert not any("reboot" in str(a) or ";" in str(a) for a in cmd)
+    ok = svc.PipeMirror("adb", "S1", "ffplay", "/bin/ffplay", size="720x1280")
+    i = ok._adb_cmd().index("--size")
+    assert ok._adb_cmd()[i + 1] == "720x1280"
+
+
 # ---------------------------------------------------------------- 进程替身
 
 
@@ -298,7 +310,7 @@ def test_pipe_stop_kills_and_clears_device(monkeypatch):
     # 用「最后一轮」判断：180s 续流可能已经换了新的 adb 进程
     assert any(p.killed for p in factory.adb_procs)
     assert calls.get("name") == "screenrecord"
-    assert calls.get("match") == "output-format", calls
+    assert calls.get("match") == svc.MIRROR_MATCH, calls
     assert not calls.get("match", "").startswith("-"), (
         "pkill -f 会把带前导横线的特征当成选项，清理会静默失效：%r" % (calls,))
     assert calls.get("fallback_name_kill") is True, (
@@ -712,7 +724,8 @@ def test_pipe_stop_never_kills_recording_screenrecord(monkeypatch):
     """
     import backend.device_proc as dp
     ps = ("10123  4321 1 0:00 screenrecord /data/local/tmp/adb_rec_A1_1.mp4\n"
-          "10123  4322 1 0:00 screenrecord --output-format=h264 -\n")
+          "10123  4322 1 0:00 screenrecord --output-format=h264 "
+          "--time-limit=179 --bit-rate 8000000 -\n")
     calls = []
 
     def fake_run(cmd, **kw):

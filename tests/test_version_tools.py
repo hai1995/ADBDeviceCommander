@@ -191,14 +191,24 @@ def test_package_excludes_dev_only_dirs(tmp_path):
         (p / "junk.py").write_text("x = 1\n", encoding="utf-8")
     (root / "settings.json").write_text("{}", encoding="utf-8")
     (root / "adb_devaudio_A1.wav").write_bytes(b"RIFF")
+    # 敏感/构建残留必须与 build.py 一样排除，否则源码包会夹带推送凭据
+    for name in (".git-credential", ".git-push-log.txt", "commands.json",
+                 "crash_1.log", "preview_x.cjs", "tool.exe", "tool.pdb"):
+        (root / name).write_text("secret", encoding="utf-8")
+    (root / ".uploads").mkdir()
+    (root / ".uploads" / "private.txt").write_text("secret", encoding="utf-8")
 
     names = [p.relative_to(root).as_posix() for p in pkg.iter_files(root)]
     assert "core/constants.py" in names and "main.py" in names
-    for d in (".venv", "venv", "node_modules", "__pycache__", "dist", ".git"):
+    for d in (".venv", "venv", "node_modules", "__pycache__", "dist", ".git",
+              ".uploads"):
         assert not any(n.startswith(d + "/") for n in names), \
             "%s 不该进源码分发包：%r" % (d, names)
     assert "settings.json" not in names, "运行时个人配置不该进包"
     assert not any(n.endswith(".wav") for n in names), "调试录音残留不该进包"
+    for name in (".git-credential", ".git-push-log.txt", "commands.json",
+                 "crash_1.log", "preview_x.cjs", "tool.exe", "tool.pdb"):
+        assert name not in names, "%s 不该进源码分发包：%r" % (name, names)
 
 
 def test_package_never_includes_its_own_output(tmp_path):

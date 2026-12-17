@@ -38,7 +38,10 @@ NAME = "ADBDeviceCommander"
 # tests/test_version_tools.py 里那条「用真实工程打包」的用例也因此要跑 2 分钟。
 EXCLUDE_DIRS = {"node_modules", "__pycache__", ".pytest_cache", "build",
                 "dist", "dist_stage", ".git", ".svn", ".venv", "venv",
-                "__pypackages__", ".idea", ".vscode", ".mypy_cache"}
+                "__pypackages__", ".idea", ".vscode", ".mypy_cache",
+                # 与 build.py SOURCE_ZIP_EXCLUDE_DIRS 对齐：开发期上传的素材/
+                # 截图不属于分发包，且可能含敏感现场内容。
+                ".uploads"}
 EXCLUDE_FILES = {".DS_Store", "Thumbs.db", "desktop.ini",
                  # 调试/构建残留：绝不打进交付物（.txt 不在 EXCLUDE_SUFFIX 内，
                  # 这些临时文件曾意外随 zip 泄露给同事）。新增调试产物时在此登记。
@@ -47,10 +50,16 @@ EXCLUDE_FILES = {".DS_Store", "Thumbs.db", "desktop.ini",
                  # SOURCE_ZIP_EXCLUDE_FILES 保持一致，不该随源码分发出去。
                  "config.json",
                  # 旧版配置文件名（自动迁移后作为用户备份保留），同样排除
-                 "settings.json"}
+                 "settings.json",
+                 # 用户个人命令库（含私人/内部指令），_excluded 走 os.walk，
+                 # .gitignore 挡不住它。
+                 "commands.json",
+                 # 推送凭证：绝不能把 PAT 明文随源码包发给别人（与 build.py 对齐）。
+                 ".git-credential", ".git-push-log.txt"}
 EXCLUDE_SUFFIX = (".pyc", ".pyo", ".pyd", ".spec", ".log", ".tmp")
 # 需要通配匹配的排除项（文件名模式），与 build.py 的规则对齐。
-EXCLUDE_GLOBS = ("adb_devaudio_*.wav",)
+EXCLUDE_GLOBS = ("adb_devaudio_*.wav", "crash_*.log", "*.exe", "*.pdb",
+                 "preview_*.cjs")
 ZIP_RE = re.compile(rf"^{re.escape(NAME)}_v(\d{{4}}\.\d{{4}}\.\d{{4}})\.zip$")
 
 

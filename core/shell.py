@@ -67,21 +67,60 @@ def run_batch(cmd, on_line=None, timeout=None, should_stop=None):
         startupinfo=startupinfo,
     )
     deadline = None if timeout is None else time.monotonic() + float(timeout)
+    lines = queue.Queue()
+
+    def _pump():
+        # 读线程专门阻塞读 stdout；主线程用带超时的 Queue.get 轮询截止时间 /
+        # 停止标志。旧实现直接 `for line in proc.stdout`：批处理静默等待
+        # （timeout / pause / 无输出卡死）时永远读不到下一行，超时与「停止」
+        # 都不生效，worker 会永久占住会话与 adb 锁。
+        try:
+            for line in proc.stdout:
+                lines.put(line)
+        except Exception:  # noqa: BLE001, S110  进程被杀 / 管道关闭都正常收尾
+            pass
+        finally:
+            lines.put(None)
+
+    reader = threading.Thread(target=_pump, daemon=True)
+    reader.start()
+
+    def _abort():
+        _kill_tree(proc)
+        with contextlib.suppress(Exception):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            proc.wait(timeout=2.0)
+
     try:
-        for line in proc.stdout:
+        while True:
+            if deadline is not None and time.monotonic() > deadline:
+                _abort()
+                return None
+            try:
+                line = lines.get(timeout=0.05)
+            except queue.Empty:
+                # 进程已退出但读线程还没投出 EOF 哨兵：继续等哨兵即可。
+                continue
+            if line is None:
+                break
             if on_line is not None:
                 on_line(line.rstrip("\r\n"))
             if should_stop is not None and should_stop():
-                _kill_tree(proc)
-                with contextlib.suppress(Exception):
-                    proc.kill()
+                _abort()
                 return None
-            if deadline is not None and time.monotonic() > deadline:
-                _kill_tree(proc)
-                with contextlib.suppress(Exception):
-                    proc.kill()
-                return None
-        return proc.wait()
+        remaining = None
+        if deadline is not None:
+            remaining = max(0.0, deadline - time.monotonic())
+        try:
+            try:
+                return proc.wait(timeout=remaining)
+            except TypeError:
+                # 测试替身 / 旧封装可能不接受 timeout 参数
+                return proc.wait()
+        except subprocess.TimeoutExpired:
+            _abort()
+            return None
     finally:
         with contextlib.suppress(Exception):
             proc.stdout.close()
@@ -419,9 +458,9 @@ class ShellSession:
                 self._emit("✗ " + self.last_error, "err")
                 return False
         # 阶段 2：等 sentinel（不持锁，允许其他 run 接着写）
-        deadline = time.time() + timeout if timeout else None
+        deadline = time.monotonic() + timeout if timeout else None
         while not (done.is_set() or self._abort.is_set() or self._eof.is_set()):
-            if deadline and time.time() > deadline:
+            if deadline and time.monotonic() > deadline:
                 # 双重检查：循环条件判断 done 尚未置位、到这里命令却刚完成
                 # （reader 在超时边界 set 了 done）。此时绝不能再置 _abort，
                 # 否则「命令其实成功了」被记成超时失败、界面同时显示成功与超时。

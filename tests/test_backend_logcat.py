@@ -1882,6 +1882,21 @@ def test_pkg_pids_of_returns_empty_on_failure(monkeypatch):
     assert ls.pkg_pids_of("adb", "S1", "com.demo.app") == set()
 
 
+def test_pkg_pids_of_rejects_shell_injection(monkeypatch):
+    """pkg: 用户输入直接进 adb shell 参数位，非法包名必须拒绝且不起子进程。"""
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return type("R", (), {"stdout": "", "returncode": 0})()
+
+    monkeypatch.setattr(ls.subprocess, "run", fake_run)
+    for bad in ("com.demo;reboot", "com.demo$(id)", "a b", "../x",
+                "com.demo`id`", "com.demo|id"):
+        assert ls.pkg_pids_of("adb", "S1", bad) == set(), bad
+    assert calls == [], "非法包名不应触发任何 adb 子进程"
+
+
 def test_pkg_pid_refresh_runs_while_logs_keep_flowing(monkeypatch):
     """日志持续不断时，pkg: 的 pid 也要按墙钟定期重解析。
 

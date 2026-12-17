@@ -30,6 +30,7 @@ kind 不计行数限流，帧推得比前端消费快时 deque 会无限增长�
 """
 import contextlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -75,6 +76,25 @@ SNAP_MAX_FAILS = 5
 # 两者——这段等待是**同步**的，正是「管道投屏失败 → 自动降级到低帧率预览」
 # 能成立的判断依据。
 FIRST_DATA_TIMEOUT = 6.0
+
+# screenrecord --size 的合法形态。mirror_size 来自 config.json / 前端输入，
+# adb exec-out 会把剩余参数拼成设备端 shell 命令 —— 若不校验，
+# `720x1280;reboot` 会在设备端被 `;` 切出第二条命令执行。非法值忽略并
+# 回退到设备默认分辨率（与读不到分辨率时的既有行为一致）。
+_SIZE_RE = re.compile(r"^\d{2,5}x\d{2,5}\Z")
+
+# 管道投屏进程在设备端命令行里的独有标记：screenrecord 的 --time-limit
+# 合法且不影响功能（179s 到点正常退出，PipeMirror 本就按 180s 续流重开）。
+# 设备上可能同时有录屏的 screenrecord（MF 录制同样带 --output-format=h264），
+# 收尾清理必须只命中投屏自己的那条，不能按 output-format 一锅端。
+MIRROR_SIZE_MARK = "--time-limit=179"
+MIRROR_MATCH = "time-limit=179"
+
+
+def safe_mirror_size(size):
+    """把外部传入的 --size 归一成合法 WxH；非法/缺失返回空串（不传 --size）。"""
+    s = str(size or "").strip()
+    return s if _SIZE_RE.match(s) else ""
 
 
 def _player_args(kind, fps=60):
@@ -280,7 +300,7 @@ class PipeMirror:
         self.serial = serial
         self.player_kind = player_kind
         self.player_exe = player_exe
-        self.size = size or ""
+        self.size = safe_mirror_size(size)
         self.bitrate_mbps = bitrate_mbps
         self.fps = fps
         self.on_status = on_status
@@ -308,7 +328,7 @@ class PipeMirror:
     # ---- 命令 ----
     def _adb_cmd(self):
         cmd = [self.adb, "-s", self.serial, "exec-out", "screenrecord",
-               "--output-format=h264"]
+               "--output-format=h264", MIRROR_SIZE_MARK]
         if self.size:
             cmd += ["--size", self.size]
         # screenrecord 的 --bit-rate 单位是 bps（不是 Mbps）
@@ -567,7 +587,7 @@ class PipeMirror:
         # 起不来）。去掉前导横线后仍是子串匹配，`--output-format=h264` 照样命中。
         with contextlib.suppress(Exception):
             kill_device_process(self.adb, self.serial, "screenrecord",
-                                match="output-format",
+                                match=MIRROR_MATCH,
                                 fallback_name_kill=not self._rec_active())
         self._close_player()
         # 断开会话对被杀 Popen 对象的引用：否则对象随会话长期存活，CPython

@@ -104,3 +104,38 @@ def test_run_batch_timeout_returns_none(monkeypatch):
     monkeypatch.setattr(sh, "time", _Clock())
     assert sh.run_batch("x.bat", timeout=1) is None
     assert proc.killed is True
+
+
+def test_run_batch_timeout_fires_while_stdout_blocks(monkeypatch):
+    """批处理静默等待（pause/timeout 无输出）时，超时也必须生效并杀进程。"""
+    import threading
+
+    release = threading.Event()
+
+    class _BlockingProc:
+        def __init__(self):
+            self.stdout = self
+            self.killed = False
+            self._release = release
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            self._release.wait(10)
+            raise StopIteration
+
+        def close(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            self.killed = True
+            self._release.set()
+
+    proc = _BlockingProc()
+    _patch_popen(monkeypatch, proc)
+    assert sh.run_batch("x.bat", timeout=0.1) is None
+    assert proc.killed is True

@@ -509,6 +509,11 @@ class WebApiBase:
                 if self._mic is not None:
                     self._mic.stop()
                     self._mic = None
+            # 关闭程序同样要把设备端 overlay 恢复原值（与 stop / cancel / 启动
+            # 失败撤销同一约定）；漏掉会让 pointer_location / show_touches 永久
+            # 留在设备上，下次录制还把 "1" 当原值备份，再也没机会关掉。
+            with contextlib.suppress(Exception):
+                self._restore_overlays(self._rec_session)
             # 收尾完毕即清空会话：否则关闭过程中用户再点一次「停止录屏」，
             # _screen_record_stop_locked 会拿残留的 videos 路径再合成/打包一遍。
             self._rec_session = {}

@@ -239,12 +239,20 @@ def _host(url: str) -> str:
     必须剥掉 userinfo：`https://user:pass@host/` 若不处理，整段
     `user:pass@host` 会进错误提示与运行日志，等于把内网源凭据写进日志
     （redact 只认 `key=value` 形态，认不出 URL 里的 Basic 凭据）。
+    urlsplit 对畸形 URL 抛 ValueError 时，也不能回退返回原文——那同样会
+    把 userinfo 带进日志/错误提示；先剥掉 scheme://...@ 段再返回。
     """
+    raw = str(url or "")
     try:
-        host = urlsplit(url or "").hostname
+        host = urlsplit(raw).hostname
     except ValueError:
         host = None
-    return host or (url or "更新源")
+    if host:
+        return host
+    # 畸形 URL：只保留可能的主机部分，并剥掉 user:pass@ 前缀
+    cleaned = re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://", "", raw)
+    cleaned = re.sub(r"^[^/@]*@", "", cleaned)
+    return cleaned.split("/", 1)[0] or "更新源"
 
 
 def _ip_literal_of(host: str):

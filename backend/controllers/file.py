@@ -28,6 +28,9 @@ _UNSAFE_OPEN_EXTS = frozenset({
     # Windows 原生可执行 / 安装包
     ".exe", ".com", ".scr", ".pif", ".bat", ".cmd", ".msi", ".msp", ".msu",
     ".cpl", ".reg", ".lnk", ".url",
+    # 设备端可控文件交给系统外壳打开即执行：INF 安装器 / MMC 管理单元 /
+    # MST 变换包 / MSIX/AppInstaller。漏了它们，.exe 黑名单可被直接绕过。
+    ".inf", ".msc", ".mst", ".appinstaller",
     # 脚本宿主（WSH / PowerShell / HTA / Python / shell / Java）
     ".js", ".jse", ".vbs", ".vbe", ".wsf", ".wsh", ".ws", ".hta",
     ".ps1", ".psm1", ".py", ".pyw", ".pyc", ".pyo", ".pyz", ".pyzw",
