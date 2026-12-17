@@ -16,12 +16,6 @@ from backend.controller import (
 )
 from core.longpath import long_path, path_getsize, path_isdir, path_isfile
 
-# 拖拽上传允许的最大 base64 长度（约 12MB 原文）。超过就走原生文件选择：
-# 几十上百 MB 的字符串从 JS 序列化到 Python 会独占 JS 线程几十秒（现场实测
-# 191527724 字符 → 54.5 秒，期间界面完全无响应）。前端自己也按同样阈值拦一道，
-# 这里只是兜底（老前端 / 脚本直接调 API 时也不会把界面拖死）。
-_INLINE_UPLOAD_MAX_B64 = 12 * 1024 * 1024
-
 # 设备端的文件名会被原样保留成「查看」落地的临时文件名（`view()` 用
 # `safe_name(os.path.basename(path))` 拼临时名）。这类文件再交给系统默认程序
 # 打开时，可执行类型会被**立即运行**：设备上放一个 `report.pdf.exe`，用户点
@@ -502,16 +496,6 @@ class FileMixin:
         task_id / progress 是「上传队列 + 进度条」的新通道（前端显式开启）；
         老调用方（自动化脚本 / 历史单测）不传这两个参数时行为完全不变。
         """
-        # 兜底：超大 base64 不许过桥。整个文件的 base64 会变成一个几十上百 MB 的
-        # 字符串，一次性从 JS 序列化到 Python（现场日志：191527724 字符的字符串，
-        # 这次调用花了 54.5 秒，期间点顶部 tab 完全没反应 —— JS 线程正忙着拼串）。
-        # 这种大文件应当走「上传」按钮的原生文件选择（file_upload_pick：后端直接
-        # 拿到真实路径 adb push，字节stream 根本不进 WebView）。
-        if isinstance(b64, str) and len(b64) > _INLINE_UPLOAD_MAX_B64:
-            raise ValueError(
-                "文件较大（base64 约 {:.1f}MB），不能走拖拽上传：请点「上传」按钮"
-                "用本地文件选择（后端直接按路径推送，界面不会卡）。".format(
-                    len(b64) / 1048576.0))
         return self._file_op(serial, self._do_file_upload_data, name, b64, remote,
                              task_id, progress,
                              key=f"fileup_{serial}_{next(self._file_seq):d}")

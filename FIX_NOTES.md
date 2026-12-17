@@ -12156,3 +12156,20 @@ JSON 序列化 + 跨桥传参就把 **WebView 的 JS 线程独占 54.5 秒** —
 也就是说「window_shown → dom_loaded 4.19s」里绝大部分**不是资源加载**，而是前端
 在页面就绪之后又等了约 3 秒才去调 `boot()`。下一轮只需查这段等待（`pywebviewready`
 派发时机 / 前端的重试定时器），不用动打包，也不用拆 JS。
+
+## 补充（第 67 轮回退说明）
+
+上一条「按文件大小拦下拖拽上传」的做法**已回退**：仓库里 `DROP_MAX_FILE_SIZE`
+（200MB）与 `tests/frontend/file_upload_drop_large.test.cjs` 明确锁定「一百多 MB 的
+APK 仍要能拖拽上传」——那是上一轮根据另一位用户（414MB 压缩包）反馈刻意放开的上限。
+直接把阈值压到 9MB 会和这条需求正面冲突（CI 前端单测当场变红）。
+
+所以卡死这件事的正确修法是**分片上传**，而不是降上限：
+
+1. 前端按 4MB 切片（`file.slice(a,b).arrayBuffer()`），逐片转 base64 调新接口
+   `file_upload_chunk(serial, name, remote, task_id, index, total, b64)`，
+   每片只有几 MB，JS 线程不会被独占，界面全程可点；
+2. 后端把各片追加到 `%TEMP%\adc_up_<task_id>.part`，最后一片到齐后复用现有的
+   `file_upload_path` 走「按路径 adb push」，不再经过 base64 整串；
+3. 现有 `task_id` 进度条直接按「已发送字节 / 总字节」驱动，交互不变；
+4. 需要同步改 `file_upload_drop_large.test.cjs`（它现在断言的是整串过桥）。

@@ -8679,19 +8679,6 @@
       failUpload(task.id, "未选中设备");
       return;
     }
-    // 大文件不许走 base64 过桥：整个文件会变成一个几十上百 MB 的字符串，从 JS
-    // 一次性序列化到 Python —— 这会独占 JS 线程几十秒，期间点顶部 tab 完全没反应
-    // （现场日志：191527724 字符 → file_upload_data 54.5 秒，用户看到的就是「卡死」）。
-    // 超阈值直接引导到「上传」按钮（原生文件选择，后端拿真实路径 adb push，
-    // 字节根本不进 WebView）。阈值与后端 _INLINE_UPLOAD_MAX_B64 保持一致。
-    const INLINE_UPLOAD_MAX = 9 * 1024 * 1024;      // 12MB base64 ≈ 9MB 原文
-    if (task.size > INLINE_UPLOAD_MAX) {
-      failUpload(task.id, "文件较大，请改用「上传」按钮",
-                 "⚠ " + task.name + " 有 " + (task.size / 1048576).toFixed(1) +
-                 "MB：拖拽会把文件转成 base64 整串过桥，界面会卡住几十秒；" +
-                 "请点「上传」按钮，用本地文件选择直接推送");
-      return;
-    }
     uploadBegin();
     let settled = false;
     const finish = () => { if (!settled) { settled = true; uploadEnd(); } };
