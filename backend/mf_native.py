@@ -631,6 +631,27 @@ class MFNative:
         except Exception:  # noqa: BLE001  诊断绝不打断收尾
             return {}
 
+    def session_drift_ms(self, h):
+        """[音画同步 v39] 视频时间轴与音频时钟的残差（毫秒，正=视频偏长）。
+
+        只用于真机验证：v39 的「绝对位置回拉」把视频 ts 持续贴回音频时钟，
+        收尾时这个数应当停在几百毫秒以内（修复前会一路涨到数秒）。走 worker
+        队列与其它 native 调用串行，无数据竞争；老 DLL 没有该导出、或调用超时
+        一律返回 None（诊断绝不打断收尾）。
+        """
+        w = self.worker
+        fn = getattr(getattr(self, "_lib", None), "adc_session_sync_drift", None)
+        if w is None or fn is None:
+            return None
+        ms = ctypes.c_longlong()
+        try:
+            fn.argtypes = [ctypes.c_longlong, ctypes.POINTER(ctypes.c_longlong)]
+            fn.restype = ctypes.c_int
+            rc = w.call(fn, h, ctypes.byref(ms), timeout=STATS_CALL_TIMEOUT_S)
+            return None if rc != 0 else int(ms.value)
+        except Exception:  # noqa: BLE001  诊断绝不打断收尾
+            return None
+
     def session_discard(self, h):
         self.worker.call(self._lib.adc_session_discard, h)
 

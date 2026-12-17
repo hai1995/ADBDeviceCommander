@@ -2426,44 +2426,56 @@ def test_screen_record_start_cancels_session_on_unexpected_exception(
     api.workers.shutdown(timeout=2.0)
 
 
-def test_screen_record_logcat_is_always_full(monkeypatch, tmp_path):
-    """随录屏的 logcat 必须**全量**：`-b all` + 不过滤级别。
+def test_screen_record_logcat_defaults_to_narrow_and_restores_full(monkeypatch,
+                                                                  tmp_path):
+    """随录屏的 logcat **默认收窄**，关掉开关后回到全量。
 
-    这是「事后复现」的唯一物证，缺一条就可能正好缺在案发现场上。历史上它按
-    四个缓冲区（main/system/events/crash）+ 界面级别勾选抓，结果 radio 日志整段
-    不见、用户少勾一级就丢掉整类线索，而且录屏一停就无法补救。故现在：
-      * 缓冲区恒为 ["all"]（`adb logcat -b all` = 设备上存在的全部缓冲区）；
-      * level_filter 恒为 None（LogcatCapture 里 None = 不过滤，原样写盘）。
-    调用方就算还传着 logcat_levels（旧签名），也不得影响这两个值。
+    背景（用户实报）：录屏 + 麦克风 + 全量 logcat 三者共用一条 USB，`-b all`
+    还会在录制开始那一刻把车机几十 MB 历史缓冲区整段灌过来 —— 车机操作明显
+    变慢，画面流被挤到断续、音画被拉偏。故默认走「设备端也过滤」的收窄口径：
+
+      * 缓冲区 ["main", "system", "crash"]（丢 events / radio / kernel）；
+      * device_filter "*:I"（设备端丢 V/D，才真正减少 adb 传输量）；
+      * 本机 level_filter 仍为 None —— 不在本机二次丢行；
+      * 日志文件开头写明口径，事后翻日志不会误以为「少了条目」。
+
+    关掉（logcat_narrow=False）立刻回到 ["all"] + 无过滤。旧的 logcat_levels
+    参数（已不生效）不得把级别过滤带回来。
     """
     api = _make_api()
     monkeypatch.setattr(api.video, "start",
                         lambda *a, **kw: (True, str(tmp_path / "r.mp4")))
-    seen = {}
+    calls = []
 
     class _SpyCapture:
-        def start(self, serial, path, buffers, level_filter=None):
-            seen["buffers"] = list(buffers)
-            seen["lf"] = level_filter
+        def start(self, serial, path, buffers, level_filter=None,
+                  device_filter=None, header_note=""):
+            calls.append({"buffers": list(buffers), "lf": level_filter,
+                          "df": device_filter, "note": header_note})
             return True
 
         def stop(self, serial, *a, **kw):
             return True
 
     api.logcat_capture = _SpyCapture()
+
     res = api.screen_record_start(None, save_dir=str(tmp_path),
                                   with_logcat=True, logcat_levels=["D", "I"])
     assert res.get("ok") is True, res
-    assert seen["buffers"] == ["all"], seen
-    assert seen["lf"] is None, "旧参数 logcat_levels 不得再把级别过滤带回来"
+    assert calls and calls[-1]["buffers"] == ["main", "system", "crash"], calls
+    assert calls[-1]["df"] == "*:I", "必须用设备端过滤，本机丢行不改 USB 流量"
+    assert calls[-1]["lf"] is None, "旧参数 logcat_levels 不得再把级别过滤带回来"
+    assert "收窄" in calls[-1]["note"], "文件开头要写明这是收窄抓取"
 
-    # 不传级别时同样是全量（默认路径）
+    # 用户关掉「录制中收窄 logcat」→ 恢复全量口径
     api.screen_record_stop()
-    seen.clear()
+    calls.clear()
     res = api.screen_record_start(None, save_dir=str(tmp_path),
-                                  with_logcat=True)
+                                  with_logcat=True, logcat_narrow=False)
     assert res.get("ok") is True, res
-    assert seen["buffers"] == ["all"] and seen["lf"] is None, seen
+    assert calls[-1]["buffers"] == ["all"] and calls[-1]["lf"] is None, calls
+    assert not (calls[-1]["df"] or "").strip(), "关掉开关后不得再带设备端过滤"
+    assert not calls[-1]["note"], "全量抓取不需要写口径说明"
     api.screen_record_stop()
     api.workers.shutdown(timeout=2.0)
 
@@ -2481,7 +2493,8 @@ def test_recording_does_not_steal_running_logcat_capture(monkeypatch, tmp_path):
     started, stopped = [], []
 
     class _FakeCapture:
-        def start(self, serial, path, buffers, level_filter=None):
+        def start(self, serial, path, buffers, level_filter=None,
+                  device_filter=None, header_note=""):
             started.append((serial, path))
             return False        # 该设备已在抓取中
 

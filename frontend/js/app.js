@@ -80,7 +80,8 @@
     toolRecStop: $("tool-rec-stop"),
     toolRecCancel: $("tool-rec-cancel"),
     recElapsed: $("rec-elapsed"), recElapsedT: $("rec-elapsed-t"),
-    recLogcat: $("rec-logcat"), recMic: $("rec-mic"), recZip: $("rec-zip"),
+    recLogcat: $("rec-logcat"), recLogcatNarrow: $("rec-logcat-narrow"),
+    recMic: $("rec-mic"), recZip: $("rec-zip"),
     recPointerLocation: $("rec-pointer-location"), recShowTouches: $("rec-show-touches"),
     // 应用安装（APK）
     apkPick: $("apk-pick"), apkInstall: $("apk-install"), apkFile: $("apk-file"),
@@ -2050,6 +2051,10 @@
     }
     // ---- 录屏（指针位置 / 触摸圆点默认开启，缺省时保持 HTML 勾选）----
     if (els.recLogcat && typeof s.rec_logcat === "boolean") els.recLogcat.checked = s.rec_logcat;
+    // 录制期间收窄 logcat：默认开启（缺省时保持 HTML 勾选）
+    if (els.recLogcatNarrow && typeof s.rec_logcat_narrow === "boolean") {
+      els.recLogcatNarrow.checked = s.rec_logcat_narrow;
+    }
     // 电脑麦克风默认关闭：只有配置里显式写 true 才勾上（录的是本机麦克风说话声）
     if (els.recMic && typeof s.rec_mic === "boolean") els.recMic.checked = s.rec_mic;
     if (els.recZip && typeof s.rec_zip === "boolean") els.recZip.checked = s.rec_zip;
@@ -4722,6 +4727,7 @@
     // 点了只会得到一句「当前没有进行中的录屏」，不如直接不给点。
     if (els.toolRecCancel) els.toolRecCancel.disabled = !running;
     els.recLogcat.disabled = running;
+    if (els.recLogcatNarrow) els.recLogcatNarrow.disabled = running;
     if (els.recMic) els.recMic.disabled = running;
     els.recZip.disabled = running;
     els.recPointerLocation.disabled = running;
@@ -11595,9 +11601,12 @@
       });
     }
     // 录屏各开关一律即时记忆（config.json），下次启动沿用以往配置。
-    // 同步 logcat 只留一个开关：级别与缓冲区不再可调（全量抓取才可能复现问题，
-    // 少勾一级就少一条线索，而用户往往事后才发现漏了哪一级）。
-    [["recLogcat", "rec_logcat"], ["recMic", "rec_mic"], ["recZip", "rec_zip"],
+    // 同步 logcat 不再给级别 / 缓冲区逐项勾选，只留「录制中收窄」一个总开关：
+    // 默认收窄（main/system/crash + I 及以上），因为录屏 + 麦克风 + 全量 logcat
+    // 三者共用一条 USB，全量会在录制开始那一刻把车机历史缓冲区整段灌过来、
+    // 把设备与画面流一起拖慢；需要全量排障时取消勾选即可回到 -b all + 全级别。
+    [["recLogcat", "rec_logcat"], ["recLogcatNarrow", "rec_logcat_narrow"],
+     ["recMic", "rec_mic"], ["recZip", "rec_zip"],
      ["recPointerLocation", "rec_pointer_location"],
      ["recShowTouches", "rec_show_touches"]].forEach(([el, key]) => {
       if (els[el]) els[el].addEventListener("change", () => persistPref(key, !!els[el].checked));
@@ -11940,7 +11949,8 @@
         res = await callApi(api.screen_record_start(
           null, false, !!(els.recMic && els.recMic.checked), saveDir(),
           els.recLogcat.checked, els.recZip.checked, null,
-          !!els.recPointerLocation.checked, !!els.recShowTouches.checked), 120);
+          !!els.recPointerLocation.checked, !!els.recShowTouches.checked,
+          !!(els.recLogcatNarrow && els.recLogcatNarrow.checked)), 120);
       } finally {
         setRecInFlight(false);
         if (els.toolRec) els.toolRec.title = "";

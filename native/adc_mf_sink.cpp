@@ -169,7 +169,16 @@
 // 让 audio engine 直接输出 48k/16bit/2ch 目标格式：它内置重采样/声道下混，阵列麦
 // 的波束成形 APO 就在这一层。目标格式被拒时自动回退 v37 路径（必须重新 Activate
 // 新 client，否则 AUDCLNT_E_ALREADY_INITIALIZED 彻底无声）。
-static const char* const kBuildId = "mf-20261204-engineremix-v38";
+// v39: 音画绝对同步 —— v15/v16 的帧长校准只调「速度」：视频 ts 是帧长的累加，
+// 某段时间帧到得比音频慢（录制开始同时抓 -b all 历史日志 / USB 被打满 / 设备
+// 卡顿）会让观测帧长虚高、时间轴被拉长，且没有任何机制把多走的时长收回来 ——
+// 偏差只增不减。真机物证：一段 97.5s 视频配 89.5s 音频（音频一路领先、越到
+// 后面越早），用户反馈「前段能同步、后段音频稍早」。修复：①用
+// 「sync_audio_hns_ + 上次排空至今的墙钟」作连续音频时钟（排空 200ms 一次，
+// 直接用它会有台阶）；②在速度校准之外加「绝对位置回拉」：与音频时钟的偏差按
+// ~25 帧吃掉、单帧最多 1/3 名义帧长，相邻 sample 仍严格递增。纯视频（无音轨）
+// 走原累加逻辑，一行未动。
+static const char* const kBuildId = "mf-20261217-avsync-v39";
 
 extern "C" const char* adc_build_id(void) { return kBuildId; }
 
@@ -871,7 +880,7 @@ public:
           queued_hns_(0), last_audio_end_(0), last_audio_rel_ts_(0),
           video_frame_count_(0),
           video_ts_hns_(0), video_frame_dur_hns_(10000000LL * (fps_den > 0 ? fps_den : 1) / (fps_num > 0 ? fps_num : 30)),
-          sync_audio_hns_(0),
+          sync_audio_hns_(0), last_drain_qpc_(0),
           vws_(0), aws_(0), vwf_(0), awf_(0), vlhr_(S_OK), alhr_(S_OK),
           diag_vsim_(S_OK),
           diag_sps_(0), diag_pps_(0), diag_seqh_(0) {}
@@ -1001,6 +1010,15 @@ public:
     // 本身在 private 区，全局函数无权访问，必须经本 public 方法转发）。
     HRESULT rotate_segment() { return do_rotate(); }
 
+    /* [音画同步 v39] 视频时间轴相对音频时钟的残差（毫秒，正=视频偏长）。
+     * 绝对位置回拉生效后应收敛在几百毫秒内；收尾时由 Python 记进运行日志，
+     * 真机据此确认修复是否生效（不必用 ffprobe 解析成片）。无音频（纯视频）
+     * 时没有参考时钟，返回 0。只在 worker 线程调用（与写路径串行，无竞态）。 */
+    long long sync_drift_ms() {
+        if (sync_audio_hns_ <= 0) return 0;
+        return (long long)((video_ts_hns_ - sync_audio_hns_) / 10000);
+    }
+
     // [修复-真机 overflow] 音频队列的排空不能再只靠 write_video 驱动：
     // 真机上 screenrecord 的 H264 流可能长时间稀疏甚至中断（录制 1min+ 只写出
     // 几十 KB），此时 write_video 极少被调用，音频采集线程持续入队 → 队列 5s
@@ -1065,6 +1083,9 @@ public:
             // (ts<seg_start) 不属于任何视频帧，计入会系统性抬高观测帧长(v15 的 bug)。
             if (blk.ts_hns >= seg_start_hns_) sync_audio_hns_ += blk.dur_hns;
         }
+        // [音画同步 v39] 记下本次排空的时刻：push_sample 用它把 sync_audio_hns_
+        // 外推成连续时钟（详见成员声明与 push_sample 的说明）。
+        last_drain_qpc_ = qpc_now_hns();
         return batch.size();   // [修复-收尾慢·v18] 供 finalize 判断是否还有残留
     }
 
@@ -1282,9 +1303,21 @@ private:
         // 校准有短暂滞后(音频每 200ms drain 一次)，只影响收敛速度不影响终值。
         if (!audio) {
             const LONGLONG nominal = 10000000LL * fps_den_ / fps_num_;
-            if (video_frame_count_ >= 5 && sync_audio_hns_ > 0) {
+            // [音画同步 v39] 连续的音频时钟：排空是 200ms 一次的，sync_audio_hns_
+            // 只在那时才增长，直接拿它当标尺会让时间轴一步一台阶。加上「上次排空
+            // 至今的墙钟」即得平滑、且与音频同一时基的实时时长（外推误差只有一个
+            // 排空间隔内的采集延迟，是常量偏移、不累积）。
+            LONGLONG audio_ref = 0;
+            if (sync_audio_hns_ > 0) {
+                audio_ref = sync_audio_hns_;
+                if (last_drain_qpc_ > 0) {
+                    LONGLONG extra = qpc_now_hns() - last_drain_qpc_;
+                    if (extra > 0) audio_ref += extra;
+                }
+            }
+            if (video_frame_count_ >= 5 && audio_ref > 0) {
                 // 与视频同时段的音频真实时长(100ns)——已排除前置音频，无抖动标尺
-                LONGLONG observed = sync_audio_hns_ / video_frame_count_;  // 实测平均帧长
+                LONGLONG observed = audio_ref / video_frame_count_;  // 实测平均帧长
                 if (observed < nominal * 7 / 10) observed = nominal * 7 / 10;
                 if (observed > nominal * 14 / 10) observed = nominal * 14 / 10;
                 LONGLONG step = nominal / 50;
@@ -1293,9 +1326,30 @@ private:
                 if (delta < -step) delta = -step;
                 video_frame_dur_hns_ += delta;
             }
+            LONGLONG dur_now = video_frame_dur_hns_;
+            if (video_frame_count_ >= 5 && audio_ref > 0) {
+                // [音画同步 v39·绝对位置回拉] 上面那条只校准「速度」：ts 是帧长的
+                // 累加，一旦某段时间帧到得比音频慢（录制开始同时抓 -b all 历史
+                // 日志 / USB 被打满 / 设备卡顿 / 续流空档），observed 会被抬高、
+                // 时间轴被拉长，而且**永远拉不回来**——校准只改后续帧长，已经多走
+                // 的时长没有任何机制收回。真机物证：用户 97.5s 视频配 89.5s 音频
+                // （音频一路领先、越到后面越早），正是「后段音画不同步」。
+                // 这里在「速度」之外再加一层「位置」修正：与音频时钟的偏差按约
+                // 25 帧的节奏吃掉，单帧最多改名义帧长的 1/3（相邻 sample 仍严格
+                // 递增、不会重叠或回退，避开 sink 的 E_UNEXPECTED 粘滞错误）；
+                // 偏差越小修正越轻，回到原位后立即恢复成校准帧长。
+                LONGLONG ahead = video_ts_hns_ - audio_ref;   // 正=时间轴走长了
+                LONGLONG fix = ahead / 25;
+                const LONGLONG fix_lim = nominal / 3;
+                if (fix > fix_lim) fix = fix_lim;
+                if (fix < -fix_lim) fix = -fix_lim;
+                dur_now -= fix;
+                if (dur_now < nominal * 7 / 10) dur_now = nominal * 7 / 10;
+                if (dur_now > nominal * 14 / 10) dur_now = nominal * 14 / 10;
+            }
             rel_ts = video_ts_hns_;
-            dur = video_frame_dur_hns_;         // sample duration 同步为校准帧长
-            video_ts_hns_ += video_frame_dur_hns_;
+            dur = dur_now;                      // sample duration 同步为实际帧长
+            video_ts_hns_ += dur_now;
             ++video_frame_count_;
         }
         sample->SetSampleTime(rel_ts); sample->SetSampleDuration(dur);
@@ -1373,6 +1427,7 @@ private:
         video_ts_hns_ = 0;
         video_frame_dur_hns_ = 10000000LL * fps_den_ / fps_num_;
         sync_audio_hns_ = 0;
+        last_drain_qpc_ = 0;      // [v39] 新段的时间轴归零，外推基准同步复位
         last_audio_rel_ts_ = 0;   // [v35] 新段时间轴归零，单调门控基准复位
         return S_OK;
     }
@@ -1612,6 +1667,12 @@ private:
     // 前置音频(真机实证约1.3s)，导致观测帧长虚高4%、视频被拉长。按 ts 过滤后
     // 只统计与视频帧同时段的音频，观测帧长=真实帧长。
     LONGLONG sync_audio_hns_;
+    // [音画同步 v39] 上次音频排空（drain_audio_queued）时的 QPC 时刻（0=尚未排空）。
+    // sync_audio_hns_ 只在排空时增长（200ms 一次），直接拿它当时钟会呈锯齿状；
+    // 「sync_audio_hns_ + (now - last_drain_qpc_)」可外推出连续的音频时钟，
+    // 既保持与音频同一时基，又不会因排空间隔产生台阶。见 push_sample 的
+    // 「绝对位置回拉」。
+    LONGLONG last_drain_qpc_;
     // 视频 SPS/PPS 缓存：采集线程(write_video)写，worker 线程(config_video_stream)读。
     std::vector<unsigned char> sps_, pps_;
     std::mutex seq_mtx_;
@@ -1689,4 +1750,14 @@ extern "C" int adc_session_stats(long long h, long long* vb, long long* af, long
     RecordSession* s = find_session(h);
     if (!s) return E_INVALIDARG;
     s->stats(vb, af, dr, qp); return 0;
+}
+
+/* [音画同步 v39] 收尾时的时间轴残差（毫秒，正=视频时间轴比音频长）。
+ * 只用于真机验证：绝对位置回拉生效后该值应收敛在几百毫秒内，修复前会随录制
+ * 时长一路涨到数秒（用户那段 97.5s 视频配 89.5s 音频即 +8s）。 */
+extern "C" int adc_session_sync_drift(long long h, long long* drift_ms) {
+    RecordSession* s = find_session(h);
+    if (!s) return E_INVALIDARG;
+    if (drift_ms) *drift_ms = s->sync_drift_ms();
+    return 0;
 }

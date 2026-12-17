@@ -95,7 +95,7 @@ const saved = (calls, key) =>
     const doc = window.document;
     const on = ["keep-input", "shot-clipboard", "lc-cap-zipstop",
                 "rec-pointer-location", "rec-show-touches", "lc-autoscroll",
-                "rec-logcat", "rec-zip"];
+                "rec-logcat", "rec-logcat-narrow", "rec-zip"];
     const off = ["lc-only-exc", "rec-mic"];
     on.forEach((id) => ok(doc.getElementById(id).checked === true,
       id + " 默认勾选（默认开启）"));
@@ -280,6 +280,18 @@ const saved = (calls, key) =>
       saved(calls, "rec_logcat").pop().args[0].rec_logcat === true,
       3000, "rec_logcat=true"),
       "再点一次恢复 → rec_logcat=true");
+
+    // rec-logcat-narrow 默认勾选：点一次 → false（关掉收窄 = 恢复全量口径）
+    click("rec-logcat-narrow");
+    ok(await waitFor(() => saved(calls, "rec_logcat_narrow").length &&
+      saved(calls, "rec_logcat_narrow").pop().args[0].rec_logcat_narrow === false,
+      3000, "rec_logcat_narrow=false"),
+      "取消「录制中收窄 logcat」→ rec_logcat_narrow=false");
+    click("rec-logcat-narrow");
+    ok(await waitFor(() => saved(calls, "rec_logcat_narrow").length &&
+      saved(calls, "rec_logcat_narrow").pop().args[0].rec_logcat_narrow === true,
+      3000, "rec_logcat_narrow=true"),
+      "再点一次恢复 → rec_logcat_narrow=true");
 
     // rec-mic 默认不勾选：点一次 → true，再点一次 → false（两个方向都锁）
     click("rec-mic");

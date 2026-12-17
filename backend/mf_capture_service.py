@@ -1430,3 +1430,26 @@ class MFCaptureService:
     def stats(self):
         with self._lock:
             return {s: sess.stats() for s, sess in self._sessions.items()}
+
+    def sync_drifts(self):
+        """[音画同步 v39] 各会话「视频时间轴 - 音频时钟」的残差（毫秒，正=视频偏长）。
+
+        收尾前调用（stop_all 会清空会话表），由 controller 记进运行日志：真机据此
+        确认「绝对位置回拉」是否把偏差压住（修复前会随录制时长涨到数秒），不必用
+        ffprobe 解析成片。native 无此导出（老 DLL）/ 测试替身时返回空 dict。
+        """
+        fn = getattr(getattr(self, "native", None), "session_drift_ms", None)
+        if fn is None:
+            return {}
+        with self._lock:
+            items = list(self._sessions.items())
+        out = {}
+        for serial, sess in items:
+            handle = getattr(sess, "_handle", None)
+            if not handle:
+                continue
+            with contextlib.suppress(Exception):
+                ms = fn(handle)
+                if ms is not None:
+                    out[serial] = int(ms)
+        return out

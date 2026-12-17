@@ -1523,6 +1523,52 @@ def test_logcat_cmd_appends_T_only_when_asked():
     assert "-T" not in plain and "-t" not in plain, plain
 
 
+def test_logcat_cmd_appends_device_filter_last():
+    """设备端过滤表达式必须作为 logcat 的**尾部参数**传下去（录制期间收窄用）。
+
+    只有设备端过滤才真正减少 USB 传输量与车机 logd 的序列化开销；本机
+    level_filter 是读到行之后再丢，一个字节都没省。
+    """
+    cmd = ls._logcat_cmd("adb", "A1", ["main", "system", "crash"],
+                         ls.LOGCAT_CAP_FROM_NOW_LINES, "*:I")
+    assert cmd[-1] == "*:I", cmd
+    assert "-b" in cmd and cmd[cmd.index("-T") + 1] == str(
+        ls.LOGCAT_CAP_FROM_NOW_LINES), cmd
+
+    # 不传 / 传空串时命令与旧行为完全一致（不注入多余的尾部参数）
+    plain = ls._logcat_cmd("adb", "A1", ["all"], None, "")
+    assert plain[-1] == "all", plain
+
+
+def test_capture_writes_header_note_and_marks_narrow(tmp_path, monkeypatch):
+    """收窄抓取：命令带设备端过滤，文件开头写口径说明，facts 记 narrow=True。"""
+    seen = []
+    proc = _FakeLogcatProc(["08-29 10:23:45.123  1234  1234 I Tag: hi\n"],
+                           block_after=1)
+
+    def fake_popen(cmd, **kw):
+        if "logcat" not in cmd:
+            return _FakeLogcatProc([], eof_after=0)
+        seen.append(list(cmd))
+        return proc
+
+    monkeypatch.setattr(ls.subprocess, "Popen", fake_popen)
+
+    bus = _FakeBus()
+    cap = ls.LogcatCapture(bus, adb_path="adb")
+    path = tmp_path / "logcat_N_001.txt"
+    assert cap.start("N", str(path), ["main", "system", "crash"],
+                     device_filter="*:I", header_note="本次为收窄抓取") is True
+    assert proc.parked(5), "worker 未进入读循环"
+    assert seen and seen[0][-1] == "*:I", seen
+    assert cap.capture_facts("N").get("narrow") is True
+
+    cap.stop("N", zip_on_stop=False)
+    assert _wait_not_running(cap, "N")
+    text = path.read_text(encoding="utf-8")
+    assert "[logcat] 本次为收窄抓取" in text, text[:200]
+
+
 def test_capture_uses_T_from_now_by_default(tmp_path, monkeypatch):
     """默认抓取命令必须带 -T：不再从设备历史缓冲区头部开始灌。"""
     seen = []

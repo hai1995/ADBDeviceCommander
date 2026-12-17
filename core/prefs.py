@@ -32,9 +32,10 @@ dist/（与 exe 同目录），用户打开目录就能看到全部可配置项�
                Logcat 实时监控的过滤条件（关键字 / 级别 / 仅异常 / 自动滚动 / 缓冲区）
   * lc_cap_zipstop / lc_cap_levels
                Logcat 落盘抓取（结束后打包 / 级别过滤）
-  * rec_logcat / rec_mic / rec_zip / rec_pointer_location / rec_show_touches
-               录屏各开关（同步 logcat / 电脑麦克风 / 结束后打包 /
-               指针位置 / 触摸圆点）
+  * rec_logcat / rec_logcat_narrow / rec_mic / rec_zip /
+    rec_pointer_location / rec_show_touches
+               录屏各开关（同步 logcat / 录制期间收窄 logcat / 电脑麦克风 /
+               结束后打包 / 指针位置 / 触摸圆点）
   * scrcpy_path  用户手动指定的 scrcpy 目录或可执行文件（留空 = 自动探测）
   * mirror_*     备用投屏的参数（播放器路径 / 分辨率 / 码率 / 预览帧率 /
                  预览区宽高 mirror_view_w / mirror_view_h，0 = 自适应）
@@ -185,6 +186,14 @@ PREFS_DEFAULTS = {
     # 默认关着等于每次都要手动勾两下。老配置文件里的 false 由
     # _migrate_rec_defaults() 一次性翻转（见那里的说明）。
     "rec_logcat": True,
+    # 录制期间自动收窄 logcat（默认开启）：同源录制 + 麦克风 + `-b all` 全量
+    # logcat 并行时，三者共用一条 USB，且 `-b all` 会在录制开始那一刻把车机
+    # 几十 MB 的历史缓冲区整段灌过 USB —— 用户实报「同时开着录屏 / 录音 / 抓
+    # logcat，车机操作明显变慢」，重则把画面流挤到断续、音画被拉偏。
+    # 开启时录制配套的抓取改为 `-b main -b system -b crash` + 设备端 `*:I`
+    # （discard V/D 与 events/radio/kernel），USB 与控制端负载都降一个档；
+    # 需要全量时用户可关掉本开关（或录制结束后单独全量抓一次）。
+    "rec_logcat_narrow": True,
     "rec_zip": True,
     # 电脑麦克风：默认关闭。录的是**本机麦克风**（说话声），不是电脑播放的声音；
     # 仅 Windows 且需要系统麦克风隐私权限，因此不默认开启，由用户显式勾选。

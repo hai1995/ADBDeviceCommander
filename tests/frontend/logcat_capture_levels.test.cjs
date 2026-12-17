@@ -129,7 +129,7 @@ function checkedLevels(doc, containerId) {
     ok(!doc.getElementById("rec-lc-levels"), "级别行容器也已撤掉（不留空壳）");
   }
 
-  console.log("\n[4] 开始录屏：第 7 参固定 null（全量），电脑麦克风跟随开关");
+  console.log("\n[4] 开始录屏：第 7 参固定 null，第 10 参传「录制中收窄 logcat」");
   {
     const mic = doc.getElementById("rec-mic");
     ok(!!mic, "「同步录制电脑麦克风」开关存在");
@@ -140,7 +140,7 @@ function checkedLevels(doc, containerId) {
     const c = calls.find((x) => x.fn === "screen_record_start");
     ok(!!c, "点击「开始录制」调用 screen_record_start");
     // 参数序：serial, with_devaudio, with_mic, save_dir, with_logcat,
-    //         zip_on_stop, logcat_levels, pointer, touches
+    //         zip_on_stop, logcat_levels, pointer, touches, logcat_narrow
     ok(c && c.args[6] === null,
        "第 7 参 logcat_levels = null（后端据此不过滤，实际：" +
        (c ? JSON.stringify(c.args[6]) : "-") + "）");
@@ -149,11 +149,18 @@ function checkedLevels(doc, containerId) {
     ok(c && c.args[2] === true,
        "勾选电脑麦克风 → 第 3 参 with_mic=true（实际：" +
        (c ? JSON.stringify(c.args[2]) : "-") + "）");
+    ok(c && c.args[9] === true,
+       "收窄开关默认开启 → 第 10 参 logcat_narrow=true（实际：" +
+       (c ? JSON.stringify(c.args[9]) : "-") + "）");
     ok(doc.getElementById("rec-logcat").disabled === true, "录制中开关被锁定");
+    ok(doc.getElementById("rec-logcat-narrow").disabled === true,
+       "录制中「收窄 logcat」开关同样被锁定");
     ok(mic.disabled === true, "录制中麦克风开关被锁定");
     doc.getElementById("tool-rec-stop").click();
     await sleep(120);
     ok(doc.getElementById("rec-logcat").disabled === false, "停止后开关解锁");
+    ok(doc.getElementById("rec-logcat-narrow").disabled === false,
+       "停止后「收窄 logcat」开关解锁");
     ok(mic.disabled === false, "停止后麦克风开关解锁");
   }
 

@@ -617,6 +617,8 @@ def test_video_timestamp_is_cumulative_not_framecount_times_fixed():
     根因物证：成品 mp4 视频 459 帧=15.300s(硬编码30fps)、音频 735×1024/48000
     =15.680s，真实帧率 29.27fps，视频时间轴短 2.4% 且随录制累积 → 声音快画面慢。
     修复：video_ts_hns_ 累加式 + video_frame_dur_hns_ 校准。此守卫禁止回退到旧式。
+    v39 起累加的是「实际帧长」dur_now（= 校准帧长 ± 绝对位置回拉），故断言改到
+    dur_now；本质仍是累加，绝不回到帧号×固定帧长。
     """
     src = _cpp()
     # 旧式「帧号×固定帧长」必须彻底消失
@@ -625,12 +627,12 @@ def test_video_timestamp_is_cumulative_not_framecount_times_fixed():
     assert "LONGLONG video_ts_hns_;" in src
     assert "LONGLONG video_frame_dur_hns_;" in src
     assert "video_ts_hns_(0)" in src
-    # 累加动作：video_ts_hns_ += video_frame_dur_hns_
-    assert "video_ts_hns_ += video_frame_dur_hns_;" in src
+    # 累加动作：video_ts_hns_ += 实际帧长（v39 起为校准值 ± 位置修正）
+    assert "video_ts_hns_ += dur_now;" in src
     # rel_ts 取自累加器，而非帧号乘算
     assert "rel_ts = video_ts_hns_;" in src
-    # sample duration 用校准帧长（与时间戳步进一致）
-    assert "dur = video_frame_dur_hns_;" in src
+    # sample duration 用实际帧长（与时间戳步进一致）
+    assert "dur = dur_now;" in src
 
 
 def test_video_frame_dur_calibrated_from_synced_audio_only():
@@ -642,13 +644,18 @@ def test_video_frame_dur_calibrated_from_synced_audio_only():
     钳制 [名义×0.7,名义×1.4] + 步长≤名义/50 保证 sink 单调性。
     """
     src = _cpp()
-    fn = src[src.index("void push_sample("):src.index("void push_sample(") + 3500]
+    # 窗口取 6000：v39 起 push_sample 里的说明变长（绝对位置回拉），3500 会在
+    # 注释被剥掉前就截断，把「步长限制」等断言误判成缺失。
+    fn = src[src.index("void push_sample("):src.index("void push_sample(") + 6000]
     code = "\n".join(ln.split("//")[0] for ln in fn.splitlines())
-    # 观测源 = 已排除前置音频的 sync_audio_hns_（禁止用全局 audio_frames_ 换算）
+    # 观测源 = 已排除前置音频的 sync_audio_hns_（禁止用全局 audio_frames_ 换算）。
+    # v39 起先把它外推成连续时钟 audio_ref（排空 200ms 一次，直接用会有台阶），
+    # 观测源仍是 sync_audio_hns_，语义不变。
     assert "sync_audio_hns_" in code, "须以同步段音频时长为观测源"
+    assert "audio_ref = sync_audio_hns_;" in code, "连续时钟以同步段音频为基准"
     assert "audio_frames_" not in code, "禁止用全局 audio_frames_(含前置音频)"
     assert "audio_real" not in code
-    assert "observed = sync_audio_hns_ / video_frame_count_" in code
+    assert "observed = audio_ref / video_frame_count_" in code
     # 钳制上下界 + 步长限制（sink 单调性保证）
     assert "nominal * 7 / 10" in code, "帧长下限钳制"
     assert "nominal * 14 / 10" in code, "帧长上限钳制"
@@ -732,19 +739,28 @@ def test_finalize_stops_producer_then_drains_bounded():
     assert "drain_audio_queued() == 0" in code, "队列见底即提前退出"
 
 
-def test_build_id_v38():
-    """native 指纹升到 v38，真机据此确认整包含 v24~v38 全部录制/收尾修复。
+def test_build_id_v39():
+    """native 指纹升到 v39，真机据此确认整包含 v24~v39 全部录制/收尾/同步修复。
 
-    v38 native 真语义改动（WASAPI 目标格式下混）：优先让 audio engine 直接输出
-    48k/16bit/2ch（音频引擎内含波束成形 APO，比手动按索引均值折叠更可靠）；
-    目标格式被拒则重新 Activate 新 client 回退 v37 手动下混，保证带声不倒退。
-    历史：v37 4 声道阵列麦下混成立体声；v36 全走 MF（arate<=0 无音轨纯视频）；
-    v35 收尾卡死根治（禁用 SinkWriter 默认节流 + 音频时间戳门控 +
-    dropped_/queue_peak_ms_ 原子化）；v34 带外 phase 探针；v33 屏障不当唯一判据；
+    v39 native 真语义改动（音画绝对同步）：v15/v16 的帧长校准只调「速度」，
+    视频 ts 是帧长累加，某段时间帧到得比音频慢（录制开始同时抓 -b all 历史
+    日志 / USB 被打满 / 设备卡顿）会让观测帧长虚高、时间轴被拉长，且没有任何
+    机制把多走的时长收回来。真机物证：97.5s 视频配 89.5s 音频。v39 增加
+    ①连续音频时钟（sync_audio_hns_ + 上次排空至今的墙钟）；②绝对位置回拉
+    （与音频时钟的偏差按 ~25 帧吃掉，单帧最多 1/3 名义帧长）。
+    历史：v38 WASAPI 目标格式下混；v37 4 声道阵列麦下混；v36 全走 MF（无音轨纯
+    视频）；v35 收尾卡死根治；v34 带外 phase 探针；v33 屏障不当唯一判据；
     v32 adb 自愈守卫；v31 stop_all 两阶段收尾；v30 IDR 打 CleanPoint。
     """
     src = _cpp()
-    assert 'kBuildId = "mf-20261204-engineremix-v38"' in src, "native 指纹须为 v38"
+    assert 'kBuildId = "mf-20261217-avsync-v39"' in src, "native 指纹须为 v39"
+    # 绝对位置回拉的两个关键成分必须同时在（缺一则退化回 v16 的「只调速度」）
+    code = "\n".join(ln.split("//")[0] for ln in src.splitlines())
+    assert "LONGLONG ahead = video_ts_hns_ - audio_ref;" in code
+    assert "last_drain_qpc_ = qpc_now_hns();" in code
+    # 收尾残差探针（真机验证用）：导出缺失时 Python 侧降级为不记录，但一旦被
+    # 误删，用户下次反馈就无法确认同步修复是否生效。
+    assert "adc_session_sync_drift" in src
 
 
 def test_no_audio_mode_skips_subscribe_stream_and_silence():

@@ -431,7 +431,7 @@
 <div class="tool-card" id="rec-card">
           <div class="tool-h" id="rec-h">设备录屏</div>
           <div class="tool-body" id="rec-body">
-            <div class="tool-desc">对受控设备各录一段 MP4（adb screenrecord）。需要复盘时勾上「同步录制 logcat」——日志按<b>全量</b>抓取，不截断也不过滤。</div>
+            <div class="tool-desc">对受控设备各录一段 MP4（adb screenrecord）。需要复盘时勾上「同步录制 logcat」——录制期间默认<b>收窄</b>抓取（main/system/crash + I 及以上），避免录屏、麦克风、日志三者抢同一条 USB 把车机拖慢；需要全量日志时取消「录制中收窄 logcat」即可。</div>
             <div class="tool-row">
               <!-- 三个按钮都带「录制」二字：「停止」「取消」单独挂在这里，脱离上下文会被
                    误读成「停止刷新」「取消选择」。名字本身就要说清动作落在什么上。 -->
@@ -462,6 +462,12 @@
                  播放的声音，默认关闭，需用户显式勾选。 -->
             <div class="rec-opts">
               <label class="chk"><input type="checkbox" id="rec-logcat" checked>同步录制 logcat</label>
+              <!-- 录制期间收窄 logcat（默认开启）：录屏 + 麦克风 + 全量 logcat 三者
+                   共用一条 USB，`-b all` 还会在开始那一刻把车机几十 MB 历史缓冲区
+                   整段灌过来 —— 车机操作会明显变慢，画面流也可能被挤断续。
+                   开启后抓取改为 main/system/crash + 仅 I 及以上（设备端过滤，
+                   真省 USB 流量）；需要全量就取消勾选。 -->
+              <label class="chk" title="同时开着录屏 / 录音 / 抓日志时，三者共用一条 USB。开启本项后，录制期间的日志只抓 main/system/crash 三个缓冲区、且仅 I 及以上级别（设备端过滤，USB 流量显著下降，车机操作更跟手）。代价是 V/D 级别与 events/radio/kernel 缓冲区不会写进日志文件 —— 需要全量排障时取消勾选即可"><input type="checkbox" id="rec-logcat-narrow" checked>录制中收窄 logcat（省 USB / 减设备负担）</label>
               <label class="chk" title="录制本机麦克风的说话声（不是电脑正在播放的声音），使用系统默认输入设备。仅 Windows；桌面程序不会弹权限申请窗口，这是正常现象——只需系统「隐私和安全性 → 麦克风 → 让桌面应用访问麦克风」总开关打开即可。若成片无声，多为默认输入设备被虚拟麦克风（钉钉/录屏软件创建）占用，请到「声音设置 → 输入」改用真实麦克风"><input type="checkbox" id="rec-mic">同步录制电脑麦克风</label>
               <label class="chk"><input type="checkbox" id="rec-zip" checked>结束录制后自动压缩为 zip</label>
               <!-- 可视化回放辅助（默认开启）：回顾录像时能直观看到「手点了哪儿」。
@@ -472,7 +478,7 @@
               <label class="chk"><input type="checkbox" id="rec-show-touches" checked>触摸圆点（触摸时屏幕出圆点）</label>
               <label class="chk" title="需在「设置 → 配置」里先打开「自动打开」总闸才生效；勾选后录制结束自动打开保存目录"><input type="checkbox" id="auto-open-rec">结束后打开文件夹</label>
             </div>
-            <div class="tool-desc dim">logcat 走落盘抓取：<b>全部缓冲区</b>（main / system / events / crash / radio …）＋ <b>全部级别</b>（V/D/I/W/E/F），不做任何过滤与截断，结束录制时随视频一并打包（若勾选压缩）。<b>电脑麦克风</b>录的是<b>本机麦克风</b>的说话声，不是电脑正在播放的声音（系统声音回环暂不支持），使用<b>系统默认输入设备</b>；仅 Windows 可用。<b>桌面程序不会弹出「允许访问麦克风」的申请窗口，这是正常的</b>（那是应用商店应用的机制）——只需确认系统「隐私和安全性 → 麦克风 → 让桌面应用访问麦克风」总开关为开。<b>若录出的视频没有声音</b>，最常见原因是默认输入设备被<b>虚拟麦克风</b>（钉钉、EV录屏等软件会创建）占用，请到系统「声音设置 → 输入」把真实麦克风设为默认；画面与麦克风语音由 Windows 系统媒体基础（Media Foundation）同源合成，<b>无需安装 ffmpeg</b>；录屏依赖随包的 native 录制组件，仅在 Windows 上可用，组件缺失时程序会明确报错。指针位置 / 触摸圆点为设备系统 overlay（settings put system pointer_location / show_touches），停止录屏时自动恢复设备原设置。取消录制 = 停止并删除本次已产生的文件（不打包）。</div>
+            <div class="tool-desc dim">logcat 走落盘抓取：<b>录制中收窄 logcat</b> 开启时（默认）只抓 <b>main / system / crash</b> 三个缓冲区、<b>仅 I 及以上级别</b>（设备端过滤，USB 流量与车机 logd 负载都显著下降）；关掉则回到<b>全部缓冲区</b>（main / system / events / crash / radio …）＋ <b>全部级别</b>（V/D/I/W/E/F）。两种口径都不截断，结束录制时随视频一并打包（若勾选压缩）；收窄抓取的日志文件开头会写明口径，事后翻日志不会误以为「少了条目」。<b>电脑麦克风</b>录的是<b>本机麦克风</b>的说话声，不是电脑正在播放的声音（系统声音回环暂不支持），使用<b>系统默认输入设备</b>；仅 Windows 可用。<b>桌面程序不会弹出「允许访问麦克风」的申请窗口，这是正常的</b>（那是应用商店应用的机制）——只需确认系统「隐私和安全性 → 麦克风 → 让桌面应用访问麦克风」总开关为开。<b>若录出的视频没有声音</b>，最常见原因是默认输入设备被<b>虚拟麦克风</b>（钉钉、EV录屏等软件会创建）占用，请到系统「声音设置 → 输入」把真实麦克风设为默认；画面与麦克风语音由 Windows 系统媒体基础（Media Foundation）同源合成，<b>无需安装 ffmpeg</b>；录屏依赖随包的 native 录制组件，仅在 Windows 上可用，组件缺失时程序会明确报错。指针位置 / 触摸圆点为设备系统 overlay（settings put system pointer_location / show_touches），停止录屏时自动恢复设备原设置。取消录制 = 停止并删除本次已产生的文件（不打包）。</div>
             <!-- 录制时长 / 自动续流说明（常驻，放在操作区块**下方**）：
                  Android 的 screenrecord 单段硬上限就是 180 秒，不传 --time-limit
                  时到点是被系统掐断的。这段话必须常驻 —— 用户往往录到一半才发现
@@ -486,7 +492,7 @@
             <div class="rec-limit" role="note">
               <span class="rec-limit-t">⏱ 约每 3 分钟自动续流，无需任何手动操作，全程写入同一个完整 MP4</span>
               <span>Android <code>screenrecord</code> 单段上限 <b>180 秒</b>，这是设备端硬限制、程序绕不过去。程序因此按 <b>170 秒</b>续流：到点自动重拉设备端录屏，画面<b>持续写入同一个 MP4</b>，logcat 全程连续不中断。点「停止录制」后直接完成这个完整文件，文件名是 <code>record_设备_时间.mp4</code>，<b>无需事后拼接、也没有拼接缺口</b>（画面始终写进同一个文件，这是 Media Foundation 同源写入的优势）。</span>
-              <span><b>两个必须知道的特殊点：①</b> 全程由系统媒体基础（Windows Media Foundation）同源合成，<b>无需 ffmpeg</b>；画面与麦克风语音写进同一个文件，因此<b>各处续流点没有画面缺口、也不会音画错位</b>；<b>②</b> 单场最多续流约 <b>20 次（约 57 分钟）</b>，到上限按<b>正常收尾</b>处理并明确提示，已录部分完整可播；需要更长时间请停止后重新开始录制。录屏依赖随包 native 组件，仅在 Windows 上可用。</span>
+              <span><b>两个必须知道的特殊点：①</b> 全程由系统媒体基础（Windows Media Foundation）同源合成，<b>无需 ffmpeg</b>；画面与麦克风语音写进同一个文件，续流点不产生分段缺口；音画时间轴持续与音频时钟对齐（记录期间 USB / 设备卡顿造成的偏差会被自动收回，不会累积成越到后面越明显的错位）；<b>②</b> 单场最多续流约 <b>20 次（约 57 分钟）</b>，到上限按<b>正常收尾</b>处理并明确提示，已录部分完整可播；需要更长时间请停止后重新开始录制。录屏依赖随包 native 组件，仅在 Windows 上可用。</span>
             </div>
           </div>
         </div>

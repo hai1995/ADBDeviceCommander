@@ -167,8 +167,8 @@ def pkg_pids_of(adb, serial, package, timeout=6):
         return set()
 
 
-def _logcat_cmd(adb, serial, buffers, from_now_lines=None):
-    """构造 `adb -s <serial> logcat -v threadtime [-T <n>] [-b <buf>]...` 命令。
+def _logcat_cmd(adb, serial, buffers, from_now_lines=None, device_filter=None):
+    """构造 `adb -s <serial> logcat -v threadtime [-T <n>] [-b <buf>]... [filter]`。
 
     监控（实时渲染）与抓取（落盘）共用同一份构造：两边曾各自抄了一份，
     改格式（如换 -v 参数）时只改一处就会漏掉另一处，且两份行为悄然漂移。
@@ -186,12 +186,20 @@ def _logcat_cmd(adb, serial, buffers, from_now_lines=None):
     加 -T 后处于「实时跟流」状态，第一行就落在录制起点附近，录制期间逐行
     追加，既不存在追赶窗口，也不再白写几十 MB 历史。重启 / 重连后的新会话
     同样从当时刻开始，正是「断点之后续写」要的语义。
+
+    device_filter：**设备端**的过滤表达式（如 `*:I`），作为 logcat 的尾部参数
+    传给设备。与 `LogcatCapture.start` 的 level_filter 完全不同——那个是在本机
+    读到行之后再丢，USB 上该传的一个字节都没少；只有设备端过滤才真正减少
+    adb 传输量与设备 logcat 的序列化开销（录制期间收窄 logcat 走的就是这条）。
     """
     cmd = [adb, "-s", serial, "logcat", "-v", "threadtime"]
     if from_now_lines is not None and int(from_now_lines) > 0:
         cmd += ["-T", str(int(from_now_lines))]
     for b in buffers:
         cmd += ["-b", b]
+    filt = (device_filter or "").strip()
+    if filt:
+        cmd.append(filt)
     return cmd
 
 
@@ -715,7 +723,8 @@ class LogcatCapture:
             _terminate(proc)
         return True
 
-    def start(self, serial, path, buffers, level_filter=None):
+    def start(self, serial, path, buffers, level_filter=None,
+              device_filter=None, header_note=""):
         """启动抓取，写入 path（txt，单文件）。返回 True 表示新启动。
 
         level_filter：允许写盘的日志级别集合（"VDIWEF" 的子集）。
@@ -724,6 +733,11 @@ class LogcatCapture:
             语义与实时监控一致：`[]` 不是「不过滤」而是「全不要」）；
           * 非 threadtime 行（adb 横幅 / 分隔线 / 空行）不过滤，原样写盘
             （与 LogcatMonitor 对非日志行的处理保持同语义）。
+
+        device_filter：设备端过滤表达式（如 `*:I`），见 `_logcat_cmd`。只有它在
+        设备侧生效，才真正减少 adb 传输量 —— level_filter 是本机丢行，不改流量。
+        header_note：非空时在文件开头写一条 `[logcat]` 标记（录制期间收窄抓取
+        时用来说明「本文件不是全量」）。事后拿到 txt 的人不看程序也知道口径。
         """
         with self._lock:
             if serial in self._procs or serial in self._starting:
@@ -736,6 +750,7 @@ class LogcatCapture:
                 "data_gap": False,
                 "lines": 0,
                 "error": "",
+                "narrow": bool((device_filter or "").strip()),
             }
             self._stopreq.discard(serial)
             self._starting.add(serial)
@@ -745,11 +760,14 @@ class LogcatCapture:
         levels = None if level_filter is None else set(level_filter)
         threading.Thread(
             target=self._worker,
-            args=(serial, path, list(buffers or ["main"]), levels),
+            args=(serial, path, list(buffers or ["main"]), levels,
+                  (device_filter or "").strip(), header_note or ""),
             daemon=True, name=f"logcat-cap-{serial}").start()
         _rlog.event("logcat", "capture_start", serial=serial, path=path,
                     levels=("ALL" if levels is None
-                            else "".join(sorted(levels)) or "NONE"))
+                            else "".join(sorted(levels)) or "NONE"),
+                    device_filter=(device_filter or ""),
+                    load="narrow" if (device_filter or "").strip() else "full")
         return True
 
     def stop(self, serial, zip_on_stop=True):
@@ -843,7 +861,8 @@ class LogcatCapture:
                 wake.clear()
             wake.wait(LOGCAT_CAP_RECONNECT_POLL_S)
 
-    def _worker(self, serial, path, buffers, levels=None):
+    def _worker(self, serial, path, buffers, levels=None,
+                device_filter="", header_note=""):
         adb = self.adb_path
         # 从「现在」开始抓，而不是先把设备整个历史缓冲区灌一遍：否则录屏一短，
         # 缓冲区还没灌到当下就停止了，文件里全是录制前的历史日志（见 _logcat_cmd）。
@@ -851,7 +870,8 @@ class LogcatCapture:
             from_now = serial not in self._no_T
         cmd = _logcat_cmd(
             adb, serial, buffers,
-            LOGCAT_CAP_FROM_NOW_LINES if from_now else None)
+            LOGCAT_CAP_FROM_NOW_LINES if from_now else None,
+            device_filter)
         # 是否已经为「不认 -T」回落过一次（每台设备每次抓取最多回落一次，
         # 避免老设备上无限重试）。
         fallback_tried = False
@@ -992,6 +1012,10 @@ class LogcatCapture:
                             self._reconnecting.discard(serial)
                             self._gone.discard(serial)
                         break
+                    # 文件开了、抓取也拉起来了：先写一条口径说明（录制期间
+                    # 收窄抓取时用）。写失败不影响抓取（_write_marker 内部吞）。
+                    if header_note:
+                        _write_marker(f, header_note)
                     self.bus.push("logcat_capture",
                                   {"serial": serial, "status": "running",
                                    "path": path})
@@ -1131,7 +1155,7 @@ class LogcatCapture:
                             with self._lock:
                                 self._no_T.add(serial)
                         from_now = False
-                        cmd = _logcat_cmd(adb, serial, buffers, None)
+                        cmd = _logcat_cmd(adb, serial, buffers, None, device_filter)
                         # 兼容模式会先把历史缓冲区灌出来：起点可能早于录制开始。
                         # 这是收尾判断「日志有没有覆盖录制时段」的真实依据之一。
                         self._fact(serial, compat=True)

@@ -22,9 +22,18 @@ from backend.controller import (
     zipfile,
 )
 from backend.screen_service import device_clock
+from core import runtime_log as _rlog
 from core.constants import LOGCAT_COVERAGE_WARN_S, unique_path
 from core.logcat import read_time_bounds
 from core.longpath import long_path, path_exists, path_isfile
+
+# [录制期间收窄 logcat] 收窄口径：只抓排障最常用的三个缓冲区，设备端只放
+# I 及以上级别。丢弃的是 events / radio / kernel 三个大缓冲与 V/D 量级最大的
+# 两档日志 —— 它们正是把 USB 带宽和车机 logd 打满的部分（用户实报：录屏 +
+# 录音 + 全量 logcat 同时开，车机操作明显变慢）。需要全量时由
+# 录制面板的「录制中收窄 logcat」开关关掉（见 core/prefs.py 的 rec_logcat_narrow）。
+_NARROW_LOGCAT_BUFFERS = ["main", "system", "crash"]
+_NARROW_LOGCAT_FILTER = "*:I"
 
 
 def _fmt_span(sec):
@@ -77,7 +86,8 @@ class RecordMixin:
                                 with_devaudio=False, with_mic=False,
                                 save_dir=None, with_logcat=False,
                                 zip_on_stop=False, logcat_levels=None,
-                                pointer_location=True, show_touches=True):
+                                pointer_location=True, show_touches=True,
+                                logcat_narrow=None):
         """同源录制启动（须持 _rec_lock）。公开 start 的签名与返回结构不变。"""
         # 守卫：录制中再次 start 会覆盖 _rec_session：第一场的 overlay 原值备份
         # 丢失、mf_capture.start_all 按 serial 顶掉旧 native 会话（旧会话再无引用、
@@ -137,6 +147,7 @@ class RecordMixin:
             "mic_path": None, "mic_started": eff_mic,
             "videos": {s: firsts.get(s) for s in serials},
             "devaudio": {}, "logcat_captures": {},
+            "logcat_narrow": None,
             "pointer_location_prev": {}, "show_touches_prev": {},
         }
         # [启动慢≠失败] 录屏启动要串起「建 native 会话 → 拉起设备端 screenrecord
@@ -157,14 +168,38 @@ class RecordMixin:
             if show_touches:
                 self._enable_overlay(s, KEY_SHOW_TOUCHES, "show_touches_prev")
         if with_logcat:
+            # [录制期间收窄 logcat] 同源录制 + 麦克风 + `-b all` 全量 logcat 三者
+            # 共用一条 USB，且 `-b all` 会在录制开始那一刻把车机几十 MB 的历史
+            # 缓冲区整段灌过来 —— 用户实报「同时开着录屏 / 录音 / 抓 logcat，车机
+            # 操作明显变慢」，重则画面流被挤断续、音画被拉偏。
+            # 收窄走**设备端**过滤（`*:I`）才真正省流量；本机丢行不改 USB 用量。
+            narrow = True if logcat_narrow is None else bool(logcat_narrow)
+            cap_buffers = _NARROW_LOGCAT_BUFFERS if narrow else ["all"]
+            cap_filter = _NARROW_LOGCAT_FILTER if narrow else None
+            cap_note = (
+                "本次为录制期间的自动收窄抓取：缓冲区 main/system/crash、"
+                "仅 I 及以上级别（V/D 与 events/radio/kernel 不包含在内）。"
+                "需要全量请在录制面板取消「录制中收窄 logcat」后重录，"
+                "或录制结束后单独用 Logcat 页做一次全量抓取。"
+            ) if narrow else ""
             started_caps = 0
             for s in serials:
                 lp = os.path.join(save_dir, f"logcat_{safe_name(s)}_{sess_ts}.txt")
-                if self.logcat_capture.start(s, lp, ["all"], level_filter=None):
+                if self.logcat_capture.start(
+                        s, lp, cap_buffers, level_filter=None,
+                        device_filter=cap_filter, header_note=cap_note):
                     self._rec_session["logcat_captures"][s] = lp
                     started_caps += 1
+            self._rec_session["logcat_narrow"] = narrow
             if started_caps:
-                self._push_status("info", "已同步开始 logcat 抓取（全部缓冲区 + 全部级别，随录屏停止）")
+                if narrow:
+                    self._push_status(
+                        "info", "已同步开始 logcat 抓取（录制期间已收窄："
+                                "缓冲区 main/system/crash、仅 I 及以上级别，"
+                                "随录屏停止；需要全量可取消「录制中收窄 logcat」）")
+                else:
+                    self._push_status(
+                        "info", "已同步开始 logcat 抓取（全部缓冲区 + 全部级别，随录屏停止）")
             else:
                 # 一条都没起来（设备已有手动抓取在跑）：如实说明本次没有日志
                 # 文件，否则用户在包里找不到日志会以为程序弄丢了。
@@ -279,6 +314,14 @@ class RecordMixin:
         mf_stats = {}
         with contextlib.suppress(Exception):
             mf_stats = self.mf_capture.stats() or {}
+        # [音画同步 v39] 收尾前的音画残差（毫秒）：native 把视频时间轴持续贴回
+        # 音频时钟，这个数应收敛在几百毫秒内；修复前它会随录制时长涨到数秒。
+        # 记进运行日志，用户下次反馈时可直接确认修复是否生效。
+        with contextlib.suppress(Exception):
+            for s, ms in (self.mf_capture.sync_drifts() or {}).items():
+                if sess is not None:
+                    sess.setdefault("av_drift_ms", {})[s] = ms
+                _rlog.event("record", "av_drift", serial=s, ms=ms)
         results = self.mf_capture.stop_all()   # {serial: ([路径], 错误)}
         files = []
         # [真失败根治 v28] 视频成片与 logcat 等附带文件分开记：完成提示必须按
@@ -344,7 +387,8 @@ class RecordMixin:
                             with_devaudio=False, with_mic=False, save_dir=None,
                             with_logcat=False, zip_on_stop=False,
                             logcat_levels=None,
-                            pointer_location=True, show_touches=True):
+                            pointer_location=True, show_touches=True,
+                            logcat_narrow=None):
         """启动录屏会话（可含设备音频 / 麦 / logcat）。
 
         整场录制由用户**手动停止**（点「停止」或关窗口），中间不需要任何操作：
@@ -355,9 +399,15 @@ class RecordMixin:
         互斥：连点 start、start 与 stop 撞车，都不会再出现会话引用被覆盖、
         漏停漏收尾的情况。内部实现见 _mf_record_start_locked。
 
-        logcat_levels：历史参数，已不生效 —— 录屏配套的 logcat 现在**一律全量**
-        （`-b all` + 不过滤级别），见下方抓取调用的说明。保留形参只为兼容旧调用方
-        （以及留一条接回「按级别抓」的口子），界面上的级别勾选已撤掉。
+        logcat_levels：历史参数，已不生效（界面上的级别勾选早已撤掉）。保留形参
+        只为兼容旧调用方 —— 录制配套的日志口径现在由 logcat_narrow 决定。
+
+        logcat_narrow：录制期间自动收窄 logcat（默认开，来自 `rec_logcat_narrow`）。
+        None = 取默认（收窄）。开启时抓取改为 `-b main -b system -b crash` +
+        设备端 `*:I`，把 V/D 与 events/radio/kernel 这些最占 USB 的部分去掉 ——
+        录屏 + 麦克风 + 全量 logcat 三者共用一条 USB 时，正是它们把带宽和车机
+        logd 打满（用户实报车机操作变慢、画面流被挤断续）。关掉即恢复旧的
+        `-b all` + 全级别口径。
 
         with_devaudio：保留但界面已撤掉 —— 设备端 tinycap 在多数机型上需要 root，
         无法稳定承诺；开关留着只会让人以为录进去的是设备声音。
@@ -397,7 +447,7 @@ class RecordMixin:
                 return self._mf_record_start_locked(
                     serial, with_devaudio, with_mic, save_dir,
                     with_logcat, zip_on_stop, logcat_levels,
-                    pointer_location, show_touches)
+                    pointer_location, show_touches, logcat_narrow)
             except Exception as ex:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
                 # 仅撤销「本次调用自己创建的」会话：异常发生时 _rec_session 必然
                 # 是刚建的那份（守卫保证进入前它一定为空），撤销它不会误伤他人。

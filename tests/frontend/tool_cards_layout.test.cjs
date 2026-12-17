@@ -217,7 +217,7 @@ const pane = (doc, key) => doc.querySelector('.tool-pane[data-tool-pane="' + key
     window.close();
   }
 
-  console.log("\n[6] 录屏面板：设备音频 / 级别行已撤掉，电脑麦克风恢复（共 5 个开关）");
+  console.log("\n[6] 录屏面板：设备音频 / 级别行已撤掉，电脑麦克风恢复（共 6 个开关）");
   {
     const doc = new JSDOM(html).window.document;
     ["rec-devaudio", "rec-levels", "rec-lc-levels"].forEach((id) => {
@@ -228,10 +228,15 @@ const pane = (doc, key) => doc.querySelector('.tool-pane[data-tool-pane="' + key
     ok(!!opts, "开关容器 .rec-opts 仍在 #rec-pane 内");
     const ids = Array.from(opts.querySelectorAll("input[type=checkbox]"))
       .map((c) => c.id);
-    ok(ids.join(",") === "rec-logcat,rec-mic,rec-zip,rec-pointer-location,rec-show-touches,auto-open-rec",
-       "开关顺序：同步 logcat / 电脑麦克风 / 打包 zip / 指针位置 / 触摸圆点 / 自动打开文件夹（实际 "
-       + ids.join(",") + "）");
+    ok(ids.join(",") === "rec-logcat,rec-logcat-narrow,rec-mic,rec-zip," +
+         "rec-pointer-location,rec-show-touches,auto-open-rec",
+       "开关顺序：同步 logcat / 录制中收窄 logcat / 电脑麦克风 / 打包 zip / " +
+       "指针位置 / 触摸圆点 / 自动打开文件夹（实际 " + ids.join(",") + "）");
     ok(ids.indexOf("rec-logcat") === 0, "「同步录制 logcat」仍是第一个开关");
+    ok(ids.indexOf("rec-logcat-narrow") === 1,
+       "「录制中收窄 logcat」紧跟「同步录制 logcat」（附属于它）");
+    ok(doc.getElementById("rec-logcat-narrow").checked === true,
+       "收窄默认开启（与 core/prefs.py 的 rec_logcat_narrow 默认值一致）");
   }
 
   clearTimeout(watchdog);
