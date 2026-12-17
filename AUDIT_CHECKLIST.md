@@ -33,7 +33,7 @@
 | 待审查 / 部分审查模块 | 无 | — |
 | 最近一次全量测试 | Python 2104 passed / 1 skipped（第55轮新增「维护窗口暂停轮询」「在途刷新中止」「重启序列开启窗口」3 个用例；第54轮新增 HTML 报告结构/统计、XSS 转义、空列表 3 个用例；第53轮新增「断连宽限按时间而非刷新次数」1 个用例；第52轮复审无代码变更；第51轮新增「关窗与启动登记竞态」1 个用例；第50轮新增版本不一致告警、切换前校验、失效回退 3 个用例；前序见更新日志）；前端最近一次全量 128 文件 0 失败 | 2026-12-10 |
 | 最近一次静态检查 | `pyflakes backend core tools tests` 退出码 0；`ruff check .` 全绿；build/release 两份 YAML 可正常解析 | 2026-12-10 |
-| CI 状态 | ✅ 无遗留异常：main `775fdb5` build（run `48278662642`）全绿——静态检查 / Python 单测 / 前端单测 / Windows 打包全部通过；更早的 cancelled 均为 concurrency 取代（非失败） | 2026-12-10 |
+| CI 状态 | ✅ 无遗留异常：main `614bc56` build（run `49991462142`）全绿——静态检查 / Python 单测 / 前端单测 / Windows 打包全部通过。历史失败 run `49980735759`(release) 为 `test_auto_report_once_per_run` 竞态（done 先于报告落盘置位），第56轮已修复；run `49970265691`(前端 save_dir_pick)/`49731624001` 对应提交已被后续 revert/修复覆盖，当前 HEAD 不复现；更早的 cancelled 均为 concurrency 取代（非失败） | 2026-12-17 |
 
 ---
 
@@ -267,6 +267,7 @@
 | 2026-12-10 | 55（用户实测：重启 ADB 后设备只短暂在线）| 日志：`14:56:27` 重启 ADB → `:30` 检测到设备并立刻 `列出目录失败 /: error: closed` → `:36` 短暂失联 → `:52` 移除（宽限 15s 已生效，但设备没回来）。根因不在宽限：命令是 taskkill → kill-server → start-server，而 5s 自动轮询/自愈的 adb 客户端在 server 不在时会**自动拉起 server**，与命令的 kill-server 交叉，几秒内 server 被反复杀/拉，USB transport 被撕掉；设备恰在窗口内可见，前端又立刻发 `adb shell ls`，撞上被杀的 server 得到 `error: closed`。修复：新增 adb 服务端维护窗口（`ADB_MAINTENANCE_QUIET_S=6s`），`_run_entries` 执行 kill-server / start-server / taskkill adb 前调用 `DeviceManager.pause_adb()`；窗口内 refresh 直接跳过（不推进失败计数与失联宽限），在途刷新的重试/自愈前再检查并中止。补 3 个用例。全量 pytest 2104 passed / 1 skipped，pyflakes/ruff 全绿。 | 本轮提交见 git log 最新一条 |
 | 2026-12-10 | 54（功能新增：Monkey 可视化报告）| 需求：Monkey 最终报告增加可视化 HTML 统计分析。新增 `core.monkey_report.build_html_report`：概览卡片（设备数 / 事件 / 崩溃 / ANR / 总耗时 / 问题设备）、每设备崩溃/ANR 条形图、设备统计表（含每千事件问题率与结束原因）、逐设备可折叠明细（崩溃栈 + 输出尾部）；纯内联 CSS、无外部资源，断网可双击打开。后端测试结束自动在日志目录同时写 `report.txt` + `report.html`；手动导出同时写文本与 HTML 两份并返回 `html` 路径，前端导出后自动用默认浏览器打开 HTML。动态内容（序列号/命令/输出/堆栈）全部 `html.escape`，避免本地报告被 monkey 输出注入脚本。补 3 个核心用例（结构统计、XSS 转义、空列表）并更新导出/自动落盘断言；全量 pytest 2101 passed / 1 skipped，前端 monkey 91 项通过，pyflakes/ruff 全绿。 | 本轮提交见 git log 最新一条 |
 | 2026-12-10 | 53（用户实测设备掉线）| 用户日志：执行「重启ADB」后设备短暂出现（`adb devices` 可见），随后 `error: closed`、`短暂失联`、**9~10 秒**就被「已断开（已移除）」；日志里 11:23:03 有一条手动「刷新完成」，说明宽限被手动刷新加速了。根因：`core/devices.plan_devices` 用「连续缺失刷新次数 ≥ 3」判定真正断开，任何一次 `refresh`（自动轮询 / 手动刷新 / 事件触发）都会 +1；用户恰恰会在设备失联时连点刷新，三次刷新（即使只过了 9 秒）就把设备移除，与注释承诺的 15 秒不符，USB 重枚举未完成时更会「移除又出现」并丢勾选。修复：宽限改为 monotonic 时间（`DEVICE_GONE_GRACE_S = 15.0`），`prev_absent` 存首次缺失时刻、`now` 可注入；刷新次数不再影响宽限。补 1 个确定性用例（同一秒连刷 5 次不移除，满 15 秒才移除），并同步两个循环计数用例。全量 pytest 2098 passed / 1 skipped，pyflakes/ruff 全绿。 | 本轮提交见 git log 最新一条 |
+| 2026-12-17 | 56（CI 遗留异常修复）| 复核远程 CI 最近 30 次 run：当前 HEAD `614bc56` 的 build run `49991462142` 全绿，但 release run `49980735759` 曾失败，根因是 `test_auto_report_once_per_run` 的竞态——`_monkey_worker` 在收尾前置 `done=True`、报告在 `finally` 最后写，用例只等 `done` 就断言 `report_file`，偶发读到空串（同提交 build run `49976106116` 通过，本地用 CI 同款环境稳定复现）。按同文件其它报告用例约定补上「等报告落盘再断言」，本地连跑 6 次全过。另两次历史失败（前端 save_dir_pick `49970265691`、`49731624001`）对应提交已被后续 revert/修复覆盖，当前 HEAD 不复现，无需改动。本轮仅改测试，不动产品代码。 | 本轮提交 |
 
 ### 待修复审查发现（滚动记录）
 
@@ -289,6 +290,7 @@
 | AUD-051-01 | 低 | ✅ 已修复（51轮） | `backend/scrcpy_service.py` | `_spawn` 先摘 `_spawning`、再登记 `_procs`，两步之间 `close_all` 进来时两处都收不到该句柄，关窗后留下占着 adb 输入的孤儿 scrcpy 窗口；登记前复查关闭标记并就地 terminate |
 | AUD-053-01 | 低 | ✅ 已修复（53轮） | `core/devices.py`、`core/constants.py` | 「短暂失联」宽限按连续缺失**刷新次数**（3 次）计，手动/事件触发的额外刷新同样消耗宽限；设备掉线时用户连点刷新，9~10 秒就被移除（承诺 15 秒），USB 重枚举未完成时表现为「移除又出现」且丢勾选。改为 monotonic 时间宽限 15 秒，刷新次数不再影响 |
 | AUD-055-01 | 中 | ✅ 已修复（55轮） | `backend/device_service.py`、`backend/controllers/commands.py`、`core/constants.py` | 「重启ADB」（taskkill + kill-server + start-server）期间，5s 自动轮询的 adb 客户端会在 server 不在时自动拉起一个 server，与命令的 kill-server 交叉；几秒内 server 被反复杀/拉，USB transport 被撕掉后设备只短暂在线就消失（现场同时伴随前端列目录 `error: closed`）。新增 6s 维护窗口 `pause_adb()`：命令里的服务端操作前开启，窗口内 refresh 跳过、在途刷新的重试与自愈中止，不再抢 server |
+| CI-003 | 低（CI flaky） | ✅ 已修复（56轮） | `tests/test_backend_monkey.py` | `test_auto_report_once_per_run` 只等 `done` 就断言 `report_file`，而 `_monkey_worker` 在收尾前置 `done=True`、报告在 `finally` 最后写，构成竞态：同一提交 build run `49976106116` 通过、release run `49980735759` 偶发红（本地用 CI 同款环境稳定复现）。按同文件其它报告用例约定补上「等报告落盘再断言」，本地连跑 6 次全过；本轮仅改测试，不动产品代码 |
 
 ---
 

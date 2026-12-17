@@ -1,6 +1,13 @@
 # 修复说明
 
-- **后段音画不同步 + 录制期间收窄 logcat（最新一轮）**：用户上传的成片物证是
+- **CI 遗留 flaky 用例修复（最新一轮，第72轮）**：复核远程 CI 记录发现 release run
+  `49980735759` 失败于 `test_auto_report_once_per_run`，而同一提交的 build run
+  `49976106116` 却通过——典型的竞态。`_monkey_worker` 在收尾前置 `done=True`，
+  报告在 `finally` 里最后才写；用例只等 `done` 就断言 `report_file`，偶发读到空串。
+  本地用 CI 同款环境稳定复现。按同文件其它报告用例的既有约定补上「等报告落盘再断言」，
+  本地连跑 6 次全过；本轮仅改测试，不动产品代码。详见第 72 轮。
+
+- **后段音画不同步 + 录制期间收窄 logcat（第 71 轮）**：用户上传的成片物证是
   「视频 3220 帧 / 97.5s，音频 89.5s」—— 视频时间轴被拉长 8 秒，音频自然越到
   后面越早。根因在 native 的帧长校准只调「速度」不调「位置」：某段时间帧到得比
   音频慢（录制开始同时抓 `-b all` 历史日志 / USB 被打满），观测帧长被抬高，多走
@@ -12418,3 +12425,57 @@ rel_ts = video_ts_hns_; video_ts_hns_ += video_frame_dur_hns_;
   被调用）。
 * 收敛直方图：`av_drift` 只在收尾记一个点，等真机反馈回来后决定要不要在录制中
   定期采样（每 30s 一条），那样长录制的漂移趋势也能看见。
+
+---
+
+# 第 72 轮（CI 遗留 flaky 用例：monkey 自动报告竞态）
+
+## 一、背景
+
+按用户要求「不定期获取远程 CI/CD 记录，看是否有遗留未修复的异常」，复核了
+`hai1995/ADBDeviceCommander` 最近 30 次 Actions run。当前 main `614bc56` 的 build
+run `49991462142` 全绿，但发现三处历史失败：
+
+| run | 工作流 | 失败步骤 | 判定 |
+|-----|--------|----------|------|
+| `49980735759` | release | Python 单测 `test_auto_report_once_per_run` | **本轮修复**（仍可复现） |
+| `49970265691` | build | 前端单测 `save_dir_pick.test.cjs` unhandledRejection | 已在 commit `64e8a81`/`f3e7818` 的上传改写中一并覆盖，当前 HEAD 不复现 |
+| `49731624001` | build | Python 单测 | 更早提交，已被后续修复覆盖，当前 HEAD 不复现 |
+
+## 二、根因
+
+`test_auto_report_once_per_run` 断言 `run["report_file"]` 非空，但：
+
+1. `backend/controllers/monkey.py::_monkey_worker` 在主流程末尾就把 `done=True`
+   置上（进程退出即置位）；
+2. 报告的落盘（`_auto_write_report`）放在 `finally` 最后，且是「先写 `.tmp`
+   再原子改名」；
+3. 测试辅助 `_wait_done()` 只轮询 `done`，一看到置位立即返回并读 `report_file`。
+
+于是存在「`done=True` 但报告尚未落盘」的窗口：同一提交在 build run 走快了就过，
+release run 慢一拍就红。这不是产品缺陷——前端是被动收 `monkey_state` 事件、报告
+最终一定写盘——纯粹是用例自己读早了。同文件另一个报告用例
+`test_report_contains_crash_stack_from_incident_file` 早已用「轮询 `report_file`
+直到出现」规避，唯独本用例漏了。
+
+本地用 CI 同款 `pytest` + 禁用自动插件（隔离本机 pylama 污染）稳定复现：
+`1 failed, 2181 passed`，失败点与 CI 完全一致。
+
+## 三、修复
+
+只改 `tests/test_backend_monkey.py::test_auto_report_once_per_run`：断言前按同文件
+既有约定补一段「等 `report_file` 落盘（超时 5s）」的轮询，产品代码零改动。
+
+## 四、验证
+
+* 该用例单跑 + 连跑 5 次：`1 passed`，稳定；
+* 全量 `pytest`：`2182 passed / 1 skipped`；
+* `pyflakes backend core tools tests` 退出码 0；
+* `python3 -m ruff check .`：`All checks passed!`；
+* 前端 128 个测试文件：CI 当前 HEAD 全绿（本地因 npm 镜像 `EALLOWREMOTE` 无法
+  装依赖，未在此次本地复跑，不影响结论）。
+
+## 五、后续
+
+本轮仅修测试竞态，未改产品逻辑。仍待真机反馈的沿用第 71 轮「后续」两条
+（启动 3 秒打点、录制中漂移趋势采样），本轮不重复。

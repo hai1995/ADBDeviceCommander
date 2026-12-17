@@ -666,6 +666,13 @@ def test_auto_report_once_per_run(api, monkeypatch, tmp_path):
                         lambda *a, **k: _FakeProc(["Events injected: 1"]))
     api.monkey_start("A1", packages=[], event_count=10)
     run = _wait_done(api, "A1")
+    # done 在 worker 收尾前半段就置位，报告在 finally 最后才写（见
+    # _monkey_worker）：只等 done 就断言 report_file 会偶发读到空串 —— 这条
+    # 用例曾在 release run 49980735759 因此变红（同提交 build 却通过）。
+    # 与其它报告用例一致，等报告落盘后再断言，消除竞态。
+    deadline = time.time() + 5
+    while not run.get("report_file") and time.time() < deadline:
+        time.sleep(0.01)
     first = run["report_file"]
     assert first
     # 幂等：重复调用不改路径、不新建副本
