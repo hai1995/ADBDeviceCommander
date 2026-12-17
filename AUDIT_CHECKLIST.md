@@ -33,7 +33,7 @@
 | 待审查 / 部分审查模块 | 无 | — |
 | 最近一次全量测试 | Python 2104 passed / 1 skipped（第55轮新增「维护窗口暂停轮询」「在途刷新中止」「重启序列开启窗口」3 个用例；第54轮新增 HTML 报告结构/统计、XSS 转义、空列表 3 个用例；第53轮新增「断连宽限按时间而非刷新次数」1 个用例；第52轮复审无代码变更；第51轮新增「关窗与启动登记竞态」1 个用例；第50轮新增版本不一致告警、切换前校验、失效回退 3 个用例；前序见更新日志）；前端最近一次全量 128 文件 0 失败 | 2026-12-10 |
 | 最近一次静态检查 | `pyflakes backend core tools tests` 退出码 0；`ruff check .` 全绿；build/release 两份 YAML 可正常解析 | 2026-12-10 |
-| CI 状态 | ✅ 无遗留异常：main `614bc56` build（run `49991462142`）全绿——静态检查 / Python 单测 / 前端单测 / Windows 打包全部通过。历史失败 run `49980735759`(release) 为 `test_auto_report_once_per_run` 竞态（done 先于报告落盘置位），第56轮已修复；run `49970265691`(前端 save_dir_pick)/`49731624001` 对应提交已被后续 revert/修复覆盖，当前 HEAD 不复现；更早的 cancelled 均为 concurrency 取代（非失败） | 2026-12-17 |
+| CI 状态 | ✅ 无遗留异常：本轮修复提交 `124aa62` 触发 build run `49999542465` 全绿（test + windows 两 job 均 success）——静态检查 / Python 单测 / 前端单测 / Windows 打包全部通过；更早 build `49991462142` 亦全绿。历史失败 run `49980735759`(release) 为 `test_auto_report_once_per_run` 竞态（done 先于报告落盘置位），第56轮/72轮已修复；run `49970265691`(前端 save_dir_pick)/`49731624001` 对应提交已被后续 revert/修复覆盖，当前 HEAD 不复现；更早的 cancelled 均为 concurrency 取代（非失败） | 2026-12-17 |
 
 ---
 
