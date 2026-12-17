@@ -93,7 +93,10 @@ async function boot(mode) {
 
 function triggerUpload(window, name) {
   const inp = window.document.getElementById("file-upload");
-  Object.defineProperty(inp, "files", { value: [{ name: name }], configurable: true });
+  // 上传按 4MB 分片读，假文件也要有 slice()（size 缺省 → 一片）。
+  const file = { name: name, size: 5 };
+  file.slice = () => ({ sliceOf: file });
+  Object.defineProperty(inp, "files", { value: [file], configurable: true });
   inp.dispatchEvent(new window.Event("change"));
 }
 
@@ -106,7 +109,7 @@ function triggerUpload(window, name) {
       () => toastTexts(window.document).some((t) => t.includes("无法读取")),
       3000, "read error toast");
     ok(shown, "读失败时弹出「无法读取 <文件名>」提示");
-    ok(!calls.some((c) => c.fn === "file_upload_data"),
+    ok(!calls.some((c) => c.fn === "file_upload_chunk"),
        "读失败时不得把空内容发给后端");
     window.close();
   }
@@ -119,8 +122,8 @@ function triggerUpload(window, name) {
       () => toastTexts(window.document).some((t) => t.includes("内容为空")),
       3000, "empty content toast");
     ok(shown, "内容为空时弹出「读到的内容为空」提示");
-    ok(!calls.some((c) => c.fn === "file_upload_data"),
-       "内容为空时不该调用 file_upload_data（会在设备上留一个空文件）");
+    ok(!calls.some((c) => c.fn === "file_upload_chunk"),
+       "内容为空时不该调用 file_upload_chunk（会在设备上留一个空文件）");
     window.close();
   }
 
@@ -129,10 +132,10 @@ function triggerUpload(window, name) {
     const { window, calls } = await boot("ok");
     triggerUpload(window, "ok.txt");
     const sent = await waitFor(
-      () => calls.some((c) => c.fn === "file_upload_data"), 3000, "upload called");
+      () => calls.some((c) => c.fn === "file_upload_chunk"), 3000, "upload called");
     ok(sent, "正常内容仍会上传");
-    const call = calls.find((c) => c.fn === "file_upload_data");
-    ok(call && call.args[2] === "aGVsbG8=", "传上去的 base64 与文件内容一致");
+    const call = calls.find((c) => c.fn === "file_upload_chunk");
+    ok(call && call.args[6] === "aGVsbG8=", "传上去的 base64 与文件内容一致");
     ok(!toastTexts(window.document).some((t) => t.includes("无法读取") || t.includes("内容为空")),
        "正常路径不该出现错误提示");
     window.close();

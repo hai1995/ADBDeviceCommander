@@ -2,10 +2,11 @@
 
    覆盖：
      * 选文件后立即在队列里出现一项，状态「读取中」，队列面板展开；
+     * 上传走分片通道（file_upload_chunk：seq / total / task_id 一片一片送）；
      * 后端 file_upload 事件把进度百分比刷新到对应项（按 task_id，不串行）；
      * done → 完成态；failed → 失败态并显示原因；
-     * 失败项点「重试」→ 复用已缓存的 File 重新提交（file_upload_data 第二次调用，
-       且 FileReader 收到的是同一个文件对象 —— 用户不必重新去挑文件）；
+     * 失败项点「重试」→ 复用已缓存的 File 重新提交（分片重新读的是同一个文件，
+       用户不必重新去挑文件）；
      * 点「移除 / 清除已完成」把项从队列删掉，队列空了自动收起。
 */
 const fs = require("fs");
@@ -89,12 +90,20 @@ async function boot(mode) {
 
 function fireUpload(window, pending, ev) { pending.push({ kind: "file_upload", payload: ev }); }
 function items(doc) { return Array.from(doc.querySelectorAll("#upload-queue-list .upload-item")); }
-function uploadCalls(calls) { return calls.filter((c) => c.fn === "file_upload_data"); }
-function taskIdOf(call) { return call.args[4]; }
+function uploadCalls(calls) { return calls.filter((c) => c.fn === "file_upload_chunk"); }
+function taskIdOf(call) { return call.args[3]; }
+
+/* 假 File：上传按 4MB 分片读，所以必须有 slice()（返回的分片记住它属于哪个
+   文件，供「重试复用同一个 File」的断言核对）。 */
+function chunkableFile(name, size) {
+  const f = { name: name, size: size || 100 };
+  f.slice = () => ({ sliceOf: f });
+  return f;
+}
 
 function triggerUpload(window, name, size) {
   const inp = window.document.getElementById("file-upload");
-  const file = { name: name, size: size || 100 };
+  const file = chunkableFile(name, size);
   Object.defineProperty(inp, "files", { value: [file], configurable: true });
   inp.dispatchEvent(new window.Event("change"));
   return file;
@@ -102,7 +111,7 @@ function triggerUpload(window, name, size) {
 
 function triggerUploadMany(window, names) {
   const inp = window.document.getElementById("file-upload");
-  const files = names.map((n) => ({ name: n, size: 100 }));
+  const files = names.map((n) => chunkableFile(n, 100));
   Object.defineProperty(inp, "files", { value: files, configurable: true });
   inp.dispatchEvent(new window.Event("change"));
 }
@@ -121,8 +130,9 @@ function triggerUploadMany(window, names) {
        "新项处于读取中/上传中态：" + row.className);
     await waitFor(() => uploadCalls(calls).length >= 1, 4000, "upload called");
     const call = uploadCalls(calls)[0];
-    ok(!!call, "调用了 file_upload_data");
-    ok(call && call.args[5] === true, "开启进度通道（progress=true）：" + JSON.stringify(call && call.args.slice(4)));
+    ok(!!call, "调用了 file_upload_chunk（分片通道）");
+    ok(call && call.args[4] === 0 && call.args[5] === 1,
+       "小文件即一片（index=0 / total=1）：" + JSON.stringify(call && call.args.slice(3, 6)));
     ok(typeof taskIdOf(call) === "string" && taskIdOf(call), "带 task_id 供进度事件匹配");
     window.close();
   }
@@ -134,12 +144,16 @@ function triggerUploadMany(window, names) {
     await waitFor(() => uploadCalls(calls).length === 1, 4000, "upload called");
     const id = taskIdOf(uploadCalls(calls)[0]);
     fireUpload(window, pending, { task_id: id, serial: "A1", name: "x.bin", remote: "/sdcard/x.bin", status: "uploading", percent: 37 });
+    // 分片项：前 30% 是「分片送进后端临时文件」，push 的百分比从 30% 往后接
+    // （37 → 30 + 37*0.7 ≈ 56），进度条不会在真正开始推时掉回 0%。
+    const want = "56%";
     await waitFor(() => {
       const row = items(window.document)[0];
-      return row && row.querySelector(".upload-meta") && row.querySelector(".upload-meta").textContent.trim() === "37%";
-    }, 4000, "progress 37%");
+      return row && row.querySelector(".upload-meta") && row.querySelector(".upload-meta").textContent.trim() === want;
+    }, 4000, "progress " + want);
     const row = items(window.document)[0];
-    ok(row.querySelector(".upload-meta").textContent.trim() === "37%", "进度显示 37%");
+    ok(row.querySelector(".upload-meta").textContent.trim() === want,
+       "push 进度接到分片之后（后端 37% → 界面 " + want + "）");
     fireUpload(window, pending, { task_id: id, status: "done", percent: 100 });
     await waitFor(() => items(window.document)[0].className.indexOf("upload-done") !== -1, 4000, "done");
     ok(items(window.document)[0].className.indexOf("upload-done") !== -1, "done 事件转完成态");
@@ -151,7 +165,7 @@ function triggerUploadMany(window, names) {
     const { window, calls, pending, reads } = await boot("ok");
     triggerUpload(window, "y.bin", 2048);
     await waitFor(() => uploadCalls(calls).length === 1, 4000, "first upload");
-    const firstFile = reads[0];
+    const firstFile = reads[0] && reads[0].sliceOf;
     const id = taskIdOf(uploadCalls(calls)[0]);
     fireUpload(window, pending, { task_id: id, status: "failed", error: "remote offline" });
     await waitFor(() => items(window.document)[0].className.indexOf("upload-failed") !== -1, 4000, "failed");
@@ -162,8 +176,9 @@ function triggerUploadMany(window, names) {
     ok(!!retry, "失败项提供「重试」按钮");
     retry.dispatchEvent(new window.Event("click", { bubbles: true }));
     await waitFor(() => uploadCalls(calls).length === 2, 4000, "retry call");
-    ok(uploadCalls(calls).length === 2, "重试再次调用 file_upload_data");
-    ok(reads.length === 2 && reads[1] === firstFile, "重试复用同一个缓存 File（用户免重选）");
+    ok(uploadCalls(calls).length === 2, "重试再次调用 file_upload_chunk");
+    ok(reads.length === 2 && reads[1].sliceOf === firstFile,
+       "重试复用同一个缓存 File（用户免重选）");
     ok(taskIdOf(uploadCalls(calls)[1]) === id, "重试沿用同一 task_id（更新原项，不新起一行）");
     ok(items(window.document).length === 1, "重试不新增队列项");
     window.close();
@@ -194,7 +209,7 @@ function triggerUploadMany(window, names) {
       return r && r.className.indexOf("upload-failed") !== -1;
     }, 4000, "empty failed");
     ok(items(window.document)[0].className.indexOf("upload-failed") !== -1, "空内容被标为失败");
-    ok(uploadCalls(calls).length === 0, "空内容不调用 file_upload_data（不在设备上留空文件）");
+    ok(uploadCalls(calls).length === 0, "空内容不调用 file_upload_chunk（不在设备上留空文件）");
     window.close();
   }
 

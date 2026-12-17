@@ -8642,7 +8642,15 @@
     const id = p.task_id;
     if (!id || !uploadTasks[id]) return;
     if (p.status === "uploading") {
-      setUploadTask(id, { status: "uploading", percent: p.percent || 0 });
+      let pct = p.percent || 0;
+      // 分片上传项：前 UPLOAD_STAGING_PCT 是「分片送进后端临时文件」的进度，
+      // push 的真实百分比从它后面接着走。不做这个映射的话，真正开始推时进度条
+      // 会从接近 100% 掉回 0%，看起来像重头再来。
+      if (uploadTasks[id].chunked) {
+        pct = UPLOAD_STAGING_PCT +
+          Math.round(pct * (100 - UPLOAD_STAGING_PCT) / 100);
+      }
+      setUploadTask(id, { status: "uploading", percent: pct });
     } else if (p.status === "done") {
       setUploadTask(id, { status: "done", percent: 100, error: "" });
     } else if (p.status === "cancelled") {
@@ -8670,9 +8678,41 @@
     }
   }
 
+  /* 浏览器上传通道的分片大小。浏览器只给 File 对象、没有本地路径，字节必须经
+     js_api 桥送到后端；整串 base64 一次过桥的代价与文件大小成正比 —— 140MB 的
+     APK 那一趟是 1.9 亿字符的 JSON，实测 54.5 秒，期间 WebView 的 JS 线程被
+     独占：点顶部 tab 完全没反应，还会踩爆 callApi 的 15s 超时。切成 4MB 一片
+     逐片读、逐片送，每片只占用十几毫秒，界面全程可交互（后端把分片追加进
+     %TEMP% 的中转文件，最后一片到齐再 adb push）。 */
+  const UPLOAD_CHUNK_SIZE = 4 * 1024 * 1024;
+  /* 分片过桥占进度条的前 30%，剩下的留给真正的 adb push（后端推来的百分比按
+     30%~100% 映射，见 onFileUploadEvent）。 */
+  const UPLOAD_STAGING_PCT = 30;
+
+  /* 读一片文件的 base64（去掉 dataURL 前缀）。空串表示没读到内容。 */
+  function readChunkBase64(file, start, end) {
+    return new Promise((resolve, reject) => {
+      let blob;
+      try {
+        blob = file.slice(start, end);
+      } catch (e) {
+        reject((e && e.message) || String(e));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || "").split(",").pop() || "");
+      reader.onerror = () => reject((reader.error && reader.error.message) || "读取失败");
+      try {
+        reader.readAsDataURL(blob);
+      } catch (e) {
+        reject((e && e.message) || String(e));
+      }
+    });
+  }
+
   /* 真正把一个已缓存的 File 提交上去。首次上传与「重试」共用这一条路径，
      保证两者的进度/事件行为完全一致。 */
-  function submitUpload(task) {
+  async function submitUpload(task) {
     const serial = fileSerial;
     const dir = filePath;
     if (!serial) {
@@ -8680,47 +8720,56 @@
       return;
     }
     uploadBegin();
-    let settled = false;
-    const finish = () => { if (!settled) { settled = true; uploadEnd(); } };
-    // 目标设备与目录在提交这一刻快照：FileReader 异步，读完时用户可能已切设备/目录。
-    const remote = (dir.replace(/\/$/, "") + "/" + task.name);
-    setUploadTask(task.id, { status: "reading", percent: 0, serial, dir, remote, error: "" });
-    const reader = new FileReader();
-    reader.onload = async () => {
-      try {
-        const b64 = (reader.result || "").split(",").pop() || "";
+    try {
+      // 目标设备与目录在提交这一刻快照：分片读取是异步的，读完时用户可能已切设备/目录。
+      const remote = (dir.replace(/\/$/, "") + "/" + task.name);
+      const size = (task.file && task.file.size) || task.size || 0;
+      const total = Math.max(1, Math.ceil(size / UPLOAD_CHUNK_SIZE));
+      setUploadTask(task.id, {
+        status: "reading", percent: 0, serial, dir, remote, error: "", chunked: true,
+      });
+      for (let i = 0; i < total; i += 1) {
+        // 用户已经点了取消：不再继续送分片（后端也已记下取消标记）。
+        if (uploadTasks[task.id] && uploadTasks[task.id].status === "cancelled") return;
+        let b64 = "";
+        try {
+          b64 = await readChunkBase64(task.file, i * UPLOAD_CHUNK_SIZE,
+                                      (i + 1) * UPLOAD_CHUNK_SIZE);
+        } catch (e) {
+          const why = (e && e.message) || String(e);
+          failUpload(task.id, why, "⚠ 无法读取 " + task.name + "：" + why);
+          return;
+        }
         if (!b64) {
           failUpload(task.id, "读到的内容为空（文件被占用或已删除）",
                      "⚠ 上传失败 " + task.name + "：读到的内容为空（文件被占用或已删除）");
           return;
         }
-        setUploadTask(task.id, { status: "uploading", percent: 0 });
-        // 走带进度的后端通道（task_id + progress=true）；callApi 失败也要把该标成失败，
-        // 否则该项会永远停在 uploading 转圈。
-        // 超时传 0（不限时）：拖拽上传要把整个文件的 base64 过桥，大文件光这一趟就
-        // 可能几十秒 —— 15s 到点只会制造「上报失败、后端其实还在传」的假失败。
+        // 超时传 0（不限时）：分片虽小，但设备慢 / 磁盘忙时也可能超过 15s；
         // 真卡死由后端的空闲超时兜底（会推 failed 事件）。
-        const r = await callApi(api.file_upload_data(serial, task.name, b64, remote,
-                                                     task.id, true), 0);
+        const r = await callApi(
+          api.file_upload_chunk(serial, task.name, remote, task.id, i, total, b64), 0);
         if (r === null) {
           failUpload(task.id, "调用后端失败");
+          return;
         }
-        // 成功/失败由后端 file_upload 事件最终定稿（uploading→done/failed），
-        // 这里不抢先标 done，避免「后端还在 push、界面已报完成」的假象。
-      } finally {
-        finish();   // API promise 落定（含测试里人为 hanging 的场景 resolve 后）收掉按钮转圈
+        if (r && r.ok === false) {
+          if (r.reason === "cancelled") {
+            setUploadTask(task.id, { status: "cancelled", error: "" });
+            return;
+          }
+          failUpload(task.id, r.reason || "上传失败");
+          return;
+        }
+        setUploadTask(task.id, {
+          status: "uploading",
+          percent: Math.round((i + 1) / total * UPLOAD_STAGING_PCT),
+        });
       }
-    };
-    reader.onerror = () => {
-      const why = (reader.error && reader.error.message) || "读取失败";
-      failUpload(task.id, why, "⚠ 无法读取 " + task.name + "：" + why);
-      finish();
-    };
-    try {
-      reader.readAsDataURL(task.file);
-    } catch (e) {
-      failUpload(task.id, (e && e.message) || String(e));
-      finish();
+      // 最后一片到齐后由后端 push；成功/失败由 file_upload 事件最终定稿
+      // （uploading→done/failed），这里不抢先标 done。
+    } finally {
+      uploadEnd();   // 分片全部送出（或中途失败）后收掉「上传」按钮转圈
     }
   }
 

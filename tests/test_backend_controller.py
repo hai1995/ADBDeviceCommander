@@ -4729,6 +4729,129 @@ def test_file_upload_progress_events_with_task_id(monkeypatch):
     assert len(done) == 1 and done[0]["percent"] == 100, done
 
 
+def _patch_chunk_upload(monkeypatch, api, tmp_path):
+    """把分片上传的落盘目录指到临时目录，并返回「push 收到的东西」列表。"""
+    import tempfile as _tempfile
+    monkeypatch.setattr(_tempfile, "gettempdir", lambda: str(tmp_path))
+    pushed = []
+
+    def fake_stream(serial, local, remote, progress=None, timeout=120, **kwargs):
+        with open(local, "rb") as fh:
+            pushed.append({"local": local, "remote": remote,
+                           "content": fh.read(), "cleanup": kwargs.get("cleanup")})
+        return True, ""
+
+    monkeypatch.setattr(api.file_svc, "upload_stream", fake_stream)
+    monkeypatch.setattr(api.workers, "spawn",
+                        lambda key, fn, *a, **kw: fn(*a, **kw))
+    monkeypatch.setattr(api, "_schedule_file_refresh", lambda *a, **kw: None)
+    return pushed
+
+
+def test_file_upload_chunk_assembles_temp_then_pushes_once(monkeypatch, tmp_path):
+    """分片上传：逐片追加进 TEMP 中转文件，最后一片到齐才 push，推完删中转文件。
+
+    现场日志：「上传文件期间点顶部 tab 界面卡死」是一次 file_upload_data 收到
+    191527724 字符的 base64（140MB APK），那次调用 54.5 秒，期间 WebView 的 JS
+    线程被 JSON 序列化独占。改成 4MB 分片后每次过桥只几 MB，最后一片才交给
+    adb push（字节不再整串过桥）。
+    """
+    import base64
+    api = _make_api()
+    pushed = _patch_chunk_upload(monkeypatch, api, tmp_path)
+
+    r1 = api.file_upload_chunk("A1", "a.bin", "/sdcard/a.bin", "t-1", 0, 2,
+                               base64.b64encode(b"hello ").decode())
+    assert r1 == {"ok": True, "task_id": "t-1", "next": 1}, r1
+    assert pushed == [], "中间分片不该提前 push"
+
+    r2 = api.file_upload_chunk("A1", "a.bin", "/sdcard/a.bin", "t-1", 1, 2,
+                               base64.b64encode(b"world").decode())
+    assert r2 == {"ok": True, "task_id": "t-1", "done": True}, r2
+    assert len(pushed) == 1, pushed
+    assert pushed[0]["content"] == b"hello world", "分片要按顺序拼回原内容"
+    assert pushed[0]["remote"] == "/sdcard/a.bin", pushed[0]
+    assert pushed[0]["cleanup"] == (pushed[0]["local"],), \
+        "中转文件要登记成取消时的清理对象"
+    assert not os.path.exists(pushed[0]["local"]), "push 结束后中转文件必须删掉"
+    evs = _events_by_kind(api).get("file_upload", [])
+    assert [p["status"] for p in evs][-1] == "done", evs
+
+
+def test_file_upload_chunk_restarts_at_index_zero(monkeypatch, tmp_path):
+    """同一 task_id 的第二次上传（队列项点「重试」）从零开始拼，不接在旧半成品后面。"""
+    import base64
+    api = _make_api()
+    pushed = _patch_chunk_upload(monkeypatch, api, tmp_path)
+
+    api.file_upload_chunk("A1", "a.bin", "/sdcard/a.bin", "t-2", 0, 2,
+                          base64.b64encode("旧内容".encode()).decode())
+    # 上一轮只送了第一片就失败（或用户取消），重试沿用同一个 task_id
+    api.file_upload_chunk("A1", "a.bin", "/sdcard/a.bin", "t-2", 0, 2,
+                          base64.b64encode(b"new-").decode())
+    api.file_upload_chunk("A1", "a.bin", "/sdcard/a.bin", "t-2", 1, 2,
+                          base64.b64encode(b"data").decode())
+
+    assert [p["content"] for p in pushed] == [b"new-data"], pushed
+
+
+def test_file_upload_chunk_rejects_bad_args(monkeypatch, tmp_path):
+    """序号/任务号/内容非法时明确拒绝，不落半成品、不 push、也不谎报成功。"""
+    api = _make_api()
+    pushed = _patch_chunk_upload(monkeypatch, api, tmp_path)
+
+    assert api.file_upload_chunk("A1", "a.bin", "/r", "", 0, 1, "aGk=")["ok"] is False
+    assert api.file_upload_chunk("A1", "a.bin", "/r", "t-3", 2, 2, "aGk=")["ok"] is False
+    assert api.file_upload_chunk("A1", "a.bin", "/r", "t-3", -1, 2, "aGk=")["ok"] is False
+    assert api.file_upload_chunk("A1", "a.bin", "/r", "t-3", 0, 0, "aGk=")["ok"] is False
+    bad = api.file_upload_chunk("A1", "a.bin", "/r", "t-3", 0, 1, "不是 base64")
+    assert bad["ok"] is False and "解码失败" in bad["reason"], bad
+    assert api.file_upload_chunk("", "a.bin", "/r", "t-3", 0, 1, "aGk=")["ok"] is False
+    assert pushed == []
+    assert not list(tmp_path.iterdir()), "拒绝时不该在 TEMP 留下半成品"
+
+
+def test_file_upload_chunk_respects_cancel_and_allows_retry(monkeypatch, tmp_path):
+    """用户点取消后不再收片（并删半成品）；同一 task_id 重试要能正常开始。
+
+    取消标记是按 task_id 记的，而队列项点「重试」用的还是同一个 id —— 首片必须
+    清掉这个标记，否则重试会被自己上一轮的取消一直挡在门外。
+    """
+    import base64
+    api = _make_api()
+    pushed = _patch_chunk_upload(monkeypatch, api, tmp_path)
+
+    api.file_upload_chunk("A1", "a.bin", "/sdcard/a.bin", "t-4", 0, 2,
+                          base64.b64encode(b"half").decode())
+    api.file_transfer_cancel("t-4")           # 用户点「取消」（此时还没开始 push）
+    r = api.file_upload_chunk("A1", "a.bin", "/sdcard/a.bin", "t-4", 1, 2,
+                              base64.b64encode(b"tail").decode())
+    assert r["ok"] is False and r["reason"] == "cancelled", r
+    assert not list(tmp_path.iterdir()), "取消后要清掉已收到的半成品"
+
+    api.file_upload_chunk("A1", "a.bin", "/sdcard/a.bin", "t-4", 0, 2,
+                          base64.b64encode(b"re").decode())
+    api.file_upload_chunk("A1", "a.bin", "/sdcard/a.bin", "t-4", 1, 2,
+                          base64.b64encode(b"try").decode())
+    assert [p["content"] for p in pushed] == [b"retry"], pushed
+
+
+def test_file_upload_chunk_removes_temp_when_push_fails(monkeypatch, tmp_path):
+    """push 失败也要删掉中转文件：否则每次失败都在 %TEMP% 留一份完整副本。"""
+    import base64
+    api = _make_api()
+    _patch_chunk_upload(monkeypatch, api, tmp_path)
+    monkeypatch.setattr(api.file_svc, "upload_stream",
+                        lambda *a, **kw: (False, "device offline"))
+
+    api.file_upload_chunk("A1", "a.bin", "/sdcard/a.bin", "t-5", 0, 1,
+                          base64.b64encode(b"x").decode())
+
+    assert not list(tmp_path.iterdir()), "失败后不该留下中转文件"
+    evs = _events_by_kind(api).get("file_upload", [])
+    assert [p["status"] for p in evs][-1] == "failed", evs
+
+
 def test_file_upload_pick_returns_items_without_starting_workers(monkeypatch):
     """「上传」按钮走原生对话框：只拿本地路径，且**只回报条目**不启动 worker。
 

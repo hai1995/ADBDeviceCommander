@@ -34,6 +34,7 @@ EXEMPT = {
     "boot": "前端启动流程检查返回，并在 10 分钟预算内自动重试（liveApi().boot）",
     "device_info": "前端在弹窗里显示 res.reason",
     "export_commands": "前端 exportCmd 检查 data.ok",
+    "file_upload_chunk": "前端 submitUpload 逐片检查 r.ok === false：cancelled 转「已取消」，其余标失败并显示原因",
     "export_commands_save": "前端 saveExportFile 检查 data.ok",
     "get_manual": "前端 loadManual 把失败原因显示在关于页",
     "import_commands": "前端 importCmdFromFile 检查 data.ok",

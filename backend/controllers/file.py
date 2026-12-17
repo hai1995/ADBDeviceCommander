@@ -1,6 +1,9 @@
 """backend.controllers.file —— 文件浏览 / 增删改 / 上传下载"""
 
+import base64
 import contextlib
+import hashlib
+import tempfile
 import uuid
 from typing import ClassVar
 
@@ -502,8 +505,6 @@ class FileMixin:
 
     def _do_file_upload_data(self, serial, name, b64, remote, task_id=None,
                              progress=False):
-        import base64
-        import tempfile
         # 进度通道开启才推事件：老路径（progress=False）一行事件都不发，状态栏与
         # 既有单测的观察点保持不变。
         use_progress = bool(progress and task_id)
@@ -577,6 +578,83 @@ class FileMixin:
         # 取消的文件没写完整，仍刷一次以反映设备真实状态（半成本地文件已被清理）。
         self._schedule_file_refresh(serial, remote)
 
+    def _upload_part_path(self, task_id):
+        """分片上传的本地中转文件路径（一个任务一个，落在 %TEMP%）。
+
+        task_id 由前端生成，桥接直调/自动化脚本也能传任意串，拼进文件名前先
+        净化并附一段哈希：既挡住 `../` 把半成品写出 TEMP，也避免两个不同的
+        task_id 净化后撞成同一个文件、互相踩内容。
+        """
+        tid = str(task_id or "")
+        tag = safe_name(tid)[:40] if any(ch.isalnum() for ch in tid) else "anon"
+        digest = hashlib.sha1(tid.encode("utf-8")).hexdigest()[:8]
+        return os.path.join(tempfile.gettempdir(),
+                            f"adc_up_{tag}_{digest}.part")
+
+    def file_upload_chunk(self, serial, name, remote, task_id, index, total, b64):
+        """浏览器上传通道的分片版：按 4MB 左右切片，逐片过桥。
+
+        现场日志：140MB 的 APK 走一次 `file_upload_data`，递给后端的是 1.9 亿
+        字符的 base64，这次调用耗时 54.5 秒；期间 WebView 的 JS 线程被序列化
+        独占 —— 用户点顶部 tab 毫无反应（「上传文件期间点 tab 界面卡死」），
+        前端 15s 的 callApi 超时也被踩爆，队列里留下一条假失败。
+        分片后每片只几 MB，过桥是毫秒级；分片先追加进 %TEMP% 的中转文件，
+        最后一片到齐才启动 push（复用「上传」按钮的路径直传，字节不再过桥）。
+
+        返回值只表示「这一片收到了」：中间片 `next=index+1`，最后一片
+        `done=True`。真正的传输结果仍由 file_upload 事件（uploading → done/
+        failed）定稿，前端不在这里下结论。
+        """
+        if self.state.shutting_down:
+            return {"ok": False, "reason": "shutting_down"}
+        if not serial:
+            return {"ok": False, "reason": "no_device"}
+        tid = str(task_id or "").strip()
+        if not tid:
+            return {"ok": False, "reason": "缺少任务编号（task_id）"}
+        try:
+            idx = int(index)
+            tot = int(total)
+        except (TypeError, ValueError):
+            return {"ok": False, "reason": "分片序号非法"}
+        if tot <= 0 or idx < 0 or idx >= tot:
+            return {"ok": False, "reason": "分片序号非法"}
+        part = self._upload_part_path(tid)
+        # 首片代表「新的一次上传」（首次提交或队列项点重试）：清掉上一轮可能留下的
+        # 取消标记，否则同 task_id 的重试会被下面那句当成「已取消」直接拒掉。
+        if idx == 0:
+            self.file_svc.clear_cancel(tid)
+        # 用户点了取消就不再收片：否则字节还在往 TEMP 里堆，最后还会真 push 一次。
+        if self.file_svc.is_cancelled(tid):
+            with contextlib.suppress(Exception):
+                os.remove(long_path(part))
+            return {"ok": False, "reason": "cancelled", "task_id": tid}
+        try:
+            data = base64.b64decode(b64 or "", validate=True)
+        except Exception as e:  # noqa: BLE001  有意把解码错误转成用户可见的失败原因
+            with contextlib.suppress(Exception):
+                os.remove(long_path(part))
+            return {"ok": False, "reason": f"分片解码失败：{e}", "task_id": tid}
+        try:
+            # idx == 0 时截断重建：失败后重试用的是同一个 task_id，追加写会把上一轮的
+            # 半成品接在新内容前面，最终推上去的是一个「两段拼接」的文件。
+            with open(long_path(part), "ab" if idx else "wb") as fh:
+                fh.write(data)
+        except OSError as e:
+            return {"ok": False, "reason": f"写入临时文件失败：{e}", "task_id": tid}
+        if idx + 1 < tot:
+            return {"ok": True, "task_id": tid, "next": idx + 1}
+        # 最后一片到齐：交给后台 worker 推送，桥立刻空出来给 take_events / tab 切换。
+        # cleanup=True 让 push 收尾（含取消）时删掉这个中转文件。
+        r = self._file_op(serial, self._do_file_upload_path, part, remote, tid, True,
+                          key=f"fileup_{serial}_{next(self._file_seq):d}")
+        if not r.get("ok"):
+            with contextlib.suppress(Exception):
+                os.remove(long_path(part))
+            return {"ok": False, "reason": r.get("reason") or "上传失败",
+                    "task_id": tid}
+        return {"ok": True, "task_id": tid, "done": True}
+
     def file_upload_pick(self, serial, remote_dir):
         """弹原生「选择文件」框，按**本地路径**直接 push —— 字节不过 js_api 桥。
 
@@ -649,11 +727,13 @@ class FileMixin:
                       key=f"fileup_{serial}_{next(self._file_seq):d}")
         return {"ok": True, "task_id": tid}
 
-    def _do_file_upload_path(self, serial, local, remote, task_id):
+    def _do_file_upload_path(self, serial, local, remote, task_id, cleanup=False):
         """把本地文件 push 到设备（路径直传版）：带 adb push 的真实百分比进度。
 
         task_id 贯穿进度事件与取消：注册到 FileService 的传输表，前端点取消时
         cancel_transfer 据此找到 adb 进程并终止。
+        cleanup=True 表示 local 是分片上传拼出来的临时文件（由后端自己创建），
+        推送结束（含取消/失败）后必须删掉，不能让半成品留在 %TEMP%。
         """
         display = os.path.basename(local) or remote
         self._push_upload_event(task_id, serial, display, remote,
@@ -667,9 +747,13 @@ class FileMixin:
             ok, err = self.file_svc.upload_stream(
                 serial, local, remote, progress=on_pct,
                 timeout=push_timeout_for(path_getsize(local)),
-                task_id=task_id)
+                task_id=task_id, cleanup=(local,) if cleanup else ())
         except Exception as e:  # noqa: BLE001  有意把异常转成用户可见的失败事件
             ok, err = False, str(e)
+        finally:
+            if cleanup:
+                with contextlib.suppress(Exception):
+                    os.remove(long_path(local))
         if self.file_svc.is_cancelled(task_id):
             self._push_upload_event(task_id, serial, display, remote, "cancelled")
         elif ok:

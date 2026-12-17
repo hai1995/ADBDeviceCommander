@@ -276,7 +276,7 @@ function mkEnv(overrides) {
   {
     let resolveUpload = null;
     const { window, calls } = mkEnv({
-      file_upload_data: () => new Promise((r) => { resolveUpload = r; }),
+      file_upload_chunk: () => new Promise((r) => { resolveUpload = r; }),
     });
     const doc = window.document;
     const label = doc.getElementById("file-upload-btn");
@@ -288,7 +288,7 @@ function mkEnv(overrides) {
     input.dispatchEvent(new window.Event("change", { bubbles: true }));
     ok(await waitFor(() => label.classList.contains("is-loading"), 3000, "上传等待态"),
        "选中文件后「上传」按钮转圈");
-    await waitFor(() => calls.some((c) => c.fn === "file_upload_data"), 4000, "上传调用");
+    await waitFor(() => calls.some((c) => c.fn === "file_upload_chunk"), 4000, "上传调用");
     resolveUpload({ ok: true });
     ok(await waitFor(() => !label.classList.contains("is-loading"), 3000, "上传完成"),
        "文件传完后收掉转圈");

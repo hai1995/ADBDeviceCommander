@@ -215,6 +215,17 @@ class FileService:
                 self._cancelled.discard(task_id)   # 新任务：清掉上次的取消标记
             self._transfers[task_id] = {"proc": proc, "cleanup": tuple(cleanup)}
 
+    def clear_cancel(self, task_id):
+        """清掉某个 task_id 的取消标记（同一任务开始新一次传输时用）。
+
+        分片上传在「用户点取消」时把 task_id 记进取消集合，队列项点「重试」用的
+        还是同一个 task_id —— 不在这里清掉，重试的第一片就会被当成已取消直接拒掉。
+        """
+        if not task_id:
+            return
+        with self._transfer_lock:
+            self._cancelled.discard(task_id)
+
     def unregister_transfer(self, task_id):
         with self._transfer_lock:
             self._transfers.pop(task_id, None)

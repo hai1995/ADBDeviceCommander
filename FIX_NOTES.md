@@ -1,10 +1,11 @@
 # 修复说明
 
 - **上传大文件时点 tab 卡死（最新一轮）**：拖拽上传把 140MB 的 APK 转成
-  191527724 字符的 base64 整串过桥，独占 JS 线程 54.5 秒。现在前端按文件大小
-  拦截（>9MB 引导用「上传」按钮的原生文件选择），后端也兜底拒绝超大 base64。
-  同时拿到启动打点第一份数据：页面本身 0.92 秒就 load 完，那 4.19 秒是前端
-  等约 3 秒才调 boot()，与资源加载无关。详见第 67 / 68 轮。
+  191527724 字符的 base64 整串过桥，这一次调用独占 JS 线程 54.5 秒 —— 期间点顶部
+  tab 完全没反应，还踩爆前端 15s 的请求超时。现在改成**分片上传**：前端按 4MB
+  切片、逐片过桥，后端把分片追加进 `%TEMP%` 的中转文件，最后一片到齐才 adb push
+  （字节不再整串过桥）。200MB 的拖拽上限、进度条与取消/重试行为都不变。
+  详见第 69 轮。
 
 - **启动三条待查项（第 66 轮）**：给 `WebView2 启动 / 前端资源 / 命令库加载` 补了
   分段打点（`webview_start`、桥接探针里的 `perf.res`、`boot.commands_loaded`），
@@ -12173,3 +12174,64 @@ APK 仍要能拖拽上传」——那是上一轮根据另一位用户（414MB �
    `file_upload_path` 走「按路径 adb push」，不再经过 base64 整串；
 3. 现有 `task_id` 进度条直接按「已发送字节 / 总字节」驱动，交互不变；
 4. 需要同步改 `file_upload_drop_large.test.cjs`（它现在断言的是整串过桥）。
+
+---
+
+# 第 69 轮（点 tab 卡死：拖拽上传改分片过桥）
+
+## 现场（runtime-2026-12-17，另一位用户）
+
+「上传文件期间，点击顶部 tab 之后，界面卡死」。日志里的两条硬证据：
+
+```
+file_upload_data  b64=191527724 字符   ms=54566
+callApi failed      error=请求超时（15s）
+```
+
+140MB 的 APK 被 `FileReader.readAsDataURL` 整串转成 base64，再作为一个 JSON 字段
+经 js_api 桥交给 Python。**序列化这一趟发生在 JS 线程上**，54.5 秒里 WebView 的
+主线程完全被占住 —— 点击事件、tab 切换、`take_events` 轮询都排在后面，用户看到的
+就是「点了没反应」。同一时刻前端的 `callApi` 15 秒超时也已到点，队列里还会多出
+一条其实没失败的红色记录。
+
+第 67 轮曾按文件大小（>9MB）拦下这条通道，但仓库里 `DROP_MAX_FILE_SIZE = 200MB`
+与 `tests/frontend/file_upload_drop_large.test.cjs` 明确要求「一百多 MB 的 APK 仍要
+能拖拽上传」（那是上一位用户 414MB 压缩包反馈后刻意放开的上限）。两者正面冲突，
+该做法已回退（commit 64e8a81）—— 正确修法是**让这条通道本身不再独占线程**。
+
+## 改法：分片过桥，最后一片才 push
+
+| 文件 | 改动 |
+| --- | --- |
+| `frontend/js/app.js` | `submitUpload` 不再一次 `readAsDataURL(整个文件)`：按 `UPLOAD_CHUNK_SIZE`（4MB）切片，逐片读 base64、逐片调 `api.file_upload_chunk(...)`，每片只占用十几毫秒。进度条前 30%（`UPLOAD_STAGING_PCT`）对应「分片送进后端」，push 的真实百分比映射到 30%~100%，真正开始推时进度条不会从 100% 掉回 0%。 |
+| `backend/controllers/file.py` | 新增 `file_upload_chunk(serial, name, remote, task_id, index, total, b64)`：校验序号 → 追加写 `%TEMP%/adc_up_<task_id>_<hash>.part` → 中间片返回 `next`；最后一片复用 `_do_file_upload_path` 走「按路径 adb push」，中转文件由新增的 `cleanup` 参数在推送收尾（含取消/失败）时删除。 |
+| `backend/file_service.py` | 新增 `clear_cancel(task_id)`：分片上传的首片清掉上一轮的取消标记 —— 否则队列项点「重试」（同一个 task_id）会被自己上一轮的取消一直拒掉。 |
+
+几个容易漏的细节：
+
+- **首片截断重建**（`"wb"` 而非 `"ab"`）：失败重试用的是同一个 task_id，追加写会把
+  上一轮半成品接在新内容前面，最后推上去的是一个「两段拼接」的文件。
+- **取消**：`file_transfer_cancel` 记下 task_id 后，后续分片直接返回 `cancelled` 并
+  删掉半成品；前端据此把队列项转「已取消」，不再空转送字节。
+- **失败不能静默**：`file_upload_chunk` 返回 `ok=False` 的每一条路径，前端
+  `submitUpload` 都会标失败并显示原因（`test_backend_silent_failures` 的豁免名单里
+  写明了这一层分工）。
+- `file_upload_data`（整串 base64 那次）**保留**给自动化脚本 / 老调用方，前端不再
+  使用它。
+
+## 验证
+
+- 后端新增 6 条用例：分片按序拼回原内容且只 push 一次、推完/推失败都删中转文件、
+  首片截断（重试不接旧内容）、非法序号/非法 base64/空 task_id 被拒且不留半成品、
+  取消后不收片且同 task_id 可重试。
+- 前端用例同步改造：`file_upload_drop_large`（分片通道 + 200MB 上限仍放行）、
+  `file_upload_queue`（分片序号/总数、push 百分比映射、重试复用同一个 File）、
+  `file_upload_read_failure`、`loading_states`。
+- 全量 `pytest` 2173 passed / 1 skipped；前端 `node run-all.cjs` 全绿；`ruff` 与
+  `pyflakes` 均无告警。
+
+## 后续
+
+启动那 3 秒仍未处理：第 68 轮已确认「页面 0.92s 就 load 完，boot() 却在第 7 秒才
+被调用」，下一轮查前端在 `load` 之后为何还等约 3 秒（`pywebviewready` 派发时机 /
+重试定时器）。
