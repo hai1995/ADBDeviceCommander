@@ -1,6 +1,12 @@
 # 修复说明
 
-- **启动三条待查项（最新一轮）**：给 `WebView2 启动 / 前端资源 / 命令库加载` 补了
+- **上传大文件时点 tab 卡死（最新一轮）**：拖拽上传把 140MB 的 APK 转成
+  191527724 字符的 base64 整串过桥，独占 JS 线程 54.5 秒。现在前端按文件大小
+  拦截（>9MB 引导用「上传」按钮的原生文件选择），后端也兜底拒绝超大 base64。
+  同时拿到启动打点第一份数据：页面本身 0.92 秒就 load 完，那 4.19 秒是前端
+  等约 3 秒才调 boot()，与资源加载无关。详见第 67 / 68 轮。
+
+- **启动三条待查项（第 66 轮）**：给 `WebView2 启动 / 前端资源 / 命令库加载` 补了
   分段打点（`webview_start`、桥接探针里的 `perf.res`、`boot.commands_loaded`），
   下一份日志可直接指认 2.2s / 3.5s / 2.1s 各花在哪。详见第 66 轮。
 
@@ -12085,3 +12091,68 @@ Python 运行时，压不下去（除非把启动器换成原生程序，那是�
 ## 验证
 
 全量 `pytest` 2168 passed / 1 skipped；`ruff` 全绿。
+
+---
+
+# 第 67 轮（上传大文件时点 tab 卡死：191MB base64 过桥）
+
+## 现场（另一台机器，上传文件-点击顶部的tab之后-界面卡死-runtime-.log）
+
+```
+11:33:26 api.call | method=file_upload_data args=NVLNYXC6AQPJKZJB cea1.4-skinshop.apk
+                       UEsDBAAA…<截断 191527724 字符> /vendor/priv-app/… ms=54566.3
+11:33:26 frontend.report | message=callApi failed error=请求超时（15s）
+11:33:28 api.call | method=save_settings ms=1643.9     ← 连保存设置都变慢
+```
+
+## 根因
+
+浏览器不给网页真实文件路径，所以拖拽上传只能把整个文件读成 base64 再整串发给后端
+（`file_upload_data`）。一个 140MB 的 APK → **191527724 字符**的字符串，这一次
+JSON 序列化 + 跨桥传参就把 **WebView 的 JS 线程独占 54.5 秒** —— 期间点顶部 tab、
+点任何按钮都没反应，用户看到的就是「卡死」；顺带把 15s 的 `callApi` 超时也踩爆，
+界面还会报一次假失败。
+
+## 改动
+
+| 文件 | 改动 |
+| --- | --- |
+| `frontend/js/app.js` | 拖拽上传前先看 `task.size`：超过 9MB（≈12MB base64）**不读文件、不拼串**，直接标该项失败并提示「请点『上传』按钮，用本地文件选择直接推送」。 |
+| `backend/controllers/file.py` | `file_upload_data` 兜底：`len(b64) > 12MB` 直接 `ValueError`，请求根本不会进 worker（老前端 / 脚本直接调 API 也拖不死界面）。文案指向上传按钮。 |
+
+「上传」按钮走的是 `file_upload_pick` / `file_upload_path`：后端拿到**真实路径**后
+自己读文件推 `adb push`，字节从不进 WebView —— 大文件本来就有正确的通道，只是
+拖拽这条捷径没有限流。
+
+## 验证
+
+- 新增单测：超大 base64 在过桥前就被拒，且错误文案指向「上传」按钮。
+- 全量 `pytest` 2169 passed / 1 skipped；`ruff` 全绿。
+
+## 后续（建议下一轮）
+
+拖拽上传大文件要真正可用，得改成**分片上传**：前端按 4MB 切片逐个调
+`file_upload_chunk(task_id, 序号, 片)`，后端落到临时文件、集齐后一次 push。
+每次过桥只有几 MB，JS 线程不会被独占，配合现有 task_id 进度条即可无缝替换。
+
+---
+
+# 第 68 轮（启动打点第一份数据：3.46s 不在资源加载）
+
+## 新日志读数（runtime-2026-12-17，session f06138a4）
+
+| 打点 | 值 | 结论 |
+| --- | --- | --- |
+| `process_age` | 3.65s | onefile 解压（结构性） |
+| `motw_cleared` | **不存在** | 第 64 轮的修复生效（原来 0.578s） |
+| `webview_start` → `window_shown` | 0.834 → 2.804 = **1.97s** | WebView2 引擎启动 |
+| `window_shown` → `dom_loaded` | 2.804 → 6.995 = **4.19s** | 见下 |
+| 前端 `perf` | `domInteractive 651ms / dcl 652ms / load 920ms` | **页面本身 0.92 秒就好了** |
+| `boot.commands_loaded` | 10.2ms / 117 条 | 命令库不是瓶颈 |
+| `boot.session_ok` | 2149ms | 起 PowerShell 会话 |
+| `update.fetch_failed` | 一行 INFO | 第 64/65 轮生效（原来 60 行堆栈） |
+
+**关键结论**：页面在 920ms 就 `load` 完了，但 `boot.begin` 一直到第 7 秒才被调用 ——
+也就是说「window_shown → dom_loaded 4.19s」里绝大部分**不是资源加载**，而是前端
+在页面就绪之后又等了约 3 秒才去调 `boot()`。下一轮只需查这段等待（`pywebviewready`
+派发时机 / 前端的重试定时器），不用动打包，也不用拆 JS。

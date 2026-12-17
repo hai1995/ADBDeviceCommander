@@ -4696,6 +4696,21 @@ def test_file_upload_rejects_empty_content(monkeypatch):
     assert not any("上传完成" in t for t in texts), texts
 
 
+def test_file_upload_data_rejects_oversized_base64_before_bridging():
+    """超大 base64 必须在**过桥之前**就被拒。
+
+    现场日志 runtime（上传文件-点击顶部tab之后-界面卡死）：191527724 字符的
+    base64 从 JS 序列化到 Python 花了 54.5 秒，期间 JS 线程一直忙着拼串，用户
+    点顶部 tab 完全没反应 —— 看到的就是「卡死」。大文件应走「上传」按钮的
+    原生文件选择（file_upload_pick，后端拿真实路径直接 adb push）。
+    """
+    api = _make_api()
+    with pytest.raises(ValueError) as ei:
+        api.file_upload_data("A1", "big.apk", "A" * (12 * 1024 * 1024 + 1),
+                             "/sdcard/big.apk")
+    assert "请点「上传」按钮" in str(ei.value)
+
+
 def test_file_upload_progress_events_with_task_id(monkeypatch):
     """开启进度通道后：upload_stream 的每个百分比推一条 file_upload 事件，
     成功收尾推 done(100)，失败推 failed 且带原因；task_id / name / remote 回传，
