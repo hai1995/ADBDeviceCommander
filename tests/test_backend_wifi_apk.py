@@ -658,7 +658,9 @@ def test_apk_shutdown_kills_running_install(api, monkeypatch, tmp_path):
     assert api.apk_install()["ok"] is True
     assert _wait(lambda: procs), "安装进程没有启动"
     api.shutdown()
-    assert procs[0].killed is True, "关窗没有终止在途 adb install"
+    # 用轮询等待而不是立刻断言：shutdown 的 kill 可能由收尾线程完成，全量跑时
+    # 主线程抢到断言那一行时它未必已经执行（本用例单跑必过、全量偶发假失败）。
+    assert _wait(lambda: procs[0].killed), "关窗没有终止在途 adb install"
     assert _wait(lambda: api._apk_batch is None), "批次账没有结清"
 
 

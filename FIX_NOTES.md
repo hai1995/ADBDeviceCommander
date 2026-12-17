@@ -1,6 +1,10 @@
 # 修复说明
 
-- **更新检查改为「程序跑起来后、按开关后台异步」（最新一轮）**：检查循环改成常驻
+- **启动三条待查项（最新一轮）**：给 `WebView2 启动 / 前端资源 / 命令库加载` 补了
+  分段打点（`webview_start`、桥接探针里的 `perf.res`、`boot.commands_loaded`），
+  下一份日志可直接指认 2.2s / 3.5s / 2.1s 各花在哪。详见第 66 轮。
+
+- **更新检查改为「程序跑起来后、按开关后台异步」（第 65 轮）**：检查循环改成常驻
   后台线程、每轮读开关（中途打开立即生效，不必重启）；首查在窗口出现后再等 20 秒，
   不再和首屏渲染 / 设备首刷抢时间。详见第 65 轮。
 
@@ -12051,3 +12055,33 @@ Python 运行时，压不下去（除非把启动器换成原生程序，那是�
 - 新增 3 条单测：首查等满 `FIRST_CHECK_DELAY_S`；开关关着一个请求都不发；
   中途打开开关**无需重启**下一轮就真的去查。
 - 全量 `pytest` **2168 passed / 1 skipped**；`ruff` 全绿。
+
+---
+
+# 第 66 轮（启动三条待查项：先补打点，再按数据改）
+
+## 背景
+
+上一轮日志里三处占时不明：`window_created → window_shown` 2.23s、
+`window_shown → dom_loaded` 3.46s、`boot.session_ok` 2.14s。只有总时长时改哪
+一处全靠猜，所以这一轮先把这三段都拆成可读的分段，下一份日志就能直接指认。
+
+## 新增打点（只写日志，不改变启动流程）
+
+| 位置 | 新增 | 回答什么问题 |
+| --- | --- | --- |
+| `main.py` | `webview_start` mark（`webview.start()` 之前） | `window_created → window_shown` 到底是 WebView2 引擎启动，还是我们自己的 `_theme_window` 占的 |
+| `main.py` `_probe_frontend_bridge` | `perf` 字段：navigation 的 domInteractive / dcl / load + resource 里耗时前 8 项（脚本 / 样式 / 字体逐条给出 startTime 与 duration） | `window_shown → dom_loaded` 3.46s 花在哪份文件上：`app.js` 解析、`app.css`、还是字体 @font-face 阻塞 |
+| `backend/controllers/base.py` | `boot.commands_loaded`（带命令条数） | `boot.session_ok 2.14s` 里「读命令库（JSON 解析 / 去重）」与「起 PowerShell 进程」各占多少 |
+
+用法：出问题后看运行日志里的 `boot.mark tag=...`、`boot.bridge_probe`（含
+`perf`）与 `boot.commands_loaded`，三段一一对上即可。
+
+## 顺带修的测试抖动
+
+`test_apk_shutdown_kills_running_install` 在全量跑时偶发失败（单跑必过）：`shutdown()`
+的 kill 可能由收尾线程完成，主线程立刻断言抢跑。改为轮询等待（`_wait`）。
+
+## 验证
+
+全量 `pytest` 2168 passed / 1 skipped；`ruff` 全绿。

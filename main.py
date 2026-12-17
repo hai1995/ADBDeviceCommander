@@ -493,7 +493,21 @@ def _probe_frontend_bridge(window):
                 "stage: (window.__adbdcBootStage || ''),"
                 "err: (window.__adbdcLastError || ''),"
                 "chromeWebview: typeof (window.chrome && window.chrome.webview),"
-                "readyState: document.readyState})")
+                "readyState: document.readyState,"
+                # 前端加载分段：window_shown → dom_loaded 这段"本地文件为什么要
+                # 3 秒"必须能拆开看，否则只能猜。navigation 给出 DOMInteractive /
+                # DCL / load；resource 里按耗时取前 8 个（脚本、样式、字体各是哪
+                # 一份拖住了，一眼可辨）。
+                "perf: (function(){try{"
+                "var nav=(performance.getEntriesByType('navigation')[0]||{});"
+                "var res=performance.getEntriesByType('resource')"
+                ".map(function(r){return {n:(r.name||'').split('/').pop(),"
+                "s:Math.round(r.startTime),d:Math.round(r.duration)};})"
+                ".sort(function(a,b){return b.d-a.d;}).slice(0,8);"
+                "return {domInteractive:Math.round(nav.domInteractive||0),"
+                "dcl:Math.round(nav.domContentLoadedEventEnd||0),"
+                "load:Math.round(nav.loadEventEnd||0),res:res};"
+                "}catch(e){return String(e);}})()})")
             _rlog.event("boot", "bridge_probe",
                         result=str(raw or "")[:500])
         except Exception as e:  # noqa: BLE001  探测失败本身就是证据
@@ -999,9 +1013,10 @@ def _launch(args, api, url, _T0=None):
         )
         _MARK("window_created")
 
-        # 窗口「真正显示」与「页面 DOM 就绪」两个时间点：启动慢时用来区分是
-        # WebView2 运行时初始化慢（window_created → shown 很长），还是页面渲染慢
-        # （shown → loaded）。没有这两点，日志停在 window_created，无法定位。
+        # WebView2 环境创建（2s 上下）与页面渲染是两件事：window_created 之前的
+        # create_window 只是登记，真正的引擎启动发生在 webview.start() 里。
+        # 这两个点补上，日志才能区分「引擎慢」还是「页面慢」——原来只有
+        # window_created → window_shown 一段，分不清是谁占的。
         with contextlib.suppress(Exception):
             window.events.shown += lambda: _MARK("window_shown")
             def _on_dom_loaded():
@@ -1020,6 +1035,7 @@ def _launch(args, api, url, _T0=None):
         # （杀 PowerShell 会话、停自动轮询线程），避免残留后台进程。
         # start(func=...) 会在 GUI 循环起来后另开一个线程执行 func：那一刻窗口
         # 才真正存在，正好用来套用深色标题栏（见 _theme_window）。
+        _MARK("webview_start")
         webview.start(debug=args.debug, func=_theme_window, args=(window,))
     except KeyboardInterrupt:
         print("[main] 收到中断信号，正在退出…", file=sys.stderr)

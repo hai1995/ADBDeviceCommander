@@ -364,6 +364,12 @@ class WebApiBase:
             self._push_boot_events(self._boot_extras(payload))
             return {"ok": True, "replayed": True}
         commands, warnings = load_commands()
+        # 分段打点：`session_ok 2.1s` 里到底花在「读命令库」还是「起 PowerShell」
+        # 必须分开看 —— 前者是 JSON 解析 + 去重（可优化），后者是起进程（只能
+        # 异步化）。只有一个总数字时，改哪一处全靠猜。
+        _rlog.event("boot", "commands_loaded", level="INFO",
+                    ms=round((time.perf_counter() - _t0) * 1000, 1),
+                    count=len(commands or ()))
         payload = self.state.mark_booted(
             commands, warnings, adb_path=self.state.adb_path)
         # 会话延迟创建：避免无 GUI 环境（单测/无头）也拉起 powershell
