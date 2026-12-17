@@ -743,10 +743,17 @@ input[type="checkbox"]:disabled { opacity: .45; cursor: not-allowed; }
 .out.log-view, .out.log-view .line,
 .out.console, .out.console .line { user-select: text; -webkit-user-select: text; }
 
-/* ---------------- 共享设备栏（跨 tab 常驻） ---------------- */
+/* ---------------- 全局设备栏（跨 tab 常驻的框架层，非 tab 内部项）----------------
+   设计审视：设备列表是「全局上下文」，但旧版它和右侧内容面板用同一套圆角卡片材质、
+   又紧贴「设备指令」tab 下方，视觉上被误读成该 tab 的内部面板。这里把它提升为
+   「应用框架层」：① 左侧磷光青导能轨，表明它是贯穿全局的基座而非某页卡片；
+   ② 头部用略深表面 + 顶部内高光，与内容面板的「内容卡」拉开材质层级；
+   ③ 配 GLOBAL 徽标与副标题直接说明作用域。三者共同传达「跨页面共享」。 */
 .device-sidebar {
   width: 20%; flex: none;
   display: flex; flex-direction: column; min-height: 0;
+  background: linear-gradient(180deg, var(--surface-2), var(--surface));
+  box-shadow: var(--shadow-1), inset 3px 0 0 var(--accent-deep), inset 0 1px 0 rgba(255, 255, 255, .04);
 }
 .sidebar-head {
   display: flex; align-items: center; gap: 8px;
@@ -770,7 +777,15 @@ input[type="checkbox"]:disabled { opacity: .45; cursor: not-allowed; }
 /* 0 台设备时徽章整体隐藏：一个空 pill 只是噪声（:has 不支持的引擎
    退化为「空 pill 可见」，与旧版一致，无功能性影响） */
 .sidebar-title .count:has(.count-num:empty) { display: none; }
-.side-sub { font: 400 9px/1 var(--font-mono); letter-spacing: .22em; color: var(--faint); margin-left: auto; white-space: nowrap; }
+.side-sub { font: 400 9px/1 var(--font-mono); letter-spacing: .15em; color: var(--faint); margin-left: auto; white-space: nowrap; }
+/* 全局作用域徽标：小号描边胶囊，视觉上「钉」在标题旁，明确列表跨页共享。
+   color 用 accent、底用 accent-soft、描边用 line-strong，深浅主题自动适配。 */
+.scope-badge {
+  flex: none; font: 600 9px/1 var(--font-display); letter-spacing: .12em;
+  color: var(--accent); background: var(--accent-soft);
+  border: 1px solid var(--line-strong); border-radius: 999px;
+  padding: 3px 7px; white-space: nowrap; cursor: help;
+}
 .sidebar-actions { margin-left: auto; display: flex; gap: 6px; }
 .sidebar-actions .btn.tiny { min-height: 24px; }
 /* 设备栏收起 / 展开按钮：贴在标题前，收起态下是窄轨里唯一的可点目标 */
@@ -796,6 +811,7 @@ input[type="checkbox"]:disabled { opacity: .45; cursor: not-allowed; }
 .main-row.sidebar-collapsed .device-sidebar {
   width: 48px;
   cursor: pointer;                 /* 整轨可点：展开（按钮自身负责收起） */
+  background: var(--surface-2);    /* 窄轨底色回归纯色：渐变在有列表时才有意义 */
   transition: background var(--dur-fast) ease;
 }
 /* 收起态补上间距：展开时这段留白由 12px 的分隔条占着（见 .splitter），
@@ -853,6 +869,7 @@ input[type="checkbox"]:disabled { opacity: .45; cursor: not-allowed; }
 /* 窄轨里设备数徽章仍可见（一屏几台设备，收起也看得到），但只留数字 */
 .main-row.sidebar-collapsed .count-unit { display: none; }
 .main-row.sidebar-collapsed .side-sub,
+.main-row.sidebar-collapsed .scope-badge,
 .main-row.sidebar-collapsed .sidebar-actions,
 .main-row.sidebar-collapsed .device-list { display: none; }
 

@@ -802,6 +802,49 @@ async function openUi(d) {
     ok(/onDevInfoValueMouseUp\(/.test(app), "复用单击/拖选复制判定函数");
   }
 
+  // 24. 点截图 → 左树反向联动：折叠祖先自动展开、命中行高亮
+  //     回归背景：此前 fromBox 点选只重绘图/属性，深层节点仍在折叠子树里，
+  //     左树里根本没有可见行，「点图定位」形同虚设（用户实报）。
+  {
+    const { d, w } = boot();
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length >= 2, 3000, "树就绪");
+    // 手动折叠全部：order0 有子节点 → 折叠后 order1/2 都不在 DOM
+    d.getElementById("ui-fold-all").click();
+    ok(!d.querySelector('#ui-tree .ui-node[data-order="2"]'), "折叠后深层节点 2 不在 DOM");
+    const overlay = d.getElementById("ui-overlay");
+    // 点 (50,120) 命中标题文字（order2，bounds [0,100,200,140]），面积最小
+    overlay.dispatchEvent(new w.MouseEvent("click", { clientX: 50, clientY: 120, bubbles: true }));
+    const row2 = d.querySelector('#ui-tree .ui-node[data-order="2"]');
+    ok(!!row2, "点图命中后：折叠祖先被展开，深层节点 2 出现在左树");
+    ok(row2 && row2.classList.contains("is-selected"), "命中行带 is-selected 高亮");
+    const caret0 = d.querySelector('#ui-tree .ui-node[data-order="0"] .ui-node-caret');
+    ok(caret0 && !caret0.classList.contains("is-collapsed"), "祖先节点 0 的折叠标记已解除");
+  }
+
+  // 25. 搜索过滤下点截图命中被隐藏节点 → 自动清过滤让命中行现身
+  {
+    const { d, w } = boot();
+    await sleep(700);
+    await openUi(d);
+    d.getElementById("ui-capture").click();
+    await waitFor(() => d.querySelectorAll("#ui-tree .ui-node").length >= 2, 3000, "树就绪");
+    const search = d.getElementById("ui-search");
+    search.value = "按钮";
+    search.dispatchEvent(new w.Event("input", { bubbles: true }));
+    await sleep(30);
+    const row2 = d.querySelector('#ui-tree .ui-node[data-order="2"]');
+    ok(row2 && row2.classList.contains("is-hidden"), "搜索「按钮」时标题文字节点 2 被隐藏");
+    const overlay = d.getElementById("ui-overlay");
+    overlay.dispatchEvent(new w.MouseEvent("click", { clientX: 50, clientY: 120, bubbles: true }));
+    const row2b = d.querySelector('#ui-tree .ui-node[data-order="2"]');
+    ok(search.value === "", "点图命中被隐藏节点后：搜索框被清空（点选优先于筛选）");
+    ok(row2b && !row2b.classList.contains("is-hidden"), "命中节点 2 重新现身");
+    ok(row2b && row2b.classList.contains("is-selected"), "现身的命中行带 is-selected");
+  }
+
   console.log("\n结果： " + pass + " 通过 / " + fail + " 失败");
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.log("ERR", e); process.exit(1); });

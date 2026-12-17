@@ -112,7 +112,10 @@
         <!-- 计数拆成 数字 + 单位 两个 span：收起态用 CSS 藏掉「台」，
              窄轨里只留等宽数字徽章；展开态两者合起来仍是「N 台」。 -->
         <span class="sidebar-title"><span class="sidebar-title-text">已连接设备</span> <span class="count"><span class="count-num" id="dev-count"></span><span class="count-unit" id="dev-count-unit">台</span></span></span>
-        <span class="side-sub">DEVICES</span>
+        <!-- 全局作用域徽标：明确告诉用户「这份设备列表跨所有页面共享，不属于当前 tab」，
+             解决它紧贴「设备指令」tab 时被误读为该页内部项的层级错觉（资深 UI 审视结论）。 -->
+        <span class="scope-badge" title="设备列表为全局上下文，切换任意页面都保持连接与勾选状态">全局</span>
+        <span class="side-sub">GLOBAL / DEVICES</span>
         <div class="sidebar-actions">
           <!-- 无线调试（Wi-Fi ADB）：车机 / 长时间稳定性测试时 USB 线常常不够用，
                在这里输入 IP 或对插着线的设备一键开启 5555 并自动带出 IP。 -->

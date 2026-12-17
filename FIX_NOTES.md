@@ -1,6 +1,8 @@
 # 修复说明
 
-- **CI 遗留 flaky 用例修复（最新一轮，第72轮）**：复核远程 CI 记录发现 release run
+- **元素审查联动 + 设备栏全局层级（最新一轮，第73轮，用户实测）**：①「点图片右侧，左侧元素树要同步联动」——旧实现点图命中只重绘框，深层折叠节点/搜索隐藏节点在树里根本没有可见行，且从不滚动到可视。新增 `revealUiNodeInTree()`：点图命中后展开全部折叠祖先、必要时清掉隐藏它的搜索过滤、diff 重渲染并把命中行滚动到可视 + 高亮。②「已连接设备是全局的，却看起来像『设备指令』tab 的内部项」——以资深 UI 视角把它从「内容卡」提升为「应用框架层」：头部加「全局」徽标 + GLOBAL 副标题、左缘磷光青导能轨 + 渐变表面分层、折叠态隐藏徽标保留导能轨；DOM 结构不动。新增/扩充前端测试，Chromium 截图确认布局不挤压。详见第 73 轮。
+
+- **CI 遗留 flaky 用例修复（第72轮）**：复核远程 CI 记录发现 release run
   `49980735759` 失败于 `test_auto_report_once_per_run`，而同一提交的 build run
   `49976106116` 却通过——典型的竞态。`_monkey_worker` 在收尾前置 `done=True`，
   报告在 `finally` 里最后才写；用例只等 `done` 就断言 `report_file`，偶发读到空串。
@@ -12479,3 +12481,71 @@ release run 慢一拍就红。这不是产品缺陷——前端是被动收 `mon
 
 本轮仅修测试竞态，未改产品逻辑。仍待真机反馈的沿用第 71 轮「后续」两条
 （启动 3 秒打点、录制中漂移趋势采样），本轮不重复。
+
+---
+
+# 第 73 轮（UI：元素审查联动 + 设备栏全局层级）
+
+## 一、背景（用户两点实测反馈）
+
+1. **元素审查**中，右侧在图片上点击，左侧的元素树应当同步联动上。
+2. 左侧的**已连接设备列表其实是全局的**，但按当前排版看起来像在「设备指令」TAB 之下、属于该页内部项，需以资深 UI 设计师视角审视并优化。
+
+## 二、需求 1：点图 → 左树反向联动
+
+### 根因
+`bindUiInspector` 里点截图 overlay → `hitTest` 命中节点 → `selectUiNode(node.order, true)`。
+旧 `selectUiNode` 的 `fromBox=true` 分支只做了「重绘框 + 属性面板」，然后遍历现有
+`.ui-node` 改 `is-selected`。但两种情况下命中行**根本不在 DOM**：
+- 大树（>40 节点）按 `UI_TREE_FOLD_DEPTH=3` 默认折叠深层子树，`uiTreeLayout` 折叠时
+  不铺开后代，命中行压根没渲染；
+- 搜索过滤态下命中节点不匹配，行挂 `.is-hidden`（`display:none`）。
+且代码从未把树行 `scrollIntoView`——所以「点图定位」在左树看不到任何反馈。
+
+### 修复（仅前端 app.js）
+新增 `revealUiNodeInTree(order)`，在 `selectUiNode` 的 `fromBox` 分支调用：
+1. 沿 `parent` 链（含旧 payload 的 `order-1` 兜底）展开命中节点全部折叠祖先；
+2. 搜索态命中节点不匹配时清空搜索过滤（点图选中优先于保留筛选）；
+3. 有变化则 `renderUiTree({ diff: true })` 保留其余节点状态；
+4. `selectUiNode` 末尾按最新 DOM 取命中行、`scrollIntoView({block:"nearest"})` 并巩固高亮
+   ——与「从树点选时把框滚到可视」形成对称联动。
+产品后端零改动。
+
+### 验证
+`ui_inspector.test.cjs` 新增 2 场景（共 124 断言全过）：
+- 折叠全部后点图命中深层节点 → 祖先展开、命中行出现且 `is-selected`、祖先 caret 解折叠；
+- 搜索「按钮」隐藏标题节点后点图命中它 → 搜索框清空、节点现身且高亮。
+
+## 三、需求 2：设备栏全局层级（资深 UI 审视）
+
+### 审视结论
+设备栏在 DOM 里本就是 `.main-row` 直属、跨 tab 常驻的全局栏（`layout_resizable` /
+`sidebar_collapse` 测试锁定）。问题出在**视觉表达**：它与右侧 tab 内容面板共用
+`.panel` 一整套圆角卡片材质、并排摆在同一行，又紧贴选中的「设备指令」tab 正下方——
+按格式塔邻近性原则，用户自然把它归为该 tab 的内部面板。切到别的 tab 它虽不变，
+但第一眼的层级归属已经错。
+
+### 设计决策（三管齐下，DOM 不动）
+把它从「内容卡」提升为「应用框架层」：
+1. **语义标识**：头部标题旁加 `.scope-badge`「全局」青色描边胶囊（title 说明跨页共享）；
+   副标题 `DEVICES` → `GLOBAL / DEVICES`。
+2. **视觉分层**：`.device-sidebar` 改 `linear-gradient(--surface-2, --surface)` 底色 +
+   `inset 3px 0 0 var(--accent-deep)` 左缘导能轨，与内容面板纯色材质拉开层级。
+3. **折叠态自适应**：窄轨隐藏徽标/副标题（并入既有隐藏规则组），保留左缘导能轨作身份标识；
+   折叠态底色回归纯色（渐变在无列表的窄轨无意义）。
+改动均用主题令牌（深浅主题自适应），DOM 结构、折叠/铭牌/拖动约定全部不变。
+
+### 验证
+- 新增 `device_sidebar_global.test.cjs`（14 断言：徽标/title/位置、GLOBAL 副标题、
+  导能轨/渐变材质、折叠隐藏、DOM 常驻层级）。
+- 相关回归全过：`sidebar_collapse`（47）、`sidebar_nameplate`（18）、
+  `ui_layout_fixes`（17）、`layout_resizable`（21）、`button_icons`（21）。
+- 真实 Chromium 无头截图（1360×768）确认：头部一行「折叠钮 + 已连接设备 + 2台 + 全局」、
+  二行「GLOBAL / DEVICES + 操作组」，无挤压/重叠；左缘导能轨清晰，与右侧面板材质可辨。
+
+## 四、汇总
+
+- 本轮改 3 个文件：`frontend/js/app.js`（联动）、`frontend/index.html` + `frontend/css/app.css`（全局层级）；
+  新增 `tests/frontend/device_sidebar_global.test.cjs`，扩充 `ui_inspector.test.cjs`；
+  台账同步 `AUDIT_CHECKLIST.md` / `FIX_NOTES.md`。
+- 全量前端 129 文件 0 失败、Python 全绿、pyflakes/ruff 全绿。

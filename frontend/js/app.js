@@ -9657,9 +9657,48 @@
     uiState.renderedSigs = nextSigs;
   }
 
+  /* 从截图命中节点后，向左树「反向联动」：Appium Inspector 式体验——点图上的
+     控件，左侧树要能立刻看到选中的那一行。但命中节点可能因为两种原因在树里
+     根本没有可见行，仅改 is-selected 用户什么也看不到：
+       1) 它在默认折叠的深层子树里（大树 depth>=UI_TREE_FOLD_DEPTH 折叠）；
+       2) 搜索过滤把它 is-hidden 了。
+     这里先把祖先链全部展开、再在必要时清掉搜索过滤（点图定位优先于保留筛选），
+     全程用 diff 重渲染保留其它节点状态。返回是否真的改动了树。 */
+  function revealUiNodeInTree(order) {
+    const node = uiState.byOrder.get(order);
+    if (!node) return false;
+    let changed = false;
+    // 展开命中节点的所有祖先（parent 是稳定字段；兼容旧 payload 时按 order-1 推断）。
+    const seen = new Set();
+    let cur = node;
+    while (cur) {
+      const p = typeof cur.parent === "number"
+        ? cur.parent
+        : (cur.order > 0 ? cur.order - 1 : -1);
+      if (p < 0 || seen.has(p)) break;
+      seen.add(p);
+      if (uiState.collapsed.has(p)) { uiState.collapsed.delete(p); changed = true; }
+      cur = uiState.byOrder.get(p);
+    }
+    // 搜索态下被隐藏：清空过滤，让命中行现身（筛选是辅助，点图选中才是当前意图）。
+    const q = uiState.search.trim().toLowerCase();
+    if (q && !nodeMatches(node, q)) {
+      uiState.search = "";
+      if (els.uiSearch) els.uiSearch.value = "";
+      uiState.searchHits = []; uiState.searchHitIdx = -1;
+      renderUiSearchCount();
+      changed = true;
+    }
+    if (changed) renderUiTree({ diff: true });
+    return changed;
+  }
+
   function selectUiNode(order, fromBox) {
     uiState.selected = order;
     const node = uiState.byOrder.get(order);
+    // 从截图点选：先把命中节点在左树里「暴露」出来（展开祖先 / 清过滤），
+    // 之后的「行高亮」才能落到真实可见的行上。
+    if (fromBox) revealUiNodeInTree(order);
     // 属性面板
     if (node && els.uiProps) {
       els.uiProps.hidden = false;
@@ -9712,6 +9751,15 @@
     if (!fromBox && els.uiScreen) {
       const box = els.uiOverlay && els.uiOverlay.querySelector('.ui-box[data-order="' + order + '"]');
       if (box && box.scrollIntoView) { try { box.scrollIntoView({ block: "nearest", inline: "nearest" }); } catch (e) {} }
+    }
+    // 从截图点选时，把左树对应行滚动到可视（联动的「另一半」）。
+    // 放在最后：reveal 可能刚 diff 重建过行 DOM，这里按最新 DOM 取行。
+    if (fromBox && els.uiTree) {
+      const row = els.uiTree.querySelector('.ui-node[data-order="' + order + '"]');
+      if (row) {
+        row.classList.add("is-selected");
+        if (row.scrollIntoView) { try { row.scrollIntoView({ block: "nearest" }); } catch (e) {} }
+      }
     }
   }
 
