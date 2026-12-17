@@ -484,3 +484,66 @@ def test_spawn_failure_does_not_leave_busy_flag(api, monkeypatch):
     assert states and states[-1] is False, states
     # 再来一次不能是 busy（那正是锁死的表现）
     assert api.update_check(True).get("reason") != "busy"
+
+
+def test_update_loop_first_check_waits_for_startup_to_finish(api, monkeypatch):
+    """首查必须等程序跑起来之后（FIRST_CHECK_DELAY_S），不能压在启动路径上。
+
+    这个延迟从「前端 boot() 返回、窗口已出现」算起；启动瞬间 adb 探测、指令库
+    加载、设备首刷都在抢时间，再叠一个网络请求会让窗口第一秒发钝。
+    """
+    from core import update as updater
+
+    sleeps = []
+    api.state.shutting_down = False
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        api.state.shutting_down = True        # 第一次睡完就让循环退出
+
+    monkeypatch.setattr(api, "_update_sleep", fake_sleep)
+    api._update_loop()
+    assert sleeps and sleeps[0] == updater.FIRST_CHECK_DELAY_S, sleeps
+
+
+def test_update_loop_skips_requests_when_switch_is_off(api, monkeypatch):
+    """开关关着时一个请求都不发（只在后台短睡复查开关）。"""
+    ctrl.save_prefs({"update_check": False})
+    api.state.shutting_down = False
+    calls = []
+
+    monkeypatch.setattr(api, "update_check",
+                        lambda force=None: calls.append(force) or {"ok": True})
+    state = {"n": 0}
+
+    def fake_sleep(seconds):
+        state["n"] += 1
+        if state["n"] >= 2:                   # 首查延迟 + 关闭时的一次复查
+            api.state.shutting_down = True
+
+    monkeypatch.setattr(api, "_update_sleep", fake_sleep)
+    api._update_loop()
+    assert calls == [], "开关关着仍然去查了更新"
+
+
+def test_update_loop_picks_up_switch_enabled_without_restart(api, monkeypatch):
+    """设置里中途打开开关要立刻生效 —— 不必重启程序（循环常驻、每轮读开关）。"""
+    ctrl.save_prefs({"update_check": False})
+    api.state.shutting_down = False
+    calls = []
+    switched = {"on": False}
+    state = {"n": 0}
+
+    def fake_sleep(seconds):
+        state["n"] += 1
+        if state["n"] == 2:                   # 模拟「用户在设置里打开了开关」
+            switched["on"] = True
+        elif state["n"] >= 3:
+            api.state.shutting_down = True
+
+    monkeypatch.setattr(api, "_update_sleep", fake_sleep)
+    monkeypatch.setattr(api, "_auto_update_enabled", lambda: switched["on"])
+    monkeypatch.setattr(api, "update_check",
+                        lambda force=None: calls.append(force) or {"ok": True})
+    api._update_loop()
+    assert calls, "开关打开后下一轮就必须真的去查"

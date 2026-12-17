@@ -402,11 +402,11 @@ class WebApiBase:
         # 删除挪到启动时、无活跃录制会话时做，避开 EDR 勒索特征的行为序列。
         # 同样放后台线程，绝不挡窗口显示；单目录删除失败只跳过。
         self.workers.spawn(None, tmpfiles.sweep_workdirs)
-        # 版本检查：后台线程里「等 8 秒再查首次」——启动瞬间 adb 探测、命令加载、
-        # 设备首刷都在抢时间，再叠一个网络请求会让窗口第一秒的响应变钝。
-        # 之后每 CHECK_INTERVAL_S 复查一次（见 _update_loop）。
-        if self._auto_update:
-            self.workers.spawn("update_loop", self._update_loop)
+        # 版本检查：**常驻**后台线程，与「自动检查更新」开关解耦 —— 循环自己每轮
+        # 读开关（见 _update_loop）。这样用户在设置里中途打开开关就立刻生效，不必
+        # 重启程序；关闭时循环只是短睡复查，几乎不耗资源。首查在 boot() 返回
+        # （窗口已出现）之后再等 FIRST_CHECK_DELAY_S，绝不和启动抢时间。
+        self.workers.spawn("update_loop", self._update_loop)
         # adb 缺失的引导提示由前端 onBooted（adb_ok=false）统一弹出
         return {"ok": True}
 

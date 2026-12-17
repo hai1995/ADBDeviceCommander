@@ -224,16 +224,35 @@ class UpdateMixin:
                 return
             time.sleep(min(0.5, left))
 
+    def _auto_update_enabled(self):
+        """「自动检查更新」开关的当前值（读不到配置时按开处理）。"""
+        with contextlib.suppress(Exception):
+            return bool(get_pref("update_check", True))
+        return True
+
     def _update_loop(self):
-        """后台定期检查更新：首查延迟 8 秒，之后按 CHECK_INTERVAL_S 复查。"""
-        self._update_sleep(8.0)
+        """后台定期检查更新：启动之后首查一次，之后按 CHECK_INTERVAL_S 复查。
+
+        两条设计约束（都来自用户明确要求）：
+
+        1. **必须在程序跑起来之后、在后台异步做**：本函数跑在匿名后台线程里，
+           首查还要再等 FIRST_CHECK_DELAY_S（从 boot() 返回、窗口已出现算起），
+           绝不占启动路径；网络请求超时也不影响界面。
+        2. **只在开关打开时检查**：每轮都重新读 `update_check`，所以设置里中途
+           打开/关闭立即生效（原来是否启动这个循环在控制器构造时就定格了，用户
+           关掉后仍会查、打开后必须重启程序才生效 —— 两头都错）。
+           关着时按 DISABLED_POLL_S 短睡复查，不用 12 小时的长睡拖住开关。
+        """
+        self._update_sleep(updater.FIRST_CHECK_DELAY_S)
         while not self.state.shutting_down:
+            if not self._auto_update_enabled():
+                self._update_sleep(updater.DISABLED_POLL_S)
+                continue
             with contextlib.suppress(Exception):
                 self.update_check(False)
             # 睡到「due() 认为该查了」为止，而不是死睡一个间隔：查失败时
             # _do_update_check 把时间戳回拨到 1 小时后，死睡 12 小时会让那条
-            # 重试逻辑形同虚设。剩余时间取不到正数（首次启动 / 本次被开关或
-            # busy 挡回）就退回整间隔 —— 否则时间戳一直是 0 时这里会退化成
-            # 每 60 秒空转一次的忙循环。
+            # 重试逻辑形同虚设。剩余时间取不到正数（本次被开关或 busy 挡回）
+            # 就退回小睡 —— 否则时间戳一直是 0 时这里会退化成忙循环。
             wait_s = updater.next_wait_s(self._update_last_ts)
-            self._update_sleep(wait_s if wait_s > 0 else updater.CHECK_INTERVAL_S)
+            self._update_sleep(wait_s if wait_s > 0 else updater.DISABLED_POLL_S)
