@@ -37,7 +37,7 @@
 | 待审查 / 部分审查模块 | 无 | — |
 | 最近一次全量测试 | Python 2207 passed / 1 skipped（第76轮新增 2 项：`test_default_retention_budget_is_tight` 钉死 5×8MB 预算、`test_source_zip_excludes_archived_docs` 归档目录不进源码包；第74轮安全复审 14 项；第75轮 10 项）；前端最近一次全量 130 文件 0 失败（第75轮新增 `device_card_metrics.test.cjs` 19 断言） | 2026-12-18 |
 | 最近一次静态检查 | `pyflakes backend core tools tests` 退出码 0；`ruff check .` 全绿；build/release 两份 YAML 可正常解析 | 2026-12-18 |
-| CI 状态 | ✅ 无遗留异常：第75轮提交 `fa7778b` 触发 build run `599`（`50211860904`）全绿——「测试（Python 3.11 + 前端 jsdom）」「打包（Windows x64）」两个 job 均 success（打包 job 仅 tag 相关的版本号校验/发布步骤按预期 skipped）；上一提交 `d00443a` 的 run `598`（`50201220539`）、第74轮安全复审 `a86c1d7` 的 run `597` 亦全绿。历史失败 run `49980735759`(release) 为 `test_auto_report_once_per_run` 竞态已修复；`49970265691` 为历史前端用例失败，当前 HEAD 不复现；更早的 cancelled 均为 concurrency 取代（非失败） | 2026-12-18 |
+| CI 状态 | ✅ 无遗留异常：第76轮提交 `577702c` 触发 build run `601`（`50220356499`）全绿——「测试（Python 3.11 + 前端 jsdom）」「打包（Windows x64）」两个 job 均 success；此前 `fbe55b4`→run `600`/release `120`、`fa7778b`→run `599`、`d00443a`→run `598`、`a86c1d7`→run `597` 全绿。本行随第76轮文档提交单独记录，该 docs-only 提交触发的 run 不再回溯登记（代码未变）。历史失败 run `49980735759`(release) 为 `test_auto_report_once_per_run` 竞态已修复；`49970265691` 为历史前端用例失败，当前 HEAD 不复现；更早的 cancelled 均为 concurrency 取代（非失败） | 2026-12-18 |
 ---
 
 ## 二、模块审查矩阵
