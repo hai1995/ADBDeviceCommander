@@ -33,7 +33,7 @@
 | 待审查 / 部分审查模块 | 无 | — |
 | 最近一次全量测试 | Python 2205 passed / 1 skipped（第74轮安全复审新增 14 项回归用例；第75轮新增 `test_backend_devmetrics.py` 10 用例；全量 `ruff check .` 全绿）；前端最近一次全量 130 文件 0 失败（第75轮新增 `device_card_metrics.test.cjs` 19 断言；第73轮新增 `device_sidebar_global.test.cjs` + `ui_inspector` 2 场景） | 2026-12-18 |
 | 最近一次静态检查 | `pyflakes backend core tools tests` 退出码 0；`ruff check .` 全绿；build/release 两份 YAML 可正常解析 | 2026-12-10 |
-| CI 状态 | ✅ 无遗留异常：第74轮提交 `a86c1d7` 触发 build run `50201220539` 全绿（test + windows 两 job 均 success）——静态检查 / Python 单测 / 前端单测 / Windows 打包全部通过；此前 `bca86cd`→`50015062465`、`b4bd31d`→`50012512037`、`5add568`→`50001975176` 亦全绿。历史失败 run `49980735759`(release) 为 `test_auto_report_once_per_run` 竞态，已修复；`49970265691` 为历史前端用例失败，当前 HEAD 不复现；更早的 cancelled 均为 concurrency 取代（非失败） | 2026-12-18 |
+| CI 状态 | ✅ 无遗留异常：第75轮提交 `fa7778b` 触发 build run `599`（`50211860904`）全绿——「测试（Python 3.11 + 前端 jsdom）」「打包（Windows x64）」两个 job 均 success（打包 job 仅 tag 相关的版本号校验/发布步骤按预期 skipped）；上一提交 `d00443a` 的 run `598`（`50201220539`）、第74轮安全复审 `a86c1d7` 的 run `597` 亦全绿。历史失败 run `49980735759`(release) 为 `test_auto_report_once_per_run` 竞态已修复；`49970265691` 为历史前端用例失败，当前 HEAD 不复现；更早的 cancelled 均为 concurrency 取代（非失败） | 2026-12-18 |
 ---
 
 ## 二、模块审查矩阵
