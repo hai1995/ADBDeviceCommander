@@ -45,6 +45,10 @@ class AutoRefreshMixin:
                 continue
             with contextlib.suppress(Exception):
                 self.devices.refresh(self.state.adb_path, verbose=False)
+            # 设备卡轻量指标（内存/CPU/温度）跟随本轮刷新节奏采一次。实际采样
+            # 丢进命名 worker（见 DeviceMetricsMixin），此处只 kick，不阻塞轮询。
+            with contextlib.suppress(Exception):
+                self._kick_dev_metrics()
             # 以「本轮结束」为起点排下一轮，跳过已经错过的周期：adb 超时让
             # 一轮跑了 20s 时，绝不能立刻再开一轮 —— 那会在 server 最忙的
             # 时候连轴发 `adb devices`，把短暂抖动拖成持续失败。刷新很快

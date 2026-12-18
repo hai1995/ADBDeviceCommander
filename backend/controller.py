@@ -251,11 +251,11 @@ __all__ = [
 from backend.controllers import (
     WebApiBase, DeviceMixin, CommandMixin, AutoRefreshMixin,
     LogcatMixin, MonkeyMixin, SettingsMixin, ApkMixin, AppManagerMixin, DeviceInfoMixin,
-    UpdateMixin, ScreenshotMixin, RecordMixin, PerfMixin,
+    DeviceMetricsMixin, UpdateMixin, ScreenshotMixin, RecordMixin, PerfMixin,
     FileMixin, UiElementsMixin,
 )
 
-class WebApi(WebApiBase, DeviceMixin, CommandMixin, AutoRefreshMixin, LogcatMixin, MonkeyMixin, SettingsMixin, ApkMixin, AppManagerMixin, DeviceInfoMixin, UpdateMixin, ScreenshotMixin, RecordMixin, PerfMixin, FileMixin, UiElementsMixin):
+class WebApi(WebApiBase, DeviceMixin, CommandMixin, AutoRefreshMixin, LogcatMixin, MonkeyMixin, SettingsMixin, ApkMixin, AppManagerMixin, DeviceInfoMixin, DeviceMetricsMixin, UpdateMixin, ScreenshotMixin, RecordMixin, PerfMixin, FileMixin, UiElementsMixin):
     """pywebview js_api：前端 window.pywebview.api.<method> 的调用面。
 
     方法按领域拆分到上方各 mixin 类，由本类统一继承；

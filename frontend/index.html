@@ -58,46 +58,12 @@
   </div>
 
   <!-- 多 tab Web 版：设备指令 / 工具 / 性能监控 / Logcat / 文件 / 关于。
-       设备栏为全局共享左侧栏（跨 tab 常驻）。
+       整体为左右布局：.main-row 贯穿全高，左侧是全局设备栏（跨 tab 常驻），
+       右侧 .app-main 纵向容纳顶栏 + 内容区。设备栏因此在视觉上真正独立于
+       tab 体系——它不再“住在某个 tab 的顶栏之下”，而是与应用导航平级。
        后端逻辑在 backend/* + core/*，事件经 bus 推到本页 take_events 轮询。 -->
-  <header class="topbar">
-    <!-- 应用名由原生标题栏展示，此处不再重复（v2026.1014.1545 去重）；
-         版本号见「关于」页。 -->
-    <nav class="tabs" id="tabs">
-      <!-- 滑动式选中指示器：高亮背景在这一层上平滑滑到目标页签，而非瞬间闪现。
-           几何位置由 JS 按当前 active 按钮测量后写入 transform/width。 -->
-      <span class="tab-slider" id="tab-slider" aria-hidden="true"></span>
-      <button class="tab-btn active" data-tab="cmd">设备指令</button>
-      <button class="tab-btn" data-tab="tools">工具</button>
-      <button class="tab-btn" data-tab="perf">性能监控</button>
-      <button class="tab-btn" data-tab="logcat">Logcat</button>
-      <button class="tab-btn" data-tab="files">文件</button>
-      <button class="tab-btn" data-tab="about">设置</button>
-    </nav>
-    <div class="pill idle" id="pill">连接中…</div>
-    <!-- 主题切换（深 / 浅 / 随系统）已移入「设置 → 配置」页：顶部只保留
-         连接状态与运行信息，不让常驻控件挤占标题栏。控件 id/class 保持原样，
-         app.js 仍按 #theme-switch 取元素，绑定与联动逻辑无需改动。 -->
-    <!-- 核心运行信息（全局唯一状态入口，跨 tab 常驻）：横向跑马灯，悬停暂停、
-         点击弹出完整历史。原先的底部常驻状态栏已并入此处（#status 直接住在弹窗里）。 -->
-    <button class="ticker" id="status-ticker" type="button" title="点击查看完整状态信息">
-      <span class="ticker-led" id="ticker-led"></span>
-      <span class="ticker-viewport" id="ticker-viewport">
-        <span class="ticker-track" id="ticker-track">
-          <span class="ticker-seq" id="ticker-seq-a"></span>
-          <!-- 第二份与第一份内容完全相同：滚动到 -50% 时首尾相接，无缝循环 -->
-          <span class="ticker-seq" id="ticker-seq-b" aria-hidden="true"></span>
-        </span>
-      </span>
-      <span class="ticker-count" id="ticker-count">0</span>
-    </button>
-    <!-- 使用原生标题栏（含 min/max/close），无需自绘窗口按钮；遗留的自绘
-         标题栏代码已随 v2026.0908.2228 清理（见 README「v2026.0908.2228」小节）。 -->
-  </header>
-
-  <main class="content">
-    <div class="main-row">
-    <!-- ============ 共享设备栏（跨 tab 常驻） ============ -->
+  <div class="main-row">
+    <!-- ============ 左侧：全局设备栏（跨 tab 常驻） ============ -->
     <aside class="device-sidebar" id="device-sidebar">
       <div class="sidebar-head">
         <!-- 设备栏收起 / 展开：收起后整栏缩为窄轨（见 app.css 的
@@ -129,6 +95,44 @@
     <!-- 设备栏 ↔ 内容区分隔条：左右拖动改变设备栏宽度（双击重置） -->
     <div class="splitter" id="sidebar-splitter" title="拖动调整设备栏宽度（双击重置）"></div>
 
+    <!-- ============ 右侧主区：顶栏 + 内容区（纵向） ============ -->
+    <div class="app-main">
+    <header class="topbar">
+      <!-- 应用名由原生标题栏展示，此处不再重复（v2026.1014.1545 去重）；
+           版本号见「关于」页。 -->
+      <nav class="tabs" id="tabs">
+        <!-- 滑动式选中指示器：高亮背景在这一层上平滑滑到目标页签，而非瞬间闪现。
+             几何位置由 JS 按当前 active 按钮测量后写入 transform/width。 -->
+        <span class="tab-slider" id="tab-slider" aria-hidden="true"></span>
+        <button class="tab-btn active" data-tab="cmd">设备指令</button>
+        <button class="tab-btn" data-tab="tools">工具</button>
+        <button class="tab-btn" data-tab="perf">性能监控</button>
+        <button class="tab-btn" data-tab="logcat">Logcat</button>
+        <button class="tab-btn" data-tab="files">文件</button>
+        <button class="tab-btn" data-tab="about">设置</button>
+      </nav>
+      <div class="pill idle" id="pill">连接中…</div>
+      <!-- 主题切换（深 / 浅 / 随系统）已移入「设置 → 配置」页：顶部只保留
+           连接状态与运行信息，不让常驻控件挤占标题栏。控件 id/class 保持原样，
+           app.js 仍按 #theme-switch 取元素，绑定与联动逻辑无需改动。 -->
+      <!-- 核心运行信息（全局唯一状态入口，跨 tab 常驻）：横向跑马灯，悬停暂停、
+           点击弹出完整历史。原先的底部常驻状态栏已并入此处（#status 直接住在弹窗里）。 -->
+      <button class="ticker" id="status-ticker" type="button" title="点击查看完整状态信息">
+        <span class="ticker-led" id="ticker-led"></span>
+        <span class="ticker-viewport" id="ticker-viewport">
+          <span class="ticker-track" id="ticker-track">
+            <span class="ticker-seq" id="ticker-seq-a"></span>
+            <!-- 第二份与第一份内容完全相同：滚动到 -50% 时首尾相接，无缝循环 -->
+            <span class="ticker-seq" id="ticker-seq-b" aria-hidden="true"></span>
+          </span>
+        </span>
+        <span class="ticker-count" id="ticker-count">0</span>
+      </button>
+      <!-- 使用原生标题栏（含 min/max/close），无需自绘窗口按钮；遗留的自绘
+           标题栏代码已随 v2026.0908.2228 清理（见 README「v2026.0908.2228」小节）。 -->
+    </header>
+
+    <main class="content">
     <!-- ============ tab 内容区 ============ -->
     <div class="tab-area">
         <!-- 设备指令 -->
@@ -1237,7 +1241,9 @@
     </div>
 
     <!-- 状态信息已迁到顶栏跑马灯（点击弹窗查看，见 #status-modal） -->
-  </main>
+    </main>
+    </div><!-- /.app-main -->
+    </div><!-- /.main-row（贯穿全高的最外层左右布局） -->
 
   <!-- 状态信息弹窗：点击顶栏右上角跑马灯打开。
        #status 就住在这里——全局只此一份 DOM，关闭时随弹窗一起隐藏，

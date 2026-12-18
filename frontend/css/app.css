@@ -633,13 +633,21 @@ input[type="checkbox"]:disabled { opacity: .45; cursor: not-allowed; }
 #file-body .file-check:focus-visible,
 #file-sel-all:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-/* ---------------- 内容区骨架（flex col：单行 main-row，吃满剩余高度） ---------------- */
+/* ---------------- 应用骨架（整体左右布局） ----------------
+   设备栏是应用级全局上下文，不该“住在某个 tab 的顶栏下面”。故把 .main-row
+   提升为贯穿全高的最外层左右容器：左侧 device-sidebar 从窗口顶端一路到底，
+   右侧 .app-main 纵向叠放顶栏 + 内容区。这样「设备栏 vs tab 内容」的层级
+   由 DOM 结构本身表达——两者是平级的兄弟，而非包含关系。 */
+.main-row { display: flex; gap: 0; flex: 1; min-height: 0; min-width: 0; }
+/* 右侧主区：顶栏固定高 + 内容区吃满剩余。topbar 从 body 直接子项迁入此处，
+   其自身样式（flex:none / z-index）不变，仅作用域收进右栏。 */
+.app-main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+/* ---------------- 内容区骨架（flex col：单行 tab-area，吃满剩余高度） ---------------- */
 .content {
   flex: 1; display: flex; flex-direction: column; gap: 12px;
   padding: 12px 14px; min-height: 0; overflow: hidden;
 }
 /* gap 由分隔条自身宽度承担（12px），视觉间距与旧版一致 */
-.main-row { display: flex; gap: 0; flex: 1; min-height: 0; min-width: 0; }
 .tab-area { flex: 1; min-width: 0; display: flex; min-height: 0; }
 /* .tab 也必须 min-width:0：它是 .tab-area（flex 行）的子项，默认
    min-width:auto 会让它保住内容的最小宽度不肯收缩 —— 指令台左栏被拖宽后，
@@ -877,7 +885,11 @@ input[type="checkbox"]:disabled { opacity: .45; cursor: not-allowed; }
    选中（受控）态：磷光青描边 + 左侧 3px 导能条 + 外扩辉光；
    离线卡整体压暗并禁指针；重连中 LED 为琥珀色呼吸点。 */
 .device-card {
-  position: relative; display: flex; align-items: center; gap: 10px;
+  position: relative;
+  /* 小卡两行：上行是 [勾选 · LED · 序列号/型号 · ⓘ · 状态]，
+     下行（.dev-metrics）通栏展示 CPU / 内存 / 温度三枚指标小格。 */
+  display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  align-items: center; column-gap: 10px; row-gap: 6px;
   background: var(--surface-2); border: 1px solid var(--line);
   border-radius: var(--r-md); padding: 9px 11px; cursor: pointer;
   transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease,
@@ -921,6 +933,28 @@ input[type="checkbox"]:disabled { opacity: .45; cursor: not-allowed; }
   margin-left: auto; font: 400 var(--fs-sm) var(--font-mono);
   color: var(--muted); flex: none; white-space: nowrap;
 }
+/* 轻量指标行（CPU / 内存 / 温度）：三枚通栏小格，等宽数字防跳版；
+   数据由后端跟随 5s 在线刷新节奏推来，前端只改这三格的文本。 */
+.device-card .dev-metrics {
+  grid-column: 1 / -1; display: flex; gap: 5px; flex-wrap: wrap;
+  padding-top: 6px; border-top: 1px dashed var(--line);
+}
+.device-card .dev-metrics > span {
+  min-width: 0;
+  padding: 2px 5px; border-radius: var(--r-sm);
+  background: var(--surface-3); border: 1px solid var(--line);
+  font: 500 var(--fs-xs)/1.45 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2); text-align: center;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* 内存文本最长（已用/总量），占满剩余宽度；CPU / 温度按内容自适应 */
+.device-card .dev-metrics .m-cpu,
+.device-card .dev-metrics .m-temp { flex: 0 0 auto; }
+.device-card .dev-metrics .m-mem { flex: 1 1 auto; }
+.device-card .dev-metrics .m-temp { color: var(--muted); }
+/* 尚未采到数据（或设备离线）：指标行整体压暗，占位符不抢视觉 */
+.device-card.no-metrics .dev-metrics { opacity: .5; }
 /* 设备卡片上的 ⓘ（查看设备信息）：主操作是「点击卡片勾选」，所以它刻意
    做得小而弱（半透明圆形），悬停才亮；点击必须在 JS 里 stopPropagation，
    否则点一下信息就把设备取消勾选了。 */

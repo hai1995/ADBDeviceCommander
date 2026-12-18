@@ -6,7 +6,8 @@
      2. 副标题点明 GLOBAL；
      3. 设备栏左侧磷光青导能轨 + 渐变表面，与内容面板拉开材质层级；
      4. 折叠窄轨隐藏徽标 / 副标题，保留导能轨作为身份标识；
-     5. DOM 结构不变：设备栏仍是 .main-row 直属、与 .tab-area 平级的常驻栏。 */
+     5. DOM 升级为整体左右布局：设备栏是 .main-row 直属的常驻左栏，与右侧
+        .app-main（含顶栏 + 内容）平级，真正贯穿全高、独立于 tab 体系。 */
 const fs = require("fs");
 const path = require("path");
 const { JSDOM } = require("jsdom");
@@ -78,16 +79,21 @@ console.log("\n[G] 设备栏全局层级：语义标识 + 视觉分层 + DOM 结
      "折叠窄轨隐藏「全局」徽标（窄轨只留铭牌与导能轨）");
 }
 
-// ---- 5) DOM 结构不变：全局常驻栏 ----
+// ---- 5) DOM 结构：整体左右布局，设备栏是贯穿全高的全局常驻栏 ----
 {
   const doc = new JSDOM(html).window.document;
   const row = doc.querySelector(".main-row");
   const kids = Array.from(row.children).map((el) => el.id || el.className);
-  ok(kids.indexOf("device-sidebar") < kids.indexOf("tab-area"),
-     "设备栏仍是 .main-row 直属、位于内容区之前的常驻栏");
-  // 设备栏不在任何 section.tab 内部（否则就真是 tab 内部项了）
-  ok(!doc.querySelector("section.tab #device-sidebar"),
-     "设备栏不属于任何 tab 面板（全局共享）");
+  ok(kids.indexOf("device-sidebar") < kids.indexOf("app-main"),
+     "设备栏与右侧主区平级、位于其前（整体左右布局的常驻左栏）");
+  // 顶栏随右侧主区一起，而非压在设备栏之上——设备栏真正贯穿全高
+  const appMain = doc.querySelector(".app-main");
+  ok(appMain && appMain.contains(doc.querySelector("header.topbar")),
+     "顶栏在右侧主区内（设备栏与顶栏平级，不再从属于 tab 顶栏）");
+  // 设备栏不在任何 section.tab / .app-main 内部（否则就真是某页内部项了）
+  ok(!doc.querySelector("section.tab #device-sidebar") &&
+     !doc.querySelector(".app-main #device-sidebar"),
+     "设备栏不属于任何 tab 面板或右侧主区（全局共享）");
 }
 
 console.log("\n" + "=".repeat(46));

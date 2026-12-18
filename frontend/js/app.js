@@ -300,6 +300,9 @@
 
   let api = null;
   let devices = [];
+  // 设备卡轻量指标（内存/CPU/温度）：serial -> {cpu, mem_used, mem_total, mem_pct, temp}
+  // 由后端 device_metrics 事件按 5s 节奏增量推送，只更新对应卡片的一行，不重建整表。
+  let devMetrics = {};
   let booted = false;
   // 「后端确认 booted」与 booted 不同：booted 还会被 5s 兜底置真（只为先把
   // 按钮放开），不能用来判断启动是否真的完成。启动重试循环只看这个。
@@ -1529,8 +1532,25 @@
     const p = ev.payload || {};
     switch (ev.kind) {
       case "booted": onBooted(p); break;
+      case "device_metrics": {
+        // 后端按 5s 节奏推来的轻量指标：合并进 devMetrics，只刷新对应卡片的
+        // 指标行（不重建整表，不打断 hover / 焦点）。perf 面板独立走 perf_poll，
+        // 这里只管设备卡这一行。
+        const items = p.items || {};
+        Object.keys(items).forEach((serial) => {
+          devMetrics[serial] = items[serial];
+          const n = devCards.get(serial);
+          if (n) updateDeviceMetrics(n);
+        });
+        break;
+      }
       case "devices":
         devices = p.items || [];
+        // 清掉已消失设备的指标，避免它重连后短暂显示过期数字
+        (function () {
+          const alive = new Set(devices.map((d) => d.serial));
+          Object.keys(devMetrics).forEach((s) => { if (!alive.has(s)) delete devMetrics[s]; });
+        })();
         renderDevices(); renderFileDev(); renderPerfDev(); onAbout();
         // 无线设备是「连上/断开」时才出现在列表里的：弹窗开着时同步刷新，
         // 否则用户刚连上却看到「当前没有无线设备」，会以为没成功。
@@ -2256,7 +2276,7 @@
      自动轮询每 5s 一次，旧实现整表 clearOut + 逐个 createElement + 逐个绑
      事件，既无谓打断 hover / 焦点，也让整片节点重排重绘——设备多时、状态
      抖动（offline↔device 漂移）时尤其明显。 */
-  const devCards = new Map();    // serial -> {root, cb, dot, serialEl, metaEl, stateEl}
+  const devCards = new Map();    // serial -> {root, cb, dot, serialEl, metaEl, stateEl, mCpu, mMem, mTemp}
   let devEmptyNode = null;       // 「（无已连接设备）」提示行（复用同一节点）
 
   function buildDeviceCard(d) {
@@ -2271,6 +2291,17 @@
     const meta = document.createElement("div");
     meta.className = "meta";
     info.appendChild(serial); info.appendChild(meta);
+    // 轻量指标行：CPU / 内存 / 温度三个小格。后端按 5s 节奏推 device_metrics，
+    // 只更新这三个 span 的文本，不重建卡片（不打断 hover / 焦点）。
+    const metrics = document.createElement("div");
+    metrics.className = "dev-metrics";
+    const mCpu = document.createElement("span");
+    mCpu.className = "m-cpu"; mCpu.textContent = "CPU --";
+    const mMem = document.createElement("span");
+    mMem.className = "m-mem"; mMem.textContent = "内存 --";
+    const mTemp = document.createElement("span");
+    mTemp.className = "m-temp"; mTemp.textContent = "--℃";
+    metrics.appendChild(mCpu); metrics.appendChild(mMem); metrics.appendChild(mTemp);
     const st = document.createElement("span");
     st.className = "state";
     // ⓘ 设备信息：卡片其余区域是「勾选 / 取消」，这个按钮必须 stopPropagation，
@@ -2285,7 +2316,8 @@
       e.stopPropagation();
       openDeviceInfo(d.serial);
     });
-    card.appendChild(cb); card.appendChild(dot); card.appendChild(info); card.appendChild(infoBtn); card.appendChild(st);
+    card.appendChild(cb); card.appendChild(dot); card.appendChild(info);
+    card.appendChild(infoBtn); card.appendChild(st); card.appendChild(metrics);
     card.addEventListener("click", (e) => {
       // 点在复选框上时，浏览器/ jsdom 会翻转 checked 并触发 change（change
       // 监听已经下发过一次）；click 再冒泡到卡片，若这里不 return 就会
@@ -2296,14 +2328,17 @@
       toggleDevice(d.serial, cb.checked);
     });
     cb.addEventListener("change", () => toggleDevice(d.serial, cb.checked));
-    const node = { root: card, cb, dot, serialEl: serial, metaEl: meta, stateEl: st };
+    const node = { root: card, cb, dot, serialEl: serial, metaEl: meta, stateEl: st,
+                   mCpu, mMem, mTemp };
     node.root._devSerial = d.serial;
     updateDeviceCard(node, d);
+    updateDeviceMetrics(node);
     return node;
   }
 
   function updateDeviceCard(n, d) {
     const root = n.root;
+    n._online = !!d.ok;
     const cls = "device-card"
       + (d.ok ? "" : " off")
       + (d.checked ? " selected" : "");
@@ -2324,6 +2359,33 @@
     const title = (d.ok ? "点击切换勾选" : "该设备当前不可下发命令")
       + " · " + serial;
     if (root.title !== title) root.title = title;
+  }
+
+  // 用 devMetrics[serial] 增量刷新一张卡片的指标行。离线 / 无数据显示占位符，
+  // 不抛异常；只在文本变化时写 DOM，避免 5s 一轮的无谓重排。
+  function fmtPct(v) { return (v === null || v === undefined || !isFinite(v)) ? "--" : Math.round(v) + "%"; }
+  function fmtTemp(v) { return (v === null || v === undefined || !isFinite(v)) ? "--℃" : Math.round(v) + "℃"; }
+  function fmtMem(m) {
+    if (!m || m.mem_used === null || m.mem_used === undefined || !isFinite(m.mem_used)) return "--";
+    // 已用 / 总量（GB，保留 1 位）；总量缺失时只显示已用
+    if (m.mem_total && isFinite(m.mem_total)) {
+      return (m.mem_used / 1024).toFixed(1) + "/" + (m.mem_total / 1024).toFixed(1) + "G";
+    }
+    return Math.round(m.mem_used) + "M";
+  }
+  function updateDeviceMetrics(n) {
+    if (!n || !n.mCpu) return;
+    const serial = n.root && n.root._devSerial;
+    // 离线 / 重连中的卡片不展示旧指标（读到的数字已不代表当前状态），统一占位
+    const m = n._online === false ? null : devMetrics[serial];
+    const cpuText = "CPU " + fmtPct(m && m.cpu);
+    const memText = "内存 " + fmtMem(m);
+    const tempText = fmtTemp(m && m.temp);
+    if (n.mCpu.textContent !== cpuText) n.mCpu.textContent = cpuText;
+    if (n.mMem.textContent !== memText) n.mMem.textContent = memText;
+    if (n.mTemp.textContent !== tempText) n.mTemp.textContent = tempText;
+    const off = !(m && (m.cpu !== null || m.temp !== null || m.mem_used !== null));
+    n.root.classList.toggle("no-metrics", off);
   }
 
   function renderDevices() {
@@ -2361,6 +2423,7 @@
         devCards.set(d.serial, n);
       } else {
         updateDeviceCard(n, d);
+        updateDeviceMetrics(n);
       }
       if (!sameOrder) els.devList.appendChild(n.root);
     });
@@ -7588,9 +7651,34 @@
       if (over > 0) sess.samples.splice(0, over);
     }
     if (typeof snap.seq === "number" && snap.seq > sess.seq) sess.seq = snap.seq;
+    // 性能监控会话中的设备，后端不再单独采卡片指标（省一次 adb shell）；
+    // 这里顺手把 perf 最新一点回填到卡片指标，让左栏数字不空着。
+    if (sess.samples.length > before) {
+      const s = sess.samples[sess.samples.length - 1];
+      if (s) mergePerfSampleToCard(serial, s);
+    }
     if (typeof snap.running === "boolean") sess.running = snap.running;
     if (typeof snap.error === "string") sess.error = snap.error;
     return sess.samples.length > before;
+  }
+
+  /* 把 perf 最新采样点回填到设备卡指标（与 device_metrics 同结构）。
+     只补有值的项，避免 perf 某轮缺字段时把卡片已有数字清成 --。 */
+  function mergePerfSampleToCard(serial, s) {
+    if (!serial || !s) return;
+    const prev = devMetrics[serial] || {};
+    const pick = (v, old) => (v === null || v === undefined || !isFinite(v)) ? old : v;
+    const merged = {
+      cpu: pick(s.cpu, prev.cpu),
+      mem_used: pick(s.mem_used, prev.mem_used),
+      mem_total: pick(s.mem_total, prev.mem_total),
+      temp: pick(s.temp, prev.temp),
+    };
+    merged.mem_pct = (merged.mem_total && merged.mem_used !== null && merged.mem_used !== undefined)
+      ? Math.round(merged.mem_used / merged.mem_total * 1000) / 10 : prev.mem_pct;
+    devMetrics[serial] = merged;
+    const n = devCards.get(serial);
+    if (n) updateDeviceMetrics(n);
   }
 
   /* 兼容两种返回结构：新后端 {sessions:{serial: snap}}；旧结构/测试替身的

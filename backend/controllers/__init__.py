@@ -7,6 +7,7 @@ from .base import WebApiBase
 from .commands import CommandMixin
 from .device import DeviceMixin
 from .deviceinfo import DeviceInfoMixin
+from .devmetrics import DeviceMetricsMixin
 from .file import FileMixin
 from .logcat import LogcatMixin
 from .monkey import MonkeyMixin
@@ -28,6 +29,7 @@ __all__ = [
     "ApkMixin",
     "AppManagerMixin",
     "DeviceInfoMixin",
+    "DeviceMetricsMixin",
     "UpdateMixin",
     "ScreenshotMixin",
     "RecordMixin",

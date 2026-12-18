@@ -1,6 +1,14 @@
 # 修复说明
 
-- **元素审查联动 + 设备栏全局层级（最新一轮，第73轮，用户实测）**：①「点图片右侧，左侧元素树要同步联动」——旧实现点图命中只重绘框，深层折叠节点/搜索隐藏节点在树里根本没有可见行，且从不滚动到可视。新增 `revealUiNodeInTree()`：点图命中后展开全部折叠祖先、必要时清掉隐藏它的搜索过滤、diff 重渲染并把命中行滚动到可视 + 高亮。②「已连接设备是全局的，却看起来像『设备指令』tab 的内部项」——以资深 UI 视角把它从「内容卡」提升为「应用框架层」：头部加「全局」徽标 + GLOBAL 副标题、左缘磷光青导能轨 + 渐变表面分层、折叠态隐藏徽标保留导能轨；DOM 结构不动。新增/扩充前端测试，Chromium 截图确认布局不挤压。详见第 73 轮。
+- **整体左右布局 + 设备卡指标小卡（最新一轮，第75轮，用户想法）**：①把设备栏从
+  内容区里抽离到最外层，程序形成「左：贯穿全高的设备栏 / 右：顶栏 + 各 tab 内容」的
+  整体左右布局，全局性一眼可见（保留 `.main-row` 折叠/铭牌/拖动逻辑零改动）；②设备列表
+  改小卡，底部通栏展示 CPU / 内存 / 温度三枚指标格。指标采集做到低开销：一次 `adb shell`
+  取全三项、命令内无 sleep（CPU 用跨轮差分）、跟随 5s 在线刷新节奏、命名 worker 去重
+  不叠加、跳过 perf 监控中的设备、失败静默降级；前端只改三格文本不重建卡片，离线回落
+  占位符。详见第 75 轮。
+
+- **元素审查联动 + 设备栏全局层级（第73轮，用户实测）**：①「点图片右侧，左侧元素树要同步联动」——旧实现点图命中只重绘框，深层折叠节点/搜索隐藏节点在树里根本没有可见行，且从不滚动到可视。新增 `revealUiNodeInTree()`：点图命中后展开全部折叠祖先、必要时清掉隐藏它的搜索过滤、diff 重渲染并把命中行滚动到可视 + 高亮。②「已连接设备是全局的，却看起来像『设备指令』tab 的内部项」——以资深 UI 视角把它从「内容卡」提升为「应用框架层」：头部加「全局」徽标 + GLOBAL 副标题、左缘磷光青导能轨 + 渐变表面分层、折叠态隐藏徽标保留导能轨；DOM 结构不动。新增/扩充前端测试，Chromium 截图确认布局不挤压。详见第 73 轮。
 
 - **CI 遗留 flaky 用例修复（第72轮）**：复核远程 CI 记录发现 release run
   `49980735759` 失败于 `test_auto_report_once_per_run`，而同一提交的 build run
@@ -12571,3 +12579,66 @@ release run 慢一拍就红。这不是产品缺陷——前端是被动收 `mon
 13. **PowerShell 弯引号注入（中）**：`adb_inject` 统一把 U+2018–U+201B 归一为 ASCII 单引号后再转义，堵住恶意设备序列号提前闭合引号的链路。
 
 验证：ruff 全绿；相关与全量 Python 测试见 CI/本地结果；文档同步 `AUDIT_CHECKLIST.md` / `FIX_NOTES.md`。
+
+---
+
+## 第 75 轮：整体左右布局 + 设备卡指标小卡（布局/功能）
+
+## 一、背景（用户想法）
+
+> ① 将左侧设备列表区大块抽离到最外面，让程序整体形成左右布局，更直观感受到其全局性；
+> ② 列表区改造为小卡，卡片增加内存 / CPU / 温度显示，刷新率与设备在线状态一致即可，
+> 尽可能少消耗车机性能，防止影响其它功能。
+
+## 二、需求 A：整体左右布局
+
+**改造前**：`body > header.topbar`，`body > main.content > div.main-row > (device-sidebar +
+splitter + tab-area)`——设备栏在顶栏之下、tab 之内的同一行，视觉上仍像内容区的一部分。
+
+**改造后**：`body > div.main-row > (device-sidebar + splitter + div.app-main)`，
+`.app-main > (header.topbar + main.content) + > tab-area`。
+
+- 设备栏从窗口最顶端贯穿到最底端，与右侧顶栏同一水平线起始，全局性直观可见；
+- 沿用 `.main-row` 类名承载左侧栏 + 折叠态（`.main-row.sidebar-collapsed`），
+  折叠 / 铭牌 / 分隔条拖动逻辑与既有 CSS 选择器零改动；
+- `layout_resizable` / `device_sidebar_global` 中两条锁定旧层级的断言同步升级为
+  「设备栏与整个右侧主区平级、分隔条位于两者之间」的更强约定。
+
+## 三、需求 B：设备卡指标（低开销设计）
+
+### 后端（新增 `backend/devmetrics.py` + `backend/controllers/devmetrics.py`）
+
+1. **一次 adb shell 取全三项**：`head -1 /proc/stat`（CPU jiffies）+
+   `head -8 /proc/meminfo`（内存）+ `dumpsys battery | grep -i temperature`（温度），
+   分段标记切回；不用 `top`（自身开销大且污染读数）。
+2. **命令内不 sleep**：CPU% 用跨刷新周期差分（5s 间隔天然是采样窗口），省掉设备端 sleep。
+3. **复用 `perf_service` 纯函数**解析（同一口径，避免两套实现漂移）。
+4. **跟随 5s 在线刷新节奏**：`AutoRefreshMixin._auto_loop` 每轮 refresh 后 kick，
+   不另起定时器、不多跑 adb。
+5. **不叠加**：实际采样丢进命名 worker `dev_metrics`，上一轮未结束不启动新的。
+6. **跳过正在 perf 监控的设备**：那一链路本就 1Hz 采同类指标，避免重复开销；
+   前端由 `perfIngestOne` 把最新采样点回填卡片。
+7. **失败静默降级**：单台 3s 超时 / 掉线只让该台保留旧值（无旧值则占位），
+   不 push status 不刷屏；掉线清基线，防重连后差分跨越掉线窗口。
+8. 事件 `device_metrics`：`{items: {serial: {cpu, mem_used, mem_total, mem_pct, temp}}, at}`。
+
+### 前端（`frontend/js/app.js` + `frontend/css/app.css`）
+
+- 设备卡改为 grid 两行小卡：上行勾选 / LED / 序列号+型号 / ⓘ / 状态，
+  下行通栏三枚指标格（CPU / 内存 / 温度）；CPU 与温度按内容自适应宽，内存占满剩余。
+- `device_metrics` 事件只增量改三格文本（文本未变不写 DOM），不重建卡片、不打断 hover/焦点。
+- 离线 / 尚未采到数据：显示 `--` 占位并加 `no-metrics` 弱化；设备从列表消失时清缓存。
+- CSS 全部走主题令牌，深浅主题自适应。
+
+## 四、验证
+
+- 后端：`tests/test_backend_devmetrics.py` 10 用例（脚本分段、解析、CPU 差分、mixin
+  跳过 perf 设备 / 掉线清缓存 / 失败降级 / 事件载荷）；全量 pytest 全绿。
+- 前端：新增 `tests/frontend/device_card_metrics.test.cjs` 19 断言（占位、增量更新不重建、
+  多设备不串台、离线回落占位、CSS 通栏约定）；全量前端 130 文件 0 失败；
+  全量 pytest 2192 passed / 1 skipped。
+- 静态检查：`pyflakes` 退出码 0，`ruff check .` All checks passed。
+- 真实 Chromium 无头截图（1360×768，4 台模拟设备）：设备栏贯穿全高；卡片指标
+  「CPU 24% / 内存 2.8/8.0G / 36℃」完整不截断；离线卡片指标置灰为占位符。
+
+> 说明：本轮（原编号第 74 轮）与远端第 74 轮「增量安全复审」`a86c1d7` 并行推进，已变基到其上并顺延编号为第 75 轮；`backend/controller.py` / `frontend/js/app.js` 自动合并（指标链路与上传竞态/重试快照修复共存）。变基后全量复测：pytest 2205 passed / 1 skipped、前端 130 文件 0 失败、pyflakes 退出码 0、`ruff check .` All checks passed。

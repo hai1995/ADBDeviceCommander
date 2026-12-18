@@ -61,12 +61,15 @@ async function boot() {
   const window = await boot();
   const doc = window.document;
 
-  // 3) DOM 顺序：左面板 → 分隔条 → 右区域
+  // 3) DOM 顺序：左面板 → 分隔条 → 右侧主区（整体左右布局）。
+  //    顶栏已随右侧 .app-main 一起成为 .main-row 的子项，tab-area 在其内部。
   const rowKids = Array.from(doc.querySelector(".main-row").children)
     .map((el) => el.id || el.className);
   ok(rowKids.indexOf("device-sidebar") < rowKids.indexOf("sidebar-splitter")
-     && rowKids.indexOf("sidebar-splitter") < rowKids.indexOf("tab-area"),
-     "设备栏分隔条位于设备栏与内容区之间");
+     && rowKids.indexOf("sidebar-splitter") < rowKids.indexOf("app-main"),
+     "设备栏分隔条位于设备栏与右侧主区之间");
+  ok(doc.querySelector(".app-main").contains(doc.querySelector(".tab-area")),
+     "tab 内容区位于右侧主区内（顶栏与内容同属右栏）");
   const cmdKids = Array.from(doc.querySelector(".cmd-layout").children)
     .map((el) => el.id || el.className);
   ok(cmdKids.indexOf("cmd-panel-left") < cmdKids.indexOf("cmd-splitter"),
