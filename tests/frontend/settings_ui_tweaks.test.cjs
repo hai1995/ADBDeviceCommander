@@ -51,9 +51,14 @@ function ok(cond, name) {
      "旧的「保存目录」短标签在配置页已移除");
   ok(/\.about-row-savedir\s*>\s*span\s*\{[^}]*width:\s*180px/.test(css),
      "长标签有专用加宽规则（110px→180px，避免折行）");
-  // 其它三页的「保存目录」label 不该被这次更名误伤（它们仍是各自页面的字段）。
-  ok((html.match(/<label class="lbl">保存目录<\/label>/g) || []).length === 3,
-     "工具 / Logcat / 文件三页的「保存目录」label 保持不变（共 3 处）");
+  // 保存目录模块已精简：仅工具页保留一处「保存目录」label；Logcat 共享行只留
+  // 缓冲区选择；文件页与 Logcat 页不再重复展示保存目录输入框。
+  ok((html.match(/<label class="lbl">保存目录<\/label>/g) || []).length === 1,
+     "仅工具页保留一处「保存目录」label（文件 / Logcat 页模块已移除）");
+  ok(/<label class="lbl">缓冲区<\/label>/.test(html),
+     "Logcat 共享行保留缓冲区选择");
+  ok(!/id="lc-dir"/.test(html) && !/id="file-dir"/.test(html),
+     "文件 / Logcat 页不再有重复保存目录输入框（lc-dir / file-dir）");
 
   console.log("\n" + "=".repeat(46));
   console.log(`结果：${pass} 通过 / ${fail} 失败`);

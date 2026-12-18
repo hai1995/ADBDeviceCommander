@@ -245,13 +245,10 @@
 
       <!-- ============ Logcat ============ -->
       <section class="tab" data-tab="logcat">
-        <!-- 共享行：保存目录（抓取落盘 / 监控另存都用它）与缓冲区（监控、抓取
-             读取同一份设备日志范围）。缓冲区是两张卡共用的输入，放在卡外，
-             避免「这张卡里的设置那张卡到底用不用」的疑惑。 -->
+        <!-- 共享行：缓冲区（监控、抓取读取同一份设备日志范围）。缓冲区是两张卡
+             共用的输入，放在卡外，避免「这张卡里的设置那张卡到底用不用」的疑惑。
+             保存目录统一在「工具」页 / 「设置 → 配置」维护，这里不再重复展示。 -->
         <div class="savedir-row">
-          <label class="lbl">保存目录</label>
-          <input id="lc-dir" type="text" class="inp grow" placeholder="Logcat 抓取保存目录"
-                 title="此目录与「工具」「文件」页共享，三处实时同步；改目录请到「工具」页点「选择」浏览，或在此直接输入路径">
           <label class="lbl">缓冲区</label>
           <select id="lc-buf" class="inp sel-inp" title="监控与抓取共同读取的日志缓冲区范围">
             <option>main（主日志）</option>
@@ -1040,11 +1037,6 @@
 
       <!-- ============ 文件 ============ -->
       <section class="tab" data-tab="files">
-        <div class="savedir-row">
-          <label class="lbl">保存目录</label>
-          <input id="file-dir" type="text" class="inp grow" placeholder="文件下载保存目录"
-                 title="此目录与「工具」「Logcat」页共享，三处实时同步；改目录请到「工具」页点「选择」浏览，或在此直接输入路径">
-        </div>
         <div class="file-panel">
           <div class="file-bar">
             <span class="file-dev" id="file-dev-now">未选设备</span>

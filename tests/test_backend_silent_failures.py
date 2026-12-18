@@ -44,6 +44,7 @@ EXEMPT = {
     "monkey_state": "仅 shutting_down 时返回 ok=False（关窗中无需打扰）；前端 refreshMonkeyState 检查 !res / res.ok",
     "logcat_pidof": "serial/package 为空时前端自己先拦",
     "perf_list_packages": "前端把失败原因显示在包名计数处",
+    "refresh_device_metrics": "前端概览刷新后调用并检查 res.ok === false，用 pushStatus(warn) 显示原因（shutting_down 静默）",
     "refresh_devices": "前端检查 res.running / adbRes.ok",
     "screenshot_data": "前端显示「预览生成失败」并可重试",
     "screen_params_set": "前端 applyDevScreen 检查 res.ok === false 并用 pushStatus(err) 显示 res.reason",

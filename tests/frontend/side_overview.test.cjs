@@ -153,6 +153,12 @@ const dev = (serial, extra) => Object.assign({
        "用户点刷新 → 立即读取设备概览");
     ok(await waitFor(() => /Android 13/.test(d2.getElementById("side-ov-grid").textContent), 2000, "刷新结果"),
        "手动刷新后概览字段更新");
+    ok(await waitFor(() => t2.calls.some((c) => c.fn === "refresh_device_metrics"
+      && c.args[0] === "A1"), 2000, "同步刷新指标"),
+       "点概览刷新同时触发 refresh_device_metrics，上方设备小卡 CPU/内存/温度同步刷新");
+    const ovIdx = t2.calls.findIndex((c) => c.fn === "device_overview");
+    const metIdx = t2.calls.findIndex((c) => c.fn === "refresh_device_metrics");
+    ok(ovIdx >= 0 && metIdx > ovIdx, "先等概览 shell 结束释放 IO 锁再采指标（避免并发抢锁被跳过）");
   }
 
   console.log("\n[5] 概览已加载后设备事件变化不重复自动 shell（每连接只读一次）");

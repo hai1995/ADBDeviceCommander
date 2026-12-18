@@ -190,9 +190,9 @@ def test_kick_uses_named_worker():
     assert kicked and kicked[0][0] == "dev_metrics"
 
 
-# ---------------------------------------------------------------- 自动采样调度（第82轮）
+# ---------------------------------------------------------------- 自动采样调度（第82轮起，第85轮恢复低频周期）
 def test_kick_waits_stable_window_before_first_shell():
-    """设备刚上线不立刻打 shell：稳定窗口内不启动 worker，窗口过后只启动一次。"""
+    """设备刚上线不立刻打 shell：稳定窗口内不启动 worker，窗口过后启动，随后按周期到点。"""
     api = _make_api([{"serial": "S1", "ok": True}], {"S1": RAW})
     kicked = []
     api.workers = types.SimpleNamespace(spawn=lambda key, fn: kicked.append((key, fn)))
@@ -202,9 +202,9 @@ def test_kick_waits_stable_window_before_first_shell():
     api._dev_metrics_sched["S1"]["since"] = 0.0
     api._kick_dev_metrics()
     assert [k for k, _ in kicked] == ["dev_metrics"]
-    # 同一连接周期内再次 kick：不重复采样（冷却 + sampled 状态）
+    # worker 尚未完成前再次 kick：占位 next_at 挡住，不重复采样
     api._kick_dev_metrics()
-    assert len(kicked) == 1, "稳定后同一连接只自动采样一次，不能每 5s 打 shell"
+    assert len(kicked) == 1, "同一轮未完成前不能每 5s 重复 kick"
 
 
 def test_kick_rearms_after_disconnect_and_skips_offline():
@@ -264,11 +264,57 @@ def test_sample_skips_when_io_lock_busy_and_rearms(monkeypatch):
     lock.release()
     assert calls == [], "拿不到 adb_io_lock 时不能与轮询并发执行 shell"
     assert api._dev_metrics_sched["S1"]["last_try"] == 0.0, "被锁挡住的这一轮应允许下轮重试"
+    assert api._dev_metrics_sched["S1"]["next_at"] == 0.0
     assert not api.bus.events
 
 
-def test_worker_marks_sampled_once_per_connection():
-    """worker 成功完成一轮后写 sampled=True，后续 kick 不再为同一连接打 shell。"""
+def test_failure_backs_off_then_retries_after_cooldown():
+    """采样失败不把 sampled 置 True：按冷却退避，冷却过后自动重试。"""
+    api = _make_api([{"serial": "S1", "ok": True}], {"S1": RAW}, fail_serials=("S1",))
+    kicked = []
+    api.workers = types.SimpleNamespace(spawn=lambda key, fn: kicked.append((key, fn)))
+    api._dev_metrics_sched = {"S1": {"since": 0.0, "sampled": False, "last_try": 0.0}}
+    api._kick_dev_metrics()
+    assert len(kicked) == 1
+    kicked[0][1]()
+    st = api._dev_metrics_sched["S1"]
+    assert st["sampled"] is False
+    assert st["next_at"] > time.monotonic() + 30, "失败后进入冷却窗口"
+    api._kick_dev_metrics()
+    assert len(kicked) == 1, "冷却期内不每 5s 重试打设备"
+    st["next_at"] = 0.0
+    api._kick_dev_metrics()
+    assert len(kicked) == 2, "冷却结束自动重试"
+
+
+def test_refresh_device_metrics_forces_target_and_skips_offline():
+    """手动刷新：跳过稳定窗口只强制单台目标；离线设备直接拒绝且不启动 worker。"""
+    items = [{"serial": "S1", "ok": True}, {"serial": "S2", "ok": True}]
+    api = _make_api(items, {"S1": RAW, "S2": RAW})
+    kicked = []
+    api.workers = types.SimpleNamespace(spawn=lambda key, fn: kicked.append((key, fn)))
+    # S1 刚上线仍在稳定窗口内
+    api._dev_metrics_sched = {
+        "S1": {"since": time.monotonic(), "sampled": False, "last_try": 0.0},
+        "S2": {"since": time.monotonic(), "sampled": False, "last_try": 0.0},
+    }
+    res = api.refresh_device_metrics("S1")
+    assert res["ok"] is True and res["serial"] == "S1"
+    assert len(kicked) == 1 and kicked[0][0] == "dev_metrics"
+    assert api._dev_metrics_pending == {"S1"}, "只强制采目标设备，不顺带打其他设备"
+    kicked[0][1]()
+    payload = api.bus.events[-1][1]
+    assert set(payload["items"]) == {"S1"}
+    assert api.subprocess is not None
+    api.devices = _FakeDevices([{"serial": "S1", "ok": False}])
+    res = api.refresh_device_metrics("S1")
+    assert res["ok"] is False and "不在线" in res["reason"]
+    assert len(kicked) == 1, "离线设备不得启动采样 worker"
+    assert api.refresh_device_metrics("")["ok"] is False
+
+
+def test_worker_schedules_periodic_refresh_after_success():
+    """worker 成功后写 sampled=True 并排下一次周期刷新；未到点不采，到点继续采。"""
     api = _make_api([{"serial": "S1", "ok": True}], {"S1": RAW})
     kicked = []
     api.workers = types.SimpleNamespace(spawn=lambda key, fn: kicked.append((key, fn)))
@@ -276,6 +322,12 @@ def test_worker_marks_sampled_once_per_connection():
     api._kick_dev_metrics()
     assert len(kicked) == 1
     kicked[0][1]()                       # 同步执行 worker
-    assert api._dev_metrics_sched["S1"]["sampled"] is True
+    st = api._dev_metrics_sched["S1"]
+    assert st["sampled"] is True
+    assert st["next_at"] > time.monotonic(), "成功后排下一次周期刷新时间"
     api._kick_dev_metrics()
-    assert len(kicked) == 1, "sampled 后不得自动重采"
+    assert len(kicked) == 1, "周期未到不重复打 shell"
+    # 模拟周期已到（拨回 next_at）
+    st["next_at"] = 0.0
+    api._kick_dev_metrics()
+    assert len(kicked) == 2, "周期到点后继续定时采样，CPU/内存/温度不会停在首次值"

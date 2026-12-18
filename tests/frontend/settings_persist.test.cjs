@@ -142,10 +142,10 @@ const saved = (calls, key) =>
        "触摸圆点按配置取消（覆盖 HTML 默认勾选）");
     ok(doc.getElementById("tool-dir").value === "D:\\shots",
        "保存目录回填到工具页（实际：" + doc.getElementById("tool-dir").value + "）");
-    ok(doc.getElementById("lc-dir").value === "D:\\shots",
-       "保存目录镜像到 Logcat 页");
-    ok(doc.getElementById("file-dir").value === "D:\\shots",
-       "保存目录镜像到文件页");
+    ok(doc.getElementById("config-dir").value === "D:\\shots",
+       "保存目录镜像到设置-配置页");
+    ok(!doc.getElementById("lc-dir") && !doc.getElementById("file-dir"),
+       "Logcat 页 / 文件页不再重复展示保存目录模块");
     // 工具区已改为子 tab，不再有「收起」概念：默认激活「设备截图」子 tab
     ok(!!doc.querySelector('.tool-subtab[data-tool-tab="shot"].active'),
        "工具区默认激活「设备截图」子 tab（不再用 collapsed 收起）");
@@ -312,8 +312,8 @@ const saved = (calls, key) =>
       saved(calls, "save_dir").pop().args[0].save_dir === "D:\\new-shots",
       3000, "save_dir"),
       "改保存目录 → save_dir 落盘（下次启动 default_save_dir 直接用它）");
-    ok(doc.getElementById("lc-dir").value === "D:\\new-shots",
-       "保存目录三处输入实时镜像");
+    ok(doc.getElementById("config-dir").value === "D:\\new-shots",
+       "保存目录两处输入（工具 / 设置-配置）实时镜像");
 
     // 工具区已改为子 tab：不再写 shot_collapsed / scrcpy_collapsed 这类折叠键
     ok(saved(calls, "shot_collapsed").length === 0 &&

@@ -92,8 +92,9 @@ function mkEnv(opts) {
     doc.getElementById("tool-pick").click();
     const set = await waitFor(() => doc.getElementById("tool-dir").value === "D:\\picked", 3000, "路径写回");
     ok(set, "选中路径写回工具页输入框");
-    ok(doc.getElementById("lc-dir").value === "D:\\picked", "同步镜像到 Logcat 页");
-    ok(doc.getElementById("file-dir").value === "D:\\picked", "同步镜像到文件页");
+    ok(!doc.getElementById("lc-dir") && !doc.getElementById("file-dir"),
+       "Logcat / 文件页不再展示重复的保存目录输入框");
+    ok(doc.getElementById("config-dir").value === "D:\\picked", "同步镜像到设置-配置页");
     const saved = calls.filter((c) => c.fn === "save_settings" && c.args[0] && c.args[0].save_dir === "D:\\picked");
     ok(saved.length >= 1, "路径落盘到 save_settings（save_dir=D:\\picked）");
   }

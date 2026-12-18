@@ -95,11 +95,12 @@ async function boot(events) {
   ok(!dlBtn.disabled, "勾选后「下载选中」按钮启用");
   ok(/已选 2/.test(doc.getElementById("file-sel-count").textContent), "计数显示已选 2 项");
 
-  // 设置共享保存目录（从文件页输入框写入，验证其同步到工具页源值并下发）
-  const fileDir = doc.getElementById("file-dir");
-  fileDir.value = "/shared/dir";
-  fileDir.dispatchEvent(new window.Event("input"));
-  ok(doc.getElementById("tool-dir").value === "/shared/dir", "文件页保存目录改动同步到共享源（tool-dir）");
+  // 设置共享保存目录（工具页输入框为可见来源；文件页不再重复展示保存目录模块）
+  const toolDir = doc.getElementById("tool-dir");
+  toolDir.value = "/shared/dir";
+  toolDir.dispatchEvent(new window.Event("input"));
+  ok(toolDir.value === "/shared/dir" && !doc.getElementById("file-dir"),
+     "共享保存目录由工具页设置，文件页无重复输入框");
 
   dlBtn.dispatchEvent(new window.Event("click"));
   const dlCalls = calls.filter((c) => c.fn === "file_download");

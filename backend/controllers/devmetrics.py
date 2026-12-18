@@ -1,14 +1,16 @@
-"""backend.controllers.devmetrics —— 设备卡轻量指标采样（单次稳定后采样 + IO 串行）
+"""backend.controllers.devmetrics —— 设备卡轻量指标采样（稳定后低频定时刷新 + IO 串行）
 
 设计约束见 backend.devmetrics 模块头。这里的编排原则是：
 
-* **不再每 5s 自动打 adb shell**：跟随在线刷新只做一次「是否该采样」的轻量
-  判断；设备上线并稳定 ``_STABLE_BEFORE_SAMPLE_S`` 秒后才采一次，之后不再
-  自动重采（直到重连）。部分车机 adbd 在持续 `adb shell` / `shell + devices`
-  并发下会直接断链，现场现象就是「程序开一会儿设备就掉线，别的程序只跑
-  `adb devices` 能一直在线」。
+* **稳定后低频定时刷新**：设备上线并稳定 ``_STABLE_BEFORE_SAMPLE_S`` 秒后采
+  首次；成功后按 ``_REFRESH_INTERVAL_S`` 周期刷新（CPU 差分需要连续两次采样），
+  失败按 ``_RETRY_COOLDOWN_S`` 退避重试。相比第 82 轮前每 5s 无条件打 shell，
+  频率降一半以上，且不会在失败时每 5s 重试把脆弱车机拖掉。
 * **与轮询 / 命令共用 adb_io_lock**：采样前拿锁，拿不到就跳过本轮，绝不和
   `adb devices` 或其他 shell 并发压在同一条 USB 链路上。
+* **手动刷新走 force**：`refresh_device_metrics(serial)` 立即强制单台采样
+  （用户点侧栏概览刷新时同步更新设备卡的 CPU / 内存 / 温度），仍走同一把锁
+  与命名 worker，不绕过串行约束。
 * **一次 shell 一台**：每台设备只发一条 `adb shell`（脚本一次取全三项）。
 * **不叠加**：实际采样丢进命名 worker `dev_metrics`，上一轮没结束就不启动
   新的（Workers.spawn 同名去重），adb 卡顿时不会堆积一串采样线程。
@@ -28,8 +30,11 @@ _SHELL_TIMEOUT_S = 3.0
 # 设备上线后先稳定这么久再打第一条 adb shell（秒）：覆盖插入 / adb 重启 /
 # USB 重枚举后的脆弱窗口，避免设备刚回来就被指标查询再次拖掉。
 _STABLE_BEFORE_SAMPLE_S = 20.0
-# 失败后的冷却（秒）：本轮自动采样失败（超时/掉线）不再每 5s 重试打设备，
-# 等用户手动刷新或重连后再补；成功则本连接周期内不再自动采样。
+# 首次采样成功后的定时刷新间隔（秒）：保持 CPU / 内存 / 温度持续更新，
+# 同时低于旧版 5s 无条件 shell 的频率，且受 adb_io_lock 串行保护。
+_REFRESH_INTERVAL_S = 10.0
+# 失败后的冷却（秒）：本轮采样失败（超时/掉线）退避重试，不在 5s 轮询里
+# 连续重打脆弱设备；冷却结束后自动恢复尝试（成功过则恢复周期刷新）。
 _RETRY_COOLDOWN_S = 60.0
 # 拿 adb_io_lock 的等待上限（秒）：轮询只占锁 0.1s 左右，等不到说明有
 # 命令 / 文件 / 截图等更长操作在跑，指标只是装饰，直接跳过本轮。
@@ -40,10 +45,35 @@ _LOCK_BUSY = object()
 
 
 class DeviceMetricsMixin:
-    """设备卡指标：稳定后采样一次 + IO 串行 + 事件广播。"""
+    """设备卡指标：稳定后低频周期采样 + IO 串行 + 事件广播。"""
 
-    def _kick_dev_metrics(self, force=False):
-        """每轮在线刷新后调用；只在设备稳定后 kick 一次，绝不每 5s 打 shell。"""
+    def refresh_device_metrics(self, serial=None):
+        """手动触发单台设备的指标采样（侧栏概览刷新时同步更新上方设备卡）。
+
+        只把调度时间拨到当前并复用自动采样同一套 worker / adb_io_lock，不绕过
+        串行约束、不额外开线程；采样完成后通过 device_metrics 事件广播，前端
+        只更新对应卡片的三格文本。
+        """
+        if self.state.shutting_down:
+            return {"ok": False, "reason": "shutting_down"}
+        s = (serial or "").strip()
+        if not s:
+            return {"ok": False, "reason": "请先选择设备"}
+        try:
+            items = self.devices.get_items()
+        except Exception:  # noqa: BLE001  设备快照读不到按设备不在线处理
+            items = []
+        if not any((d.get("serial") or "").strip() == s and d.get("ok") for d in items):
+            return {"ok": False, "reason": "设备不在线"}
+        self._kick_dev_metrics(force=True, only=s)
+        return {"ok": True, "serial": s}
+
+    def _kick_dev_metrics(self, force=False, only=None):
+        """每轮在线刷新后调用；只做轻量「是否到点」判断，到点才 spawn 采样 worker。
+
+        force=True（手动刷新）跳过稳定窗口 / 冷却立即采指定设备；only 为单个
+        serial 或 serial 集合，限制本次只处理该设备。
+        """
         if self.state.shutting_down:
             return
         try:
@@ -78,24 +108,39 @@ class DeviceMetricsMixin:
                 sched.pop(serial, None)
         for serial in online:
             if serial not in sched:
-                sched[serial] = {"since": now, "sampled": False, "last_try": 0.0}
+                sched[serial] = {"since": now, "sampled": False, "last_try": 0.0,
+                                 "next_at": 0.0}
+
+        only_set = None
+        if only is not None:
+            if isinstance(only, str):
+                only_set = {only.strip()} if only.strip() else set()
+            else:
+                only_set = {str(x).strip() for x in only if str(x).strip()}
+        busy = self._perf_busy_serials()
 
         due = []
         for serial in online:
+            if only_set is not None and serial not in only_set:
+                continue
+            if serial in busy:
+                continue
             st = sched[serial]
             if not force:
-                if st.get("sampled"):
+                # 非强制：到点（next_at）才采；首次还要等稳定窗口
+                if now < float(st.get("next_at") or 0.0):
                     continue
-                if now - float(st.get("since", now)) < _STABLE_BEFORE_SAMPLE_S:
-                    continue
-                last_try = float(st.get("last_try") or 0.0)
-                if last_try and now - last_try < _RETRY_COOLDOWN_S:
+                if not st.get("sampled") and \
+                        now - float(st.get("since", now)) < _STABLE_BEFORE_SAMPLE_S:
                     continue
             due.append(serial)
         if not due:
             return
         for serial in due:
             sched[serial]["last_try"] = now
+            # 先占位到冷却时间，防止 worker 未完成时下轮 5s 又把它当到点重复 kick；
+            # 成功后 worker 会改写为 now + _REFRESH_INTERVAL_S。
+            sched[serial]["next_at"] = now + _RETRY_COOLDOWN_S
 
         pend = getattr(self, "_dev_metrics_pending", None)
         if not isinstance(pend, set):
@@ -156,6 +201,7 @@ class DeviceMetricsMixin:
         busy = self._perf_busy_serials()
         fresh = {}
         attempted = set()
+        ok_serials = set()
         lock_busy = set()
         for d in online:
             serial = (d.get("serial") or "").strip()
@@ -180,6 +226,7 @@ class DeviceMetricsMixin:
             if snap.get("stat") is not None:
                 prev[serial] = snap["stat"]
             fresh[serial] = metrics
+            ok_serials.add(serial)
 
         # 清掉已掉线设备的基线与缓存（防重连后差分跨越掉线窗口）；仍在线但本轮
         # 未采样的设备保留旧缓存，不清空。
@@ -191,19 +238,27 @@ class DeviceMetricsMixin:
             if gone not in online_serials:
                 cache.pop(gone, None)
 
-        # 调度状态回写：本连接采样过一次（无论成败）就不再自动重复，避免失败时
-        # 每 5s 重试把脆弱设备拖掉；被锁挡住的把它当作「本轮未执行」，下轮再试。
+        # 调度状态回写：成功 → 记录 sampled 并排下一次周期刷新；失败 → 退避到
+        # 冷却之后（保留 sampled 语义：成功过则冷却结束恢复周期刷新）。被锁挡住
+        # 的当作「本轮未执行」，清空到点时间让下轮 5s 轮询可再试。
+        now2 = time.monotonic()
         sched = getattr(self, "_dev_metrics_sched", None)
         if isinstance(sched, dict):
             for serial in attempted:
                 st = sched.get(serial)
-                if isinstance(st, dict):
+                if not isinstance(st, dict):
+                    continue
+                st["last_try"] = now2
+                if serial in ok_serials:
                     st["sampled"] = True
-                    st["last_try"] = time.monotonic()
+                    st["next_at"] = now2 + _REFRESH_INTERVAL_S
+                else:
+                    st["next_at"] = now2 + _RETRY_COOLDOWN_S
             for serial in lock_busy:
                 st = sched.get(serial)
                 if isinstance(st, dict):
                     st["last_try"] = 0.0
+                    st["next_at"] = 0.0
 
         self._dev_metrics_cache = dict(cache)
         self._dev_metrics_cache.update(fresh)

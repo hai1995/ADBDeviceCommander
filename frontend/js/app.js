@@ -72,7 +72,6 @@
     lcCapZipstop: $("lc-cap-zipstop"),
     lcCapStart: $("lc-cap-start"), lcCapStop: $("lc-cap-stop"),
     lcCapStatus: $("lc-cap-status"), lcCapLevels: $("lc-cap-levels"),
-    lcDir: $("lc-dir"),
     // tools
     toolDir: $("tool-dir"), toolOpen: $("tool-open"), toolPick: $("tool-pick"),
     toolShot: $("tool-shot"), shotClipboard: $("shot-clipboard"),
@@ -204,7 +203,6 @@
     fileTouch: $("file-touch"), fileUpload: $("file-upload"),
     fileUploadBtn: $("file-upload-btn"),
     fileBody: $("file-body"),
-    fileDir: $("file-dir"),
     fileSelAll: $("file-sel-all"), fileBatchDl: $("file-batch-dl"),
     fileBatchDel: $("file-batch-del"), fileSelCount: $("file-sel-count"),
     fileTableWrap: $("file-table-wrap"), fileDropOverlay: $("file-drop-overlay"),
@@ -309,7 +307,7 @@
   let api = null;
   let devices = [];
   // 设备卡轻量指标（内存/CPU/温度）：serial -> {cpu, mem_used, mem_total, mem_pct, temp}
-  // 由后端 device_metrics 事件按 5s 节奏增量推送，只更新对应卡片的一行，不重建整表。
+  // 由后端 device_metrics 事件按 10s 周期增量推送，只更新对应卡片的一行，不重建整表。
   let devMetrics = {};
   // 单设备侧栏概览缓存：避免 devices 事件频繁触发重复 adb；换设备 / 过期 /
   // 手动刷新才重新读取。请求带递增序号，丢弃乱序返回。
@@ -1551,7 +1549,7 @@
     switch (ev.kind) {
       case "booted": onBooted(p); break;
       case "device_metrics": {
-        // 后端按 5s 节奏推来的轻量指标：合并进 devMetrics，只刷新对应卡片的
+        // 后端按 10s 周期推来的轻量指标：合并进 devMetrics，只刷新对应卡片的
         // 指标行（不重建整表，不打断 hover / 焦点）。perf 面板独立走 perf_poll，
         // 这里只管设备卡这一行。
         const items = p.items || {};
@@ -2374,7 +2372,7 @@
     const meta = document.createElement("div");
     meta.className = "meta";
     info.appendChild(serial); info.appendChild(meta);
-    // 轻量指标行：CPU / 内存 / 温度三个小格。后端按 5s 节奏推 device_metrics，
+    // 轻量指标行：CPU / 内存 / 温度三个小格。后端按 10s 周期推 device_metrics，
     // 只更新这三个 span 的文本，不重建卡片（不打断 hover / 焦点）。
     const metrics = document.createElement("div");
     metrics.className = "dev-metrics";
@@ -2778,7 +2776,22 @@
       els.sideOvRefresh.addEventListener("click", () => {
         const single = sideOverviewDevice();
         if (!single || !single.ok) return;
-        loadSideOverview(single.serial, true);
+        // 概览读取走一条较重的 shell（device_info）；先等它结束释放 adb_io_lock，
+        // 再强制刷新同一台设备的轻量指标（CPU / 内存 / 温度），避免两路 shell
+        // 抢锁被当作忙碌跳过，同时让上方设备小卡与下方概览同步更新。
+        const refreshMetrics = () => {
+          const cur = liveApi();
+          if (cur && typeof cur.refresh_device_metrics === "function") {
+            callApi(liveApi().refresh_device_metrics(single.serial)).then((res) => {
+              if (res && res.ok === false && res.reason !== "shutting_down") {
+                pushStatus("warn", "⚠ 设备指标刷新失败：" + (res.reason || "未知原因"));
+              }
+            });
+          }
+        };
+        const p = loadSideOverview(single.serial, true);
+        if (p && typeof p.then === "function") p.then(refreshMetrics, refreshMetrics);
+        else refreshMetrics();
       });
     }
     els.sideOverview.addEventListener("click", (e) => {
@@ -12781,12 +12794,12 @@
         setRecRunning(false);
       });
     }
-    // 保存目录（工具 / Logcat / 文件 / 设置-配置 四处输入共享）：任一输入实时镜像到其余，
+    // 保存目录（工具 / 设置-配置 两处输入共享）：任一输入实时镜像到另一处，
     // 失焦/回车时写入 settings.json（下次启动 default_save_dir 直接用它）。
-    [els.toolDir, els.lcDir, els.fileDir, els.configDir].forEach((el) => {
+    [els.toolDir, els.configDir].filter(Boolean).forEach((el) => {
       el.addEventListener("input", () => {
         const v = el.value;
-        [els.toolDir, els.lcDir, els.fileDir, els.configDir].forEach((o) => {
+        [els.toolDir, els.configDir].forEach((o) => {
           if (o && o !== el && o.value !== v) o.value = v;
         });
       });
@@ -13294,9 +13307,10 @@
     };
     return (els.lcBuf && fallback[els.lcBuf.value]) || ["main"];
   }
-  // 保存目录四处输入（工具 / Logcat / 文件 / 设置-配置）共享同一值：其一变更即同步其余。
+  // 保存目录两处输入（工具 / 设置-配置）共享同一值：其一变更即同步其余。
+  // 文件页与 Logcat 页不再重复展示保存目录模块，统一复用这里的全局目录。
   function setSaveDirInputs(value) {
-    [els.toolDir, els.lcDir, els.fileDir, els.configDir].forEach((el) => {
+    [els.toolDir, els.configDir].forEach((el) => {
       if (el && el.value !== value) el.value = value;
     });
   }

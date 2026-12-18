@@ -10,7 +10,7 @@
  *   [1] 用户取消 → 静默（不打扰），输入框不变
  *   [2] 打不开（unsupported）→ 必须给一句话，别让人以为按钮坏了
  *   [3] 点击期间按钮禁用（连点会叠出好几个对话框），结束后恢复
- *   [4] 三个入口（Logcat / 工具区 / 文件页）行为一致
+ *   [4] 两个入口（工具区 / 设置-配置）行为一致
  */
 const fs = require("fs");
 const path = require("path");
@@ -102,9 +102,9 @@ const watchdog = setTimeout(() => {
   console.log("[0] 选中路径 → 写输入框 + 落盘");
   {
     const { doc, calls } = await boot({ pick: "ok" });
-    const input = doc.getElementById("file-dir");
+    const input = doc.getElementById("tool-dir");
     input.value = "D:\\old";
-    clickEl(doc, doc.getElementById("file-pick"));
+    clickEl(doc, doc.getElementById("tool-pick"));
     await waitFor(() => input.value === "D:\\shots", 3000, "路径写入");
     ok(input.value === "D:\\shots", "输入框被替换为选中目录（实得 " + input.value + "）");
     const pick = callsOf(calls, "select_save_dir");
@@ -117,10 +117,10 @@ const watchdog = setTimeout(() => {
   console.log("\n[1] 用户取消 → 静默，不打扰");
   {
     const { doc } = await boot({ pick: "cancelled" });
-    const input = doc.getElementById("file-dir");
+    const input = doc.getElementById("tool-dir");
     input.value = "D:\\old";
     const before = statusText(doc);
-    clickEl(doc, doc.getElementById("file-pick"));
+    clickEl(doc, doc.getElementById("tool-pick"));
     await sleep(120);
     ok(input.value === "D:\\old", "取消不改输入框");
     ok(statusText(doc) === before, "取消不往状态栏写东西（实得：" + statusText(doc).slice(0, 40) + "）");
@@ -129,7 +129,7 @@ const watchdog = setTimeout(() => {
   console.log("\n[2] 打不开 → 必须说一句（否则就是「点了没反应」）");
   {
     const { doc } = await boot({ pick: "unsupported" });
-    clickEl(doc, doc.getElementById("file-pick"));
+    clickEl(doc, doc.getElementById("tool-pick"));
     await waitFor(() => statusText(doc).indexOf("无法弹出") >= 0, 3000, "提示落地");
     ok(statusText(doc).indexOf("无法弹出") >= 0,
        "状态栏提示环境不支持（实得：" + statusText(doc).slice(0, 60) + "）");
@@ -141,7 +141,7 @@ const watchdog = setTimeout(() => {
     let release;
     const gate = new Promise((r) => { release = r; });
     const { doc } = await boot({ pick: "ok", gate });
-    const btn = doc.getElementById("file-pick");
+    const btn = doc.getElementById("tool-pick");
     ok(btn.disabled === false, "初始可用");
     clickEl(doc, btn);
     await sleep(60);
@@ -149,13 +149,17 @@ const watchdog = setTimeout(() => {
     release();
     await waitFor(() => btn.disabled === false, 3000, "按钮恢复");
     ok(btn.disabled === false, "完成后恢复可用");
-    ok(doc.getElementById("file-dir").value === "D:\\shots", "路径仍然写入");
+    ok(doc.getElementById("tool-dir").value === "D:\\shots", "路径仍然写入");
   }
 
-  console.log("\n[4] 三个入口行为一致");
+  console.log("\n[4] 两个入口行为一致");
   {
-    for (const [btnId, inputId] of [["lc-pick", "lc-dir"], ["tool-pick", "tool-dir"],
-                                    ["file-pick", "file-dir"]]) {
+    const first = await boot({ pick: "ok" });
+    ok(!first.doc.getElementById("lc-dir") && !first.doc.getElementById("file-dir")
+      && !first.doc.getElementById("lc-pick") && !first.doc.getElementById("file-pick"),
+       "Logcat / 文件页不再有重复的保存目录输入与选择入口");
+    for (const [btnId, inputId] of [["tool-pick", "tool-dir"],
+                                    ["config-dir-pick", "config-dir"]]) {
       const { doc } = await boot({ pick: "ok" });
       clickEl(doc, doc.getElementById(btnId));
       const input = doc.getElementById(inputId);
