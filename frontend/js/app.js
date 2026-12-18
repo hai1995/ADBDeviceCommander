@@ -26,6 +26,8 @@
     btnRun: $("btn-run"), btnStop: $("btn-stop"),
     btnClearStatus: $("btn-clear-status"), btnClearConsole: $("btn-clear-console"),
     devCount: $("dev-count"), devCountUnit: $("dev-count-unit"), devList: $("device-list"),
+    sideOverview: $("side-overview"), sideOvGrid: $("side-ov-grid"),
+    sideOvSerial: $("side-ov-serial"), sideOvRefresh: $("side-ov-refresh"),
     cmdGroups: $("cmd-groups"),
     cmdFilter: $("cmd-filter"), cmdTags: $("cmd-tags"),
     cmdCount: $("cmd-count"), btnCmdClear: $("btn-cmd-clear"),
@@ -303,6 +305,12 @@
   // 设备卡轻量指标（内存/CPU/温度）：serial -> {cpu, mem_used, mem_total, mem_pct, temp}
   // 由后端 device_metrics 事件按 5s 节奏增量推送，只更新对应卡片的一行，不重建整表。
   let devMetrics = {};
+  // 单设备侧栏概览缓存：避免 devices 事件频繁触发重复 adb；换设备 / 过期 /
+  // 手动刷新才重新读取。请求带递增序号，丢弃乱序返回。
+  let sideOv = { serial: "", info: null, error: "", at: 0, errorAt: 0,
+                 loading: false, req: 0 };
+  const SIDE_OV_TTL_MS = 60000;
+  const SIDE_OV_ERROR_RETRY_MS = 15000;
   let booted = false;
   // 「后端确认 booted」与 booted 不同：booted 还会被 5s 兜底置真（只为先把
   // 按钮放开），不能用来判断启动是否真的完成。启动重试循环只看这个。
@@ -2458,6 +2466,8 @@
       }
     }
     syncToolButtons();
+    // 单设备侧栏概览：仅当列表恰好 1 台设备时展示（多设备/空列表保持原滚动布局）
+    syncSideOverview();
     // 元素审查设备下拉：跟随受控设备变化，保持当前选择（若仍有效）
     syncUiSerial();
     // 抓取开始按钮：不在抓取中且至少有一个受控设备时可点（与监控按钮解耦）
@@ -2467,6 +2477,218 @@
   async function toggleDevice(serial, on) {
     const res = await callApi(api.toggle_device(serial, on));
     if (res && res.ok === false) pushStatus("warn", "⚠ 设备不可操作：" + serial);
+  }
+
+  /* ---------------- 单设备侧栏：设备概览 + 快捷操作 ---------------- */
+  function sideOverviewDevice() {
+    return devices.length === 1 ? devices[0] : null;
+  }
+
+  function ovKbText(kb) {
+    const n = Number(kb) || 0;
+    if (n <= 0) return "0 MB";
+    if (n >= 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + " GB";
+    if (n >= 1024) return Math.round(n / 1024) + " MB";
+    return Math.round(n) + " KB";
+  }
+
+  function fmtOvAndroid(info) {
+    if (!info) return "—";
+    const rel = String(info["ro.build.version.release"] || "").trim();
+    const sdk = String(info["ro.build.version.sdk"] || "").trim();
+    return [rel ? "Android " + rel : "", sdk ? "SDK " + sdk : ""]
+      .filter(Boolean).join(" · ") || "—";
+  }
+
+  function fmtOvResolution(info) {
+    if (!info) return "—";
+    const res = String(info.resolution_override || info.resolution || "").trim();
+    const den = String(info.density || "").trim();
+    return [res, den ? den + " dpi" : ""].filter(Boolean).join(" · ") || "—";
+  }
+
+  function fmtOvBattery(info) {
+    if (!info) return "—";
+    const map = { "2": "充电中", "3": "放电中", "4": "未充电", "5": "已充满" };
+    const lv = info.battery_level === null || info.battery_level === undefined
+      ? "" : String(info.battery_level).trim();
+    const st = map[String(info.battery_status || "").trim()] || "";
+    return [lv !== "" ? lv + "%" : "", st].filter(Boolean).join(" · ") || "—";
+  }
+
+  function fmtOvStorage(info) {
+    if (!info) return "—";
+    const total = Number(info.storage_total_kb) || 0;
+    const used = Number(info.storage_used_kb) || 0;
+    if (total <= 0) return "—";
+    return ovKbText(used) + " / " + ovKbText(total);
+  }
+
+  function renderSideOverview() {
+    const single = sideOverviewDevice();
+    if (!single || !els.sideOverview || !els.sideOvGrid) return;
+    if (els.sideOvSerial) {
+      els.sideOvSerial.textContent = single.model || single.serial || "";
+      els.sideOvSerial.title = single.serial || "";
+    }
+    const info = sideOv.info;
+    const loading = sideOv.loading && !info;
+    const ph = loading ? "读取中…" : "—";
+    const rows = [
+      ["系统", info ? fmtOvAndroid(info) : ph],
+      ["分辨率", info ? fmtOvResolution(info) : ph],
+      ["架构", info ? (String(info["ro.product.cpu.abi"] || "").trim() || "—") : ph],
+      ["电量", info ? fmtOvBattery(info) : ph],
+      ["存储", info ? fmtOvStorage(info) : ph],
+      ["连接", single.ok ? (String(single.serial || "").indexOf(":") >= 0
+        ? "无线 ADB" : "USB") : "离线"],
+    ];
+    els.sideOvGrid.classList.toggle("is-loading", loading);
+    // 全部用 textContent 写设备回传值，避免不可信型号/属性造成 HTML 注入。
+    els.sideOvGrid.textContent = "";
+    rows.forEach(([k, v]) => {
+      const item = document.createElement("div");
+      item.className = "side-ov-item" + (loading ? " is-loading" : "");
+      const kk = document.createElement("span");
+      kk.className = "side-ov-k"; kk.textContent = k;
+      const vv = document.createElement("span");
+      vv.className = "side-ov-v"; vv.textContent = v; vv.title = v;
+      item.appendChild(kk); item.appendChild(vv);
+      els.sideOvGrid.appendChild(item);
+    });
+    if (sideOv.error && !sideOv.loading) {
+      const err = document.createElement("div");
+      err.className = "side-ov-err";
+      err.textContent = "概览读取失败：" + sideOv.error;
+      els.sideOvGrid.appendChild(err);
+    }
+    if (els.sideOvRefresh) {
+      els.sideOvRefresh.disabled = !single.ok || sideOv.loading;
+      markBtnBusy(els.sideOvRefresh, sideOv.loading);
+    }
+    // 快捷操作按钮按设备在线 / 勾选状态禁用；无线/概览刷新不依赖勾选。
+    const btns = els.sideOverview.querySelectorAll("[data-side-act]");
+    btns.forEach((b) => {
+      const act = b.dataset.sideAct;
+      let disabled = false;
+      let hint = "";
+      if (act === "info") {
+        disabled = !single.ok;
+        hint = disabled ? "设备离线，无法读取设备信息" : "查看设备详细信息（型号 / 系统 / 分辨率等）";
+      } else if (act === "wifi") {
+        hint = "无线调试（Wi-Fi ADB）";
+      } else if (!single.ok) {
+        disabled = true; hint = "设备当前离线，无法执行该操作";
+      } else if (!single.checked) {
+        disabled = true; hint = "请先在左侧勾选该设备";
+      } else if (act === "shot") {
+        hint = "立即对当前设备截图";
+      } else if (act === "rec") {
+        hint = "打开设备录屏页";
+      } else if (act === "files") {
+        hint = "打开文件管理页";
+      } else if (act === "logcat") {
+        hint = "打开 Logcat 页";
+      }
+      b.disabled = disabled;
+      b.title = hint;
+    });
+  }
+
+  async function loadSideOverview(serial, force) {
+    if (!serial) return;
+    if (!api || typeof api.device_overview !== "function") {
+      // 旧后端 / 测试桩未提供该接口：保留占位，不反复重试，也不抛异常。
+      sideOv.info = {};
+      sideOv.at = Date.now();
+      sideOv.loading = false;
+      renderSideOverview();
+      return;
+    }
+    if (force) { sideOv.req += 1; sideOv.info = null; sideOv.at = 0; }
+    const req = ++sideOv.req;
+    sideOv.serial = serial;
+    sideOv.loading = true;
+    sideOv.error = "";
+    renderSideOverview();
+    let promise;
+    try {
+      promise = api.device_overview(serial);
+    } catch (e) {
+      sideOv.loading = false;
+      sideOv.error = (e && e.message) || "读取设备概览失败";
+      sideOv.errorAt = Date.now();
+      renderSideOverview();
+      return;
+    }
+    const res = await callApi(promise, 25);
+    if (req !== sideOv.req || sideOv.serial !== serial) return;
+    sideOv.loading = false;
+    if (res && res.ok !== false) {
+      sideOv.info = (res.info && typeof res.info === "object") ? res.info : {};
+      sideOv.at = Date.now();
+      sideOv.error = "";
+    } else {
+      sideOv.error = (res && res.reason) ? String(res.reason) : "读取设备概览失败";
+      sideOv.errorAt = Date.now();
+    }
+    renderSideOverview();
+  }
+
+  function syncSideOverview() {
+    const single = sideOverviewDevice();
+    if (els.deviceSidebar) els.deviceSidebar.classList.toggle("is-single", !!single);
+    if (!single) {
+      sideOv.req += 1;
+      sideOv.loading = false;
+      return;
+    }
+    if (sideOv.serial !== single.serial) {
+      sideOv = { serial: single.serial, info: null, error: "", at: 0,
+                 errorAt: 0, loading: false, req: sideOv.req + 1 };
+    }
+    renderSideOverview();
+    if (!single.ok) return;
+    const stale = !sideOv.info || (Date.now() - sideOv.at > SIDE_OV_TTL_MS);
+    const cooling = sideOv.errorAt && (Date.now() - sideOv.errorAt < SIDE_OV_ERROR_RETRY_MS);
+    if (!sideOv.loading && stale && !cooling) {
+      loadSideOverview(single.serial, false);
+    }
+  }
+
+  function bindSideOverview() {
+    if (!els.sideOverview) return;
+    if (els.sideOvRefresh) {
+      els.sideOvRefresh.addEventListener("click", () => {
+        const single = sideOverviewDevice();
+        if (!single || !single.ok) return;
+        loadSideOverview(single.serial, true);
+      });
+    }
+    els.sideOverview.addEventListener("click", (e) => {
+      const btn = e.target && e.target.closest ? e.target.closest("[data-side-act]") : null;
+      if (!btn || btn.disabled) return;
+      const single = sideOverviewDevice();
+      if (!single) return;
+      const act = btn.dataset.sideAct;
+      if (act === "shot") {
+        switchMainTab("tools");
+        switchToolTab("shot");
+        if (els.toolShot && !els.toolShot.disabled) els.toolShot.click();
+        else pushStatus("info", "截图任务正在进行中，请稍候");
+      } else if (act === "rec") {
+        switchMainTab("tools");
+        switchToolTab("rec");
+      } else if (act === "files") {
+        switchMainTab("files");
+      } else if (act === "logcat") {
+        switchMainTab("logcat");
+      } else if (act === "info") {
+        openDeviceInfo(single.serial);
+      } else if (act === "wifi") {
+        wifiOpen();
+      }
+    });
   }
 
   /* ---------------- 指令区（含筛选 + 标签过滤） ----------------
@@ -12685,6 +12907,7 @@
     // 指令台分隔条由 bindWorkspace 按工作区各绑一份（含默认工作区），这里不再
     // 重复绑定——多绑一份会在拖动时写两次宽度、并在 _splitters 里留下重复记录。
     bindSplitter(els.sidebarSplitter, els.deviceSidebar, 200, 480);
+    bindSideOverview();
     // 设备栏收起 / 展开：状态落盘 sidebar_collapsed，重启后由 applyBootSettings 恢复
     if (els.sidebarCollapseBtn) {
       els.sidebarCollapseBtn.addEventListener("click", () => {

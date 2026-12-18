@@ -46,6 +46,35 @@ class DeviceInfoMixin:
                 "props": devinfo.all_props(r.stdout or ""),
                 "text": devinfo.as_text(info)}
 
+    def device_overview(self, serial):
+        """侧栏「设备概览」精简接口：复用 device_info 的同一次解析，但只返回
+        侧栏展示需要的少量字段，避免把全量 getprop（几十项）和文本摘要经桥接
+        传给前端。失败原因与 device_info 保持一致。"""
+        full = self.device_info(serial)
+        if not full.get("ok"):
+            return full
+        info = full.get("info") or {}
+        keys = (
+            "ro.product.model",
+            "ro.build.version.release",
+            "ro.build.version.sdk",
+            "ro.product.cpu.abi",
+            "resolution",
+            "resolution_override",
+            "density",
+            "battery_level",
+            "battery_status",
+            "battery_temp",
+            "storage_total_kb",
+            "storage_used_kb",
+            "storage_avail_kb",
+        )
+        return {
+            "ok": True,
+            "serial": full.get("serial", serial),
+            "info": {k: info.get(k, "") for k in keys},
+        }
+
     def _screen_target(self, serial):
         """屏幕参数作用的目标设备：指定优先，否则第一台受控设备。"""
         target = (serial or "").strip()

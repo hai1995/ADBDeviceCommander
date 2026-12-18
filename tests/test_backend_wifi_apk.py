@@ -505,6 +505,26 @@ def test_device_info_requires_serial(api):
     assert api.device_info("")["ok"] is False
 
 
+def test_device_overview_returns_compact_fields_only(api, monkeypatch):
+    """单设备侧栏概览：复用 device_info 的解析，但只回传精简字段，不带全量 props。"""
+    _patch_run(monkeypatch, lambda cmd, **kw: _R(_INFO_RAW))
+    res = api.device_overview("A1")
+    assert res["ok"] is True
+    assert res["serial"] == "A1"
+    info = res["info"]
+    assert info["ro.product.model"] == "MI 11"
+    assert info["ro.build.version.release"] == "13"
+    assert info["resolution"] == "1080x2400"
+    assert info["battery_level"] == "66"
+    assert info["storage_total_kb"] == 1000
+    assert "props" not in res, "概览接口不应把全量 getprop 传给前端"
+    assert "rows" not in res and "text" not in res
+
+
+def test_device_overview_forwards_failure(api):
+    assert api.device_overview("")["ok"] is False
+
+
 def test_device_info_reports_adb_failure(api, monkeypatch):
     _patch_run(monkeypatch, lambda cmd, **kw: _R("", "error: device 'A1' not found", 1))
     res = api.device_info("A1")

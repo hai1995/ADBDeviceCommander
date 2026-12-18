@@ -3653,3 +3653,93 @@ body.tool-sorting, body.tool-sorting * {
   .btn:hover:not(:disabled), .tab-btn:hover, .tool-subtab:hover,
   .cmd-chip:hover, .wifi-chip:hover, .device-card:hover { transform: none !important; translate: none !important; }
 }
+
+/* ================================================================
+   单设备侧栏概览（#side-overview）
+   多设备时设备列表占满侧栏并滚动；恰好 1 台设备时列表自适应高度，
+   下方留白由「设备概览 + 快捷操作」填充，避免大块空白。
+   ================================================================ */
+.side-overview {
+  display: none;
+  flex: 1; min-height: 0; overflow: auto;
+  padding: 10px 10px 12px;
+  gap: 10px;
+  border-top: 1px solid var(--line);
+  background: linear-gradient(180deg, rgba(52, 224, 234, .035), transparent 130px);
+}
+.device-sidebar.is-single .device-list {
+  flex: 0 0 auto; overflow: visible; min-height: 0; padding-bottom: 8px;
+}
+.device-sidebar.is-single .side-overview {
+  display: flex; flex-direction: column;
+}
+.main-row.sidebar-collapsed .side-overview { display: none; }
+
+.side-ov-head {
+  display: flex; align-items: center; gap: 7px; min-width: 0;
+}
+.side-ov-title {
+  display: inline-flex; align-items: center; gap: 6px; flex: none;
+  font: 600 var(--fs-sm)/1.2 var(--font-display); letter-spacing: .12em;
+  color: var(--text-2);
+}
+.side-ov-title::before {
+  content: ""; width: 3px; height: 11px; border-radius: 2px;
+  background: var(--accent); box-shadow: 0 0 8px rgba(52, 224, 234, .45);
+}
+.side-ov-serial {
+  flex: 1; min-width: 0;
+  font: 400 10px/1.2 var(--font-mono); color: var(--faint);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.side-ov-head .btn.tiny { flex: none; min-width: 26px; min-height: 24px; padding: 0 6px; }
+
+.side-ov-grid {
+  display: grid; grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+}
+.side-ov-item {
+  min-width: 0; display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; padding: 6px 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--line); border-radius: var(--r-sm);
+  transition: border-color .18s ease, background .18s ease;
+}
+.side-ov-item:hover { border-color: rgba(52, 224, 234, .28); }
+.side-ov-k {
+  display: block; flex: none;
+  font: 500 9px/1.2 var(--font-mono); letter-spacing: .10em;
+  color: var(--faint); text-transform: uppercase;
+}
+.side-ov-v {
+  display: block; min-width: 0; max-width: 72%; text-align: right;
+  font: 500 var(--fs-sm)/1.35 var(--font-mono); color: var(--text-2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.side-ov-item.is-loading .side-ov-v { color: var(--faint); opacity: .75; }
+.side-ov-err {
+  grid-column: 1 / -1; padding: 7px 8px;
+  color: #ffb3b9; background: rgba(255, 95, 107, .08);
+  border: 1px solid rgba(255, 95, 107, .24); border-radius: var(--r-sm);
+  font-size: var(--fs-sm); line-height: 1.5; word-break: break-word;
+}
+:root[data-theme="light"] .side-ov-err { color: #a12b35; background: rgba(207, 53, 64, .06); }
+
+.side-ov-actions { display: flex; flex-direction: column; gap: 6px; margin-top: auto; }
+.side-ov-subtitle {
+  font: 500 9px/1.2 var(--font-mono); letter-spacing: .12em;
+  color: var(--faint); text-transform: uppercase;
+}
+.side-ov-btns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.side-act {
+  justify-content: flex-start; gap: 6px; min-height: 30px;
+  padding: 5px 8px; font-size: var(--fs-sm);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+.side-act:hover:not(:disabled) {
+  color: var(--accent); border-color: rgba(52, 224, 234, .38);
+  background: var(--accent-soft);
+}
+.side-act:disabled { opacity: .45; cursor: not-allowed; }
+.side-act .btn-ic { width: 14px; height: 14px; flex: none; }

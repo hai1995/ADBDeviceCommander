@@ -91,6 +91,29 @@
         </div>
       </div>
       <div id="device-list" class="device-list"></div>
+      <!-- 单设备时的侧栏下半区：设备概览 + 快捷操作。
+           仅当列表里恰好 1 台设备时显示（JS 给 .device-sidebar 加 is-single），
+           多设备仍由上方设备列表滚动；收起窄轨时 CSS 一并隐藏。 -->
+      <section id="side-overview" class="side-overview" aria-label="设备概览与快捷操作">
+        <div class="side-ov-head">
+          <span class="side-ov-title">设备概览</span>
+          <span class="side-ov-serial" id="side-ov-serial"></span>
+          <button id="side-ov-refresh" class="btn tiny" type="button"
+                  data-icon="refresh" title="刷新设备概览" aria-label="刷新设备概览"></button>
+        </div>
+        <div class="side-ov-grid" id="side-ov-grid"></div>
+        <div class="side-ov-actions">
+          <div class="side-ov-subtitle">快捷操作</div>
+          <div class="side-ov-btns" id="side-ov-btns">
+            <button class="btn tiny side-act" type="button" data-side-act="shot" data-icon="camera">立即截图</button>
+            <button class="btn tiny side-act" type="button" data-side-act="rec" data-icon="record">录屏</button>
+            <button class="btn tiny side-act" type="button" data-side-act="files" data-icon="folder">文件</button>
+            <button class="btn tiny side-act" type="button" data-side-act="logcat" data-icon="report">Logcat</button>
+            <button class="btn tiny side-act" type="button" data-side-act="info" data-icon="info">设备信息</button>
+            <button class="btn tiny side-act" type="button" data-side-act="wifi" data-icon="wifi">无线调试</button>
+          </div>
+        </div>
+      </section>
     </aside>
     <!-- 设备栏 ↔ 内容区分隔条：左右拖动改变设备栏宽度（双击重置） -->
     <div class="splitter" id="sidebar-splitter" title="拖动调整设备栏宽度（双击重置）"></div>
