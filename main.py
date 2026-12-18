@@ -479,6 +479,12 @@ def _probe_frontend_bridge(window):
             time.sleep(1.0)
             raw = window.evaluate_js(
                 "JSON.stringify({"
+                # 前端启动分段计时（相对 navigation start 的 performance.now）：
+                # 放在最前面避免长 JSON 截断。与 boot.mark / frontend.report 对账，
+                # 可区分 WebView2 导航慢、桥接注入慢，还是前端启动链自身等待。
+                "now: Math.round(performance.now()),"
+                "origin: Math.round(performance.timeOrigin || 0),"
+                "timing: (window.__adbdcTiming || {}),"
                 "pywebview: typeof window.pywebview,"
                 "api: typeof (window.pywebview && window.pywebview.api),"
                 "boot: typeof (window.pywebview && window.pywebview.api"

@@ -1,6 +1,20 @@
 # 修复说明
 
-- **运行中设备反复掉线根因修复（最新一轮，第 82 轮，用户反馈）**：
+- **启动优化第三轮：boot 不再等 PowerShell 冷启 + 前端启动链减负（最新一轮，第 83 轮，继续未完成的启动优化）**：
+  第 68 轮遗留确认「页面 0.92s 就 load 完，但 boot() 到第 7 秒才发出」，且 boot 内
+  `boot.session_ok` 又占 2.1s（PowerShell 冷启）。本轮：①`boot()` 先推 booted /
+  初始设备快照、先启动设备首刷与自动轮询，PowerShell 会话改由后台 worker 预热
+  （`_ensure_default_session` 单飞锁 + 完成事件）；启动后立刻点命令时执行 worker 等
+  会话就绪再跑，不误报「会话尚未初始化」、也不重复拉起会话；②前端
+  `default_save_dir()` 改并发获取，不再串行挡在 `boot()` 前面（桥接卡死时原来最多
+  白等 5s），booted 载荷直接用 `save_dir_effective` 回填保存目录；③`waitForApi` /
+  `waitForApiMethod` 立即检查一次、轮询缩到 50ms（桥接就绪后不再空等整轮）；④补齐
+  启动分段计时 `window.__adbdcTiming`（inline/eval/start/api/bootCall/bootRequest/
+  bootResponse/booted），随 `frontend.report` 与 `boot.bridge_probe` 落盘，下一份
+  现场日志可区分 WebView2 导航慢、桥接注入慢还是前端启动链等待。新增 2 个后端用例、`boot_fast_start` 21 条前端断言，
+  并强化 `boot_stuck_connection` 的启动不被阻塞断言；详见 `AUDIT_CHECKLIST.md`。
+
+- **运行中设备反复掉线根因修复（第 82 轮，用户反馈）**：
   现场日志 11:44 启动后 12:07 掉线；13:42:52 重连、仅 4 秒后 13:42:56 再次消失；
   关闭程序后外部只跑 `adb devices` 可长期在线。排查确认程序空闲态与「只跑
   adb devices」的唯一差别是 **每 5 秒对所有在线设备发一次 `adb shell` 采样设备卡

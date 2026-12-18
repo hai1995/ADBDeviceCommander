@@ -205,7 +205,8 @@ def test_boot_initializes_and_broadcasts(monkeypatch):
     api = WebApi(session_factory=FakeSession, auto_update=False)
     assert api.boot() == {"ok": True}
     assert api.state.booted is True
-    assert api.session is not None
+    # 会话改为后台预热（boot 不再同步等 PowerShell 冷启）：等它创建完成。
+    assert wait_until(lambda: api.session is not None), "会话应在后台预热完成"
 
     # booted 事件：版本 + 命令 + 警告
     by_kind = _events_by_kind(api)
@@ -228,6 +229,86 @@ def test_boot_initializes_and_broadcasts(monkeypatch):
     assert sess.killed == 1
 
 
+def test_boot_does_not_wait_for_session_warmup(monkeypatch):
+    """boot() 不再同步等 PowerShell 冷启：booted / 设备首刷先到，会话后台预热。
+
+    回归：启动日志里 boot.session_ok 曾达 2.1s 且排在 push_boot_events 之前，
+    前端 splash 多转两秒、设备首刷也一起被拖后。
+    """
+    patch_ctrl(monkeypatch, "load_commands", lambda: (list(CMDS), []))
+    monkeypatch.setattr(
+        ds.subprocess, "run",
+        lambda cmd, **kw: type("R", (), {"stdout": "", "stderr": "",
+                                         "returncode": 0})())
+    started = threading.Event()
+    release = threading.Event()
+    made = []
+
+    def slow_factory(**kw):
+        started.set()
+        release.wait(5.0)
+        s = FakeSession(**kw)
+        made.append(s)
+        return s
+
+    api = WebApi(session_factory=slow_factory, auto_update=False)
+    try:
+        t0 = time.time()
+        assert api.boot() == {"ok": True}
+        assert time.time() - t0 < 1.0, "boot() 不得等待 PowerShell 冷启"
+        by_kind = _events_by_kind(api)
+        assert "booted" in by_kind and "devices" in by_kind, \
+            "booted / 设备快照必须先于会话冷启下发"
+        assert api.session is None, "会话应仍在后台预热"
+        assert started.wait(1.0), "后台预热 worker 应已启动"
+        release.set()
+        assert wait_until(lambda: api.session is not None), "预热完成后会话应就绪"
+        assert made and api.session is made[0], "只应拉起一条默认会话"
+    finally:
+        release.set()
+        api.shutdown()
+
+
+def test_command_during_session_warmup_waits_and_runs(monkeypatch):
+    """启动后立刻点命令：执行 worker 等后台会话预热完成再跑，不误报未初始化。"""
+    patch_ctrl(monkeypatch, "load_commands", lambda: (list(CMDS), []))
+    monkeypatch.setattr(
+        ds.subprocess, "run",
+        lambda cmd, **kw: type("R", (), {"stdout": "", "stderr": "",
+                                         "returncode": 0})())
+    started = threading.Event()
+    release = threading.Event()
+    created = []
+
+    def slow_factory(**kw):
+        started.set()
+        release.wait(5.0)
+        s = FakeSession(**kw)
+        created.append(s)
+        return s
+
+    api = WebApi(session_factory=slow_factory, auto_update=False)
+    try:
+        assert api.boot() == {"ok": True}
+        assert started.wait(1.0), "后台预热 worker 应已启动"
+        assert api.session is None
+        assert api.run_command("pc") == {"ok": True}
+        time.sleep(0.1)
+        assert not created or created[0].calls == [], \
+            "会话没就绪前命令不得抢先下发"
+        release.set()
+        assert wait_until(lambda: created and created[0].calls), \
+            "会话就绪后命令必须实际执行"
+        assert created[0].calls[0]["script"] == "git status"
+        assert len(created) == 1, "等待中的命令不得重复拉起会话"
+        left = [str(e.get("payload", "")) for e in api.bus.take()]
+        assert not any("尚未初始化" in t for t in left), \
+            "不应再误报「会话尚未初始化」"
+    finally:
+        release.set()
+        api.shutdown()
+
+
 def test_boot_replay_after_reload(monkeypatch):
     """页面重载 / 前端重试 boot：必须重发 booted 载荷，而不是一句 already_booted。
 
@@ -243,6 +324,7 @@ def test_boot_replay_after_reload(monkeypatch):
 
     api = WebApi(session_factory=FakeSession, auto_update=False)
     assert api.boot() == {"ok": True}
+    assert wait_until(lambda: api.session is not None), "会话应在后台预热完成"
     sess = api.session
     api.bus.take()                      # 模拟前端已消费首批事件
 

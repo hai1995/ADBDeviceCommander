@@ -10,6 +10,11 @@
   try {
     window.__adbdcBootStage = "eval";
     window.__adbdcLastError = "";
+    // 启动分段计时（相对页面 navigation start，performance.now）：
+    // 配合后端 boot.bridge_probe / frontend.report 落盘，下一次现场日志可直接
+    // 区分「WebView2 导航慢」「桥接注入慢」「前端启动链自己等太久」。
+    window.__adbdcTiming = window.__adbdcTiming || {};
+    window.__adbdcTiming.eval = Math.round(performance.now());
     window.addEventListener("error", (e) => {
       window.__adbdcLastError = (e && (e.message || "script error")) +
         " @" + ((e && e.filename) || "") + ":" + ((e && e.lineno) || 0);
@@ -1674,40 +1679,80 @@
     return api;
   }
 
-  /* 等待 pywebview 桥接就绪：pywebviewready 事件 + 200ms 轮询双保险，
-     timeoutMs 内等不到即 resolve，由调用方决定下一步（不抛出、不卡死）。 */
+  /* 启动分段计时（相对页面 navigation start）：所有阶段只写内存，失败静默。
+     后端 boot.bridge_probe 与 frontend.report 会把它一并落盘。 */
+  function bootNowMs() {
+    try { return Math.round(performance.now()); } catch (_) { return null; }
+  }
+  function bootOriginMs() {
+    try { return Math.round(performance.timeOrigin); } catch (_) { return null; }
+  }
+  function markBootTiming(stage) {
+    try {
+      window.__adbdcTiming = window.__adbdcTiming || {};
+      window.__adbdcTiming[stage] = bootNowMs();
+    } catch (_) { /* 计时失败不影响启动 */ }
+  }
+
+  /* 等待 pywebview 桥接就绪：pywebviewready 事件 + 50ms 轮询双保险，
+     timeoutMs 内等不到即 resolve，由调用方决定下一步（不抛出、不卡死）。
+     立即检查一次：桥接往往在 start() 执行前一瞬才注入，不必干等一个轮询周期。 */
   function waitForApi(timeoutMs) {
     return new Promise((resolve) => {
-      const onReady = () => { window.removeEventListener("pywebviewready", onReady); resolve(); };
+      let timer = null;
+      const onReady = () => done();
+      function done() {
+        window.removeEventListener("pywebviewready", onReady);
+        if (timer) { clearInterval(timer); timer = null; }
+        resolve();
+      }
       window.addEventListener("pywebviewready", onReady);
       const deadline = Date.now() + timeoutMs;
-      const timer = setInterval(() => {
-        if (hasApi() || Date.now() > deadline) {
-          clearInterval(timer); window.removeEventListener("pywebviewready", onReady); resolve();
-        }
-      }, 200);
+      const check = () => {
+        if (hasApi() || Date.now() > deadline) done();
+      };
+      timer = setInterval(check, 50);
+      check();
     });
   }
 
   /* 等待某个桥接方法真正可调用：window.pywebview.api 可能先出现、方法后注入，
-     只看 api 对象在不在（hasApi）并不足以保证 api.boot 已是函数。 */
+     只看 api 对象在不在（hasApi）并不足以保证 api.boot 已是函数。
+     立即检查一次，命中时不等首个 50ms 定时器（这是启动关键路径）。 */
   function waitForApiMethod(name, timeoutMs) {
     return new Promise((resolve) => {
       const deadline = Date.now() + timeoutMs;
-      const timer = setInterval(() => {
+      let timer = null;
+      let settled = false;
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearInterval(timer);
+        resolve(ok);
+      };
+      const check = () => {
         // 每轮都取全局最新对象：桥接可能已被重新注入替换（见 liveApi）。
         const cur = liveApi();
         if (cur && typeof cur[name] === "function") {
-          clearInterval(timer); resolve(true);
-        } else if (Date.now() > deadline) {
-          clearInterval(timer); resolve(false);
+          finish(true);
+          return true;
         }
-      }, 100);
+        if (Date.now() > deadline) {
+          finish(false);
+          return true;
+        }
+        return false;
+      };
+      if (check()) return;
+      timer = setInterval(() => {
+        if (check()) clearInterval(timer);
+      }, 50);
     });
   }
 
   async function start() {
     window.__adbdcBootStage = "start";
+    markBootTiming("start");
     // 桥接一直不来时遮罩上的「重新加载界面」：只刷新页面，不依赖后端能力。
     const retry = document.getElementById("overlay-retry");
     if (retry && !retry.dataset.bound) {
@@ -1730,9 +1775,14 @@
     }
     liveApi();
     window.__adbdcBootStage = "api";
+    markBootTiming("api");
     // 启动阶段留痕：桥接就绪、boot 调用开始/结果，都进后端运行日志。
     // 这是「启动慢 / 卡在 splash」类问题在**桥接可用但很慢**时的关键证据。
-    reportFrontend("info", "boot.bridge_ready", { hasApi: true });
+    // ms = 相对页面 navigation start 的毫秒数（performance.now），与后端
+    // boot.mark / boot.bridge_probe 的 perf 字段一一对得上。
+    reportFrontend("info", "boot.bridge_ready", {
+      hasApi: true, ms: bootNowMs(), origin: bootOriginMs(),
+    });
     // 全局 JS 异常 / 未处理 Promise 拒绝：界面「点了没反应」时唯一的证据来源。
     // 只装一次，且只上报、不改变默认处理（浏览器控制台仍可看到）。
     window.addEventListener("error", (e) => {
@@ -1761,9 +1811,12 @@
            · 每轮上报等待时长，用户能看到「在重试」而不是一直转圈。
          只有预算耗尽才判定失败并给出显式提示（遮罩 + 重新加载按钮）。 */
       window.__adbdcBootStage = "boot-call";
-      reportFrontend("info", "boot.call.begin");
-      // 保存目录默认值（带 5s 超时、方法缺失时直接跳过），与旧流程一致。
-      await initSaveDirDefault();
+      markBootTiming("bootCall");
+      reportFrontend("info", "boot.call.begin", { ms: bootNowMs() });
+      // 保存目录默认值改为并发获取：它最多等 5s（桥接卡死时），旧流程把它
+      // 串在 boot() 之前，会让首屏无谓多等一整次桥接往返。booted 载荷本身
+      // 已带 save_dir_effective（见 onBooted），正常路径不依赖这次调用。
+      void initSaveDirDefault();
       const t0 = Date.now();
       const deadline = t0 + BOOT_BUDGET_MS;
       let attempts = 0;
@@ -1780,7 +1833,9 @@
           continue;   // 预算内继续等，绝不对未定义方法发起调用
         }
         // 每轮都取最新对象：注入若被替换，旧引用上的方法会全部失效。
+        markBootTiming("bootRequest");
         const res = await callApi(liveApi().boot(), BOOT_CALL_TIMEOUT_S);
+        markBootTiming("bootResponse");
         if (res && res.ok === false && res.reason === "shutting_down") {
           setPill("已退出", "err");
           return;
@@ -1790,6 +1845,7 @@
           reportFrontend("info", "boot.call.result", {
             ok: true, replayed: !!res.replayed, attempts,
             waited_s: Math.round((Date.now() - t0) / 1000),
+            ms: bootNowMs(),
           });
           break;
         }
@@ -1894,6 +1950,10 @@
   }
 
   function onBooted(p) {
+    markBootTiming("booted");
+    reportFrontend("info", "boot.booted", {
+      ms: bootNowMs(), applied: !bootSnapshotApplied,
+    });
     if (bootSnapshotApplied) {
       // 后端重放的 booted（boot() 超时重试）：启动状态再确认一次，但绝不再套用
       // 快照 —— 工作区恢复不幂等，重复执行会多开工作区 / 拽回旧 tab。
@@ -1921,6 +1981,10 @@
     if (p.state_labels) stateLabels = p.state_labels;
     if (p.lc_buffers) buildLcBufferOptions(p.lc_buffers);
     if (p.settings) applyBootSettings(p.settings);
+    // 后端已算出本机实际生效的保存目录（含配置路径失效后的默认回退）：
+    // 首次启动不必等 default_save_dir 的桥接往返就能回填；路径失效的回退值
+    // 也以它为准（settings.save_dir 保留源机器原值，见 save_dir_note 提示）。
+    if (p.save_dir_effective) setSaveDirInputs(p.save_dir_effective);
     // 留一份配置给「分步加载」用：切到 Logcat 页时要把 lc_presets 恢复进
     // 预设下拉，那时 booted 载荷的 p 已经不在作用域里了。
     bootSettings = p.settings || null;

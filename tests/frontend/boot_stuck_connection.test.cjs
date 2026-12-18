@@ -75,19 +75,22 @@ const statusOf = (window) => {
 };
 
 (async () => {
-  console.log("\n[A] default_save_dir 永不返回：boot 仍必须发出，界面不能卡死");
+  console.log("\n[A] default_save_dir 永不返回：boot 仍必须发出，且不能被它挡住");
   {
     let bootCalled = 0;
     const pending = [];
+    const t0 = Date.now();
     const window = mkEnv(() => ({
       default_save_dir: () => new Promise(() => {}),   // 永不 resolve
       boot: () => { bootCalled++; return Promise.resolve({ ok: true }); },
       take_events: () => Promise.resolve(pending.splice(0)),
       save_settings: () => Promise.resolve({ ok: true }),
     }));
-    // 5s 超时之后才会轮到 boot —— 断言「最终」而不是「立刻」
+    // 并发获取后 boot 应立即发出，不再等 default_save_dir 的 5s 超时
     const called = await waitFor(() => bootCalled > 0, 9000, "boot 下发");
     ok(called, "default_save_dir 卡死时 boot 仍被调用（超时放行，不是无限等待）");
+    ok(Date.now() - t0 < 3000,
+       "boot 不再被 default_save_dir 串行挡住（实测 " + (Date.now() - t0) + "ms）");
     pending.push(BOOTED);
     const ready = await waitFor(() => pillOf(window) === "已就绪", 6000, "已就绪");
     ok(ready, "booted 事件到达后状态变为「已就绪」（实际：" + pillOf(window) + "）");

@@ -77,8 +77,16 @@ class WebApiBase:
         # start-server 遇到「活着但不应答」的 server 会先 kill 再拉起，把在途的
         # `adb shell screenrecord` 一起掐断 —— 设备正常，录屏却被程序自己搞断。
         self.devices.inflight_guard = self._has_inflight_adb_sessions
-        self.session = None                  # boot() 后创建（依赖 adb 环境）
+        # 默认工作区会话：boot() 后台预热 / 首次命令执行时懒创建（依赖 adb 环境）。
+        # 不再在 boot() 里同步等 PowerShell 冷启（实测 2s+），否则 splash 与设备
+        # 首刷都会被这段等待挡住。
+        self.session = None
         self._session_factory = session_factory
+        # 默认会话单飞：boot 后台预热与「刚启动就点命令」可能同时走到创建路径，
+        # 只允许一个线程真正拉起 PowerShell，其余等同一个完成事件，避免拉起两条
+        # 常驻进程、后者把前者从 self.session 挤掉造成泄漏。
+        self._session_lock = threading.Lock()
+        self._session_wait = None
         self._auto_started = False           # 自动轮询只启动一次
         # ---- 工具服务（截图 / 录屏 / 音频 / 文件 / logcat）----
         self.logcat_monitor = LogcatMonitor(self.bus, self.state.adb_path)
@@ -347,8 +355,76 @@ class WebApiBase:
                     return True
         return False
 
+    def _ensure_default_session(self, reason="lazy"):
+        """取得默认工作区持久会话；不存在时按需创建（线程安全、可等待）。
+
+        boot() 不再同步等 PowerShell 冷启（现场日志 boot.session_ok 2.1s）：
+        先推 booted 事件、先起设备首刷，会话交给后台 worker 预热。若用户在预热
+        完成前就点了命令，执行 worker 会在这里等同一个创建流程结束再继续，
+        既不会误报「会话尚未初始化」，也不会重复拉起 PowerShell。
+        """
+        if self.state.shutting_down:
+            return None
+        sess = self.session
+        if sess is not None:
+            return sess
+        owner = False
+        with self._session_lock:
+            if self.state.shutting_down:
+                return None
+            sess = self.session
+            if sess is not None:
+                return sess
+            ev = self._session_wait
+            if ev is None:
+                ev = threading.Event()
+                self._session_wait = ev
+                owner = True
+        if not owner:
+            # 有别的线程正在创建：等它就绪后直接复用；超时兜底避免永久挂起。
+            ev.wait(timeout=10.0)
+            return self.session
+        t0 = time.perf_counter()
+        try:
+            try:
+                sess = self._session_factory(
+                    output_callback=self._on_session_output,
+                    on_dir_change=self._on_session_dir_change,
+                    # 让 shell 主动 cd 到程序根目录：打包态下进程 cwd 常是快捷方式
+                    # 的「起始位置」(C:\Users\...)，与 exe 目录不一致 —— prompt 因此
+                    # 显示错路径，相对路径命令也会跑错位置。
+                    start_dir=program_dir())
+            except Exception as ex:  # noqa: BLE001  会话创建失败给明确反馈，不拖垮启动
+                _rlog.event("boot", "session_failed", level="ERROR",
+                            message=str(ex)[:200])
+                self._push_status("err", f"⚠ 命令会话启动失败：{ex}")
+                return None
+            with self._session_lock:
+                if self.state.shutting_down:
+                    with contextlib.suppress(Exception):
+                        sess.kill()
+                    return None
+                self.session = sess
+            _rlog.event("boot", "session_ok", level="INFO",
+                        ms=round((time.perf_counter() - t0) * 1000, 1),
+                        reason=reason)
+            return sess
+        finally:
+            with self._session_lock:
+                self._session_wait = None
+            ev.set()
+
+    def _warm_default_session(self):
+        """后台预热默认工作区会话（boot() 里以命名 worker 启动）。"""
+        self._ensure_default_session(reason="boot_warm")
+
     def boot(self):
-        """前端加载完成后调用：加载命令、建立会话、启动自动轮询、首刷设备。"""
+        """前端加载完成后调用：加载命令、广播就绪、启动自动轮询/首刷设备。
+
+        注意：PowerShell 会话冷启放到后台预热，绝不挡在 booted 事件之前 ——
+        旧实现先起会话再推事件，界面要等 2.1s 才收到 booted（splash 多转两秒、
+        设备首刷也一起被拖后）。
+        """
         if self.state.shutting_down:
             return {"ok": False, "reason": "shutting_down"}
         _t0 = time.perf_counter()
@@ -364,27 +440,13 @@ class WebApiBase:
             self._push_boot_events(self._boot_extras(payload))
             return {"ok": True, "replayed": True}
         commands, warnings = load_commands()
-        # 分段打点：`session_ok 2.1s` 里到底花在「读命令库」还是「起 PowerShell」
-        # 必须分开看 —— 前者是 JSON 解析 + 去重（可优化），后者是起进程（只能
-        # 异步化）。只有一个总数字时，改哪一处全靠猜。
         _rlog.event("boot", "commands_loaded", level="INFO",
                     ms=round((time.perf_counter() - _t0) * 1000, 1),
                     count=len(commands or ()))
         payload = self.state.mark_booted(
             commands, warnings, adb_path=self.state.adb_path)
-        # 会话延迟创建：避免无 GUI 环境（单测/无头）也拉起 powershell
-        if self.session is None:
-            self.session = self._session_factory(
-                output_callback=self._on_session_output,
-                on_dir_change=self._on_session_dir_change,
-                # 让 shell 主动 cd 到程序根目录：打包态下进程 cwd 常是快捷方式
-                # 的「起始位置」(C:\Users\...)，与 exe 目录不一致 —— prompt 因此
-                # 显示错路径，相对路径命令也会跑错位置。
-                start_dir=program_dir())
-            _rlog.event("boot", "session_ok", level="INFO",
-                        ms=round((time.perf_counter() - _t0) * 1000, 1))
-        else:
-            _rlog.event("boot", "session_reused", level="DEBUG")
+        # 先把 booted / 初始设备快照推给前端，再启动后台副作用：界面立刻可显示
+        # （前端事件轮询独立于本调用），设备首刷也与 PowerShell 冷启并行。
         self._push_boot_events(self._boot_extras(payload))
         _rlog.event("boot", "booted_pushed", level="INFO",
                     ms=round((time.perf_counter() - _t0) * 1000, 1))
@@ -413,6 +475,11 @@ class WebApiBase:
         # 重启程序；关闭时循环只是短睡复查，几乎不耗资源。首查在 boot() 返回
         # （窗口已出现）之后再等 FIRST_CHECK_DELAY_S，绝不和启动抢时间。
         self.workers.spawn("update_loop", self._update_loop)
+        # 会话后台预热：命名 worker 去重；失败/关闭由 _ensure_default_session 兜底。
+        if self.session is None:
+            self.workers.spawn("session_warm", self._warm_default_session)
+        else:
+            _rlog.event("boot", "session_reused", level="DEBUG")
         # adb 缺失的引导提示由前端 onBooted（adb_ok=false）统一弹出
         return {"ok": True}
 
@@ -464,7 +531,8 @@ class WebApiBase:
             return {"ok": True}
         self.state.mark_shutdown()
         self._flush_clicks()   # 关闭前把未落盘的点击计数写回
-        sess, self.session = self.session, None
+        with self._session_lock:
+            sess, self.session = self.session, None
         if sess is not None:
             with contextlib.suppress(Exception):
                 sess.kill()
@@ -624,7 +692,7 @@ class WebApiBase:
         """取某工作区的持久会话；不存在时按需创建（首次执行才拉起 shell）。"""
         wid = self._ws_id(ws)
         if wid == self.WS_DEFAULT:
-            return self.session
+            return self._ensure_default_session() if create else self.session
         sess = self._ws_sessions.get(wid)
         if sess is None and create and not self.state.shutting_down:
             # 持锁建：用户连点两下「执行」时，两条线程会同时走到这里，不加锁

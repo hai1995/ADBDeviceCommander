@@ -87,12 +87,9 @@ class CommandMixin:
         if cmd_obj is None:
             self._push_status("err", f"⚠ 未找到命令：{cmd_id}")
             return {"ok": False}
-        # 只判断「默认工作区的会话是否就绪」，不在这里**创建**会话：非默认工作区
-        # 的会话是懒创建的，在本次调用里建会阻塞 UI 线程 0.5~1.5 秒（powershell
-        # 冷启），表现为「点完命令界面卡一下」。真正的创建放在后台 worker 里。
-        if self._ws_id(ws) == self.WS_DEFAULT and self.session is None:
-            self._push_status("err", "⚠ 会话尚未初始化，请稍后重试。")
-            return {"ok": False}
+        # 会话可能在后台预热中（boot 不再同步等 PowerShell 冷启）：真正的创建/
+        # 等待放在 _execute worker 里（_ws_session），绝不阻塞 UI 线程；这段时间
+        # 点的命令会排队到会话就绪后立即执行，而不是误报「会话尚未初始化」。
         # 命中一次计一次使用频次（驱动「常用命令靠前」排序）
         self._bump_click(cmd_id)
         self.workers.spawn(None, self._execute, cmd_obj, self._ws_id(ws))
@@ -463,12 +460,13 @@ class CommandMixin:
         """
         text = (text or "").strip()
         if not text:
+            self._push_status("warn", "⚠ 请输入要执行的命令。")
             return {"ok": False}
         if self.state.shutting_down:
+            self._push_status("warn", "⚠ 程序正在关闭，命令未执行。")
             return {"ok": False}
-        if self._ws_id(ws) == self.WS_DEFAULT and self.session is None:
-            self._push_status("err", "⚠ 会话尚未初始化，请稍后重试。")
-            return {"ok": False}
+        # 会话未就绪（后台预热中）时同样交给 _execute worker 等待创建完成，
+        # 不在 UI 线程阻塞、也不误报「会话尚未初始化」。
         # 复用 _execute 的「按设备展开 + transform + shell 合并」完整链路
         self.workers.spawn(None, self._execute, {
             "id": "__custom__", "name": "自定义命令", "commands": [{"command": text}],
