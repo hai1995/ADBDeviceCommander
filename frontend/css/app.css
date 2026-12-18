@@ -1822,6 +1822,13 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
 /* 工作区：左元素树 / 右截图，窄屏自动堆叠。 */
 .ui-inspector .ui-top-row, .ui-inspector .ui-dev-row { flex-wrap: wrap; }
 .ui-inspector .lbl { flex: none; }
+.ui-auto-hint {
+  display: inline-flex; align-items: center;
+  padding: 4px 8px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--surface-2);
+  font: 500 10px/1.2 var(--font-mono); letter-spacing: .02em;
+  color: var(--faint); white-space: nowrap;
+}
 .ui-workspace {
   display: grid; grid-template-columns: minmax(220px, 1fr) minmax(260px, 1.05fr);
   gap: 10px; margin-top: 10px; align-items: stretch;

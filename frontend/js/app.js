@@ -93,7 +93,7 @@
     diagCollect: $("diag-collect"), diagLogcat: $("diag-logcat"),
     diagLines: $("diag-lines"), diagResult: $("diag-result"),
     // 元素审查（Appium Inspector 式）
-    uiCapture: $("ui-capture"), uiAuto: $("ui-auto"), uiInterval: $("ui-interval"),
+    uiCapture: $("ui-capture"), uiAuto: $("ui-auto"),
     uiStatus: $("ui-status"), uiSerial: $("ui-serial"), uiSearch: $("ui-search"),
     uiSearchCount: $("ui-search-count"), uiSearchPrev: $("ui-search-prev"), uiSearchNext: $("ui-search-next"),
     uiTree: $("ui-tree"), uiEmpty: $("ui-empty"), uiScreen: $("ui-screen"),
@@ -9407,6 +9407,10 @@
     renderedSigs: new Map(), // order -> 行内容签名（diff 增量更新用）
   };
   const UI_STALE_MS = 60000;   // 超过 60 秒视为快照过期
+  // 自动刷新固定间隔（取消用户自选 2/3/5 秒）：uiautomator dump + 截图 + 稳定性
+  // 二次 dump 在车机上常要 3~8 秒，太短会刚采完就立刻发起下一轮。现在采用
+  // 「上一轮采集完成后才开始计时」的串行调度，实际节奏 = 采集耗时 + 10 秒。
+  const UI_AUTO_INTERVAL_MS = 10000;
   const UI_TREE_FOLD_DEPTH = 3; // depth>=此值的子树默认折叠（大树性能）
   const UI_MAX_BOXES = 200;     // 同屏高亮框上限，超出只画前 N 个并提示
   const UI_MAX_BOUND = 100000;  // bounds 坐标合理上限（与后端 core.ui_dump.MAX_BOUND_COORD 对齐）；
@@ -10261,7 +10265,6 @@
       onDevInfoValueMouseUp(e, val, val.dataset.val || val.textContent || "");
     });
     if (els.uiAuto) els.uiAuto.addEventListener("change", syncUiAutoTimer);
-    if (els.uiInterval) els.uiInterval.addEventListener("change", syncUiAutoTimer);
     // 注意事项：首次进入该 tab 时拉一次（缓存到 dataset，避免重复往返）
     if (els.uiNotesBody) loadUiNotes();
   }
@@ -10317,20 +10320,42 @@
     }).catch(hideNotes);
   }
 
+  function stopUiAutoTimer() {
+    if (uiState.timer) {
+      clearTimeout(uiState.timer);
+      clearInterval(uiState.timer);
+      uiState.timer = null;
+    }
+  }
+
+  /* 串行自动刷新：上一轮 captureUi 完全结束后才排下一轮（延时 UI_AUTO_INTERVAL_MS）。
+     旧版 setInterval 固定 2/3 秒，慢设备上一轮还没结束下一轮就到点（或刚结束就
+     立刻重采），界面一直卡在「正在采集…」。现在采集耗时 + 10 秒才是真实周期。 */
+  function scheduleNextUiAuto(delayMs) {
+    stopUiAutoTimer();
+    if (!els.uiAuto || !els.uiAuto.checked) return;
+    const wait = delayMs == null ? UI_AUTO_INTERVAL_MS : Math.max(0, Number(delayMs) || 0);
+    uiState.timer = setTimeout(() => {
+      uiState.timer = null;
+      if (!els.uiAuto || !els.uiAuto.checked) return;
+      // 只在工具页「元素审查」子 tab 可见时自动采，避免后台空转打设备
+      if (toolActiveTab !== "ui") { scheduleNextUiAuto(); return; }
+      if (uiState.busy) { scheduleNextUiAuto(2000); return; }  // 手动采集进行中，稍后再看
+      Promise.resolve()
+        .then(() => captureUi())
+        .catch(() => {})
+        .finally(() => scheduleNextUiAuto());
+    }, wait);
+  }
+
   function syncUiAutoTimer() {
-    if (uiState.timer) { clearInterval(uiState.timer); uiState.timer = null; }
+    stopUiAutoTimer();
     // 新鲜度显示独立于自动采集：即便没开自动刷新，过期提示也要随时间推进更新（每 5 秒）
     if (uiState.freshTimer) { clearInterval(uiState.freshTimer); uiState.freshTimer = null; }
     uiState.freshTimer = setInterval(() => {
       if (toolActiveTab === "ui" && uiState.capturedAt) renderUiFreshness();
     }, 5000);
-    if (els.uiAuto && els.uiAuto.checked) {
-      const sec = Math.max(1, Number(els.uiInterval && els.uiInterval.value) || 3);
-      uiState.timer = setInterval(() => {
-        // 只在工具页「元素审查」子 tab 可见时自动采，避免后台空转打设备
-        if (toolActiveTab === "ui") captureUi();
-      }, sec * 1000);
-    }
+    if (els.uiAuto && els.uiAuto.checked) scheduleNextUiAuto();
   }
 
   let _runtimeLogInfoLoaded = false;

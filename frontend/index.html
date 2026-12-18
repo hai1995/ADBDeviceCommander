@@ -813,13 +813,8 @@
               <div class="tool-desc">像 Appium Inspector 那样审查当前界面：取一次 <code>uiautomator</code> 元素树 + 当前截图，点树节点高亮截图上的控件，点截图上的框定位到节点。</div>
               <div class="tool-row ui-top-row">
                 <button id="ui-capture" class="btn accent" data-icon="eye">获取当前界面</button>
-                <label class="chk" title="开启后按设定间隔自动重新采集当前界面"><input type="checkbox" id="ui-auto">自动刷新</label>
-                <select id="ui-interval" class="inp sel-inp" title="自动刷新间隔" aria-label="自动刷新间隔">
-                  <option value="2">2 秒</option>
-                  <option value="3" selected>3 秒</option>
-                  <option value="5">5 秒</option>
-                  <option value="10">10 秒</option>
-                </select>
+                <label class="chk" title="开启后每 10 秒自动重新采集当前界面（从上一次采集完成后开始计时，慢设备不会重叠请求）"><input type="checkbox" id="ui-auto">自动刷新</label>
+                <span id="ui-auto-hint" class="ui-auto-hint" title="采集较慢时不会在上一轮未结束时重复发起">每 10 秒</span>
                 <span id="ui-status" class="tool-result dim" role="status" aria-live="polite">尚未采集</span>
               </div>
               <!-- 设备选择：明确指定要审查哪台（多设备时避免歧义） -->

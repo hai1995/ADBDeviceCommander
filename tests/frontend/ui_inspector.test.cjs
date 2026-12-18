@@ -116,6 +116,11 @@ function boot(opts) {
     const realSet = w.setTimeout.bind(w);
     w.setTimeout = (fn, ms, ...rest) => realSet(fn, ms === 15000 ? 20 : ms, ...rest);
   }
+  // uiAutoMs：把固定 10s 自动刷新缩短到几十毫秒做行为断言（其余 timer 不动）。
+  if (opts.uiAutoMs) {
+    const realSet = w.setTimeout.bind(w);
+    w.setTimeout = (fn, ms, ...rest) => realSet(fn, ms === 10000 ? opts.uiAutoMs : ms, ...rest);
+  }
   w.eval(js);
   return { w, d: w.document, calls, state };
 }
@@ -373,20 +378,42 @@ async function openUi(d) {
     ok(/已实现说明/.test(doneItem.textContent), "已优化项显示实现说明");
   }
 
-  // 11. 自动刷新：勾选后定时调用 ui_dump（用短间隔 2 秒，等 2.3 秒验证至少 2 次）
+  // 11. 自动刷新：已移除用户自选时间下拉，固定每 10 秒且上一轮采集完成后才计时
   {
-    const { d, state } = boot();
+    const { d, state } = boot({ uiAutoMs: 40 });
     await sleep(700);
     await openUi(d);
-    d.getElementById("ui-interval").value = "2";
+    ok(!d.getElementById("ui-interval"), "已移除自动刷新时间下拉（不让用户选 2/3/5 秒）");
+    const hint = d.getElementById("ui-auto-hint");
+    ok(!!hint && /10\s*秒/.test(hint.textContent), "界面提示固定每 10 秒自动刷新");
     const auto = d.getElementById("ui-auto");
     auto.checked = true;
     auto.dispatchEvent(new d.defaultView.Event("change", { bubbles: true }));
     const before = state.dumpCalls.length;
-    await sleep(2300);
+    await waitFor(() => state.dumpCalls.length > before, 1500, "自动刷新启动");
     ok(state.dumpCalls.length > before, "自动刷新定时触发了 ui_dump");
     auto.checked = false;
     auto.dispatchEvent(new d.defaultView.Event("change", { bubbles: true }));
+    const stoppedAt = state.dumpCalls.length;
+    await sleep(160);
+    ok(state.dumpCalls.length === stoppedAt, "取消勾选后不再继续自动采集");
+  }
+  {
+    // 慢采集：间隔必须从采集完成后计时，不能在上一轮仍 busy 时反复触发。
+    const { d, state } = boot({ uiAutoMs: 30, slowDumpMs: 90 });
+    await sleep(700);
+    await openUi(d);
+    const auto = d.getElementById("ui-auto");
+    auto.checked = true;
+    auto.dispatchEvent(new d.defaultView.Event("change", { bubbles: true }));
+    await sleep(85);
+    ok(state.dumpCalls.length === 1,
+       "上一轮采集未完成（90ms）前不会发起下一轮（实际 " + state.dumpCalls.length + " 次）");
+    await waitFor(() => state.dumpCalls.length >= 2, 1500, "采集完成后排下一轮");
+    ok(state.dumpCalls.length >= 2, "采集完成后才开始计时并触发下一轮");
+    auto.checked = false;
+    auto.dispatchEvent(new d.defaultView.Event("change", { bubbles: true }));
+    await sleep(200);
   }
 
   // 12. 快照新鲜度：采集后显示时间戳；旧采集时刻标灰提示过期
@@ -691,7 +718,7 @@ async function openUi(d) {
     const freshMeta = { ok: true, serial: "S1", flat: FLAT, count: 3,
       image: "iVBORw0KGgo=", image_name: "shot.png", error: "", partial: false,
       captured_at: Date.now() / 1000, capture_seq: 1 };
-    const { d, w, state } = boot({ dumpResult: freshMeta });
+    const { d, w, state } = boot({ dumpResult: freshMeta, uiAutoMs: 40 });
     await sleep(700);
     await openUi(d);
     d.getElementById("ui-capture").click();
@@ -701,8 +728,7 @@ async function openUi(d) {
     const rowBefore = d.querySelector('#ui-tree .ui-node[data-order="1"]');
     const tree = d.getElementById("ui-tree");
     tree.scrollTop = 25;
-    // 通过自动刷新路径间接触发 diff：勾选后短间隔自动采
-    d.getElementById("ui-interval").value = "2";
+    // 通过自动刷新路径间接触发 diff：固定 10s（测试加速到 40ms）
     const auto = d.getElementById("ui-auto");
     auto.checked = true;
     auto.dispatchEvent(new w.Event("change", { bubbles: true }));
