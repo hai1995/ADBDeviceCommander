@@ -22,7 +22,7 @@
 import contextlib
 
 from backend import devmetrics as dm
-from backend.controller import adb_kwargs, time
+from backend.controller import adb_kwargs, subprocess, time
 from core import runtime_log as _rlog
 
 # 单台 shell 的超时（秒）。指标只是「看个大概」，宁可几台超时也不要卡住轮询。
@@ -287,7 +287,7 @@ class DeviceMetricsMixin:
                                 serial=serial)
                 return _LOCK_BUSY
         try:
-            r = self.subprocess.run(
+            r = subprocess.run(
                 [self._adb_argv(), "-s", serial, "shell", dm.SCRIPT],
                 **adb_kwargs(_SHELL_TIMEOUT_S))
         except Exception:  # noqa: BLE001  超时 / 掉线 / adb 异常一律静默降级

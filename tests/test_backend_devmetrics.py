@@ -6,8 +6,19 @@
 import time
 import types
 
+import pytest
+
 from backend import devmetrics as dm
+from backend.controllers import devmetrics as dm_ctrl
 from backend.controllers.devmetrics import DeviceMetricsMixin
+
+
+@pytest.fixture(autouse=True)
+def _restore_module_subprocess():
+    """采样走模块级 subprocess.run；每个用例结束后还原，避免替身泄漏。"""
+    orig = dm_ctrl.subprocess
+    yield
+    dm_ctrl.subprocess = orig
 
 # 一段模拟的 adb shell 输出（与 dm.SCRIPT 的分段一一对应）
 RAW = (
@@ -115,12 +126,23 @@ def _make_api(items, outputs, perfs=None, fail_serials=()):
             raise TimeoutError("timeout")
         return real_call(argv, **kw)
 
-    api.subprocess = types.SimpleNamespace(run=guarded)
+    dm_ctrl.subprocess = types.SimpleNamespace(run=guarded)
     api._adb_argv = lambda: "adb"
     api._perfs = perfs or {}
     api._dev_metrics_prev = {}
     api._dev_metrics_cache = {}
     return api
+
+
+def test_read_snapshot_uses_module_subprocess_not_instance():
+    """回归：WebApi 上没有 subprocess 属性，误用 self.subprocess 会被外层
+    except 静默吞成 None —— 真实运行时设备卡 CPU / 内存 / 温度永远显示 --。"""
+    api = _make_api([{"serial": "S1", "ok": True}], {"S1": RAW})
+    assert not hasattr(api, "subprocess")
+    snap = api._read_dev_snapshot("S1")
+    assert snap is not None, "真实调用链必须能拿到快照（模块级 subprocess）"
+    assert snap["mem"]["total_mb"] > 0
+    assert snap["temp"] == 31.5
 
 
 def test_sample_broadcasts_metrics():
@@ -139,13 +161,13 @@ def test_sample_skips_perf_busy_device():
     perfs = {"S2": types.SimpleNamespace(alive=lambda: True)}
     api = _make_api(items, {"S1": RAW, "S2": RAW}, perfs=perfs)
     calls = []
-    real_run = api.subprocess.run
+    real_run = dm_ctrl.subprocess.run
 
     def track(argv, **kw):
         calls.append(argv[argv.index("-s") + 1])
         return real_run(argv, **kw)
 
-    api.subprocess = types.SimpleNamespace(run=track)
+    dm_ctrl.subprocess = types.SimpleNamespace(run=track)
     api._sample_dev_metrics()
     # S2 在 perf 监控中：不应对它发 adb shell
     assert calls == ["S1"]
@@ -157,14 +179,14 @@ def test_sample_failure_keeps_last_value():
     items = [{"serial": "S1", "ok": True}]
     api = _make_api(items, {"S1": RAW}, fail_serials=("S1",))
     # 先成功一轮写入缓存
-    api.subprocess = types.SimpleNamespace(
+    dm_ctrl.subprocess = types.SimpleNamespace(
         run=_FakeSubprocessRun({"S1": RAW}))
     api._sample_dev_metrics()
     first = dict(api._dev_metrics_cache["S1"])
     # 再让采样失败
     def boom(argv, **kw):
         raise TimeoutError()
-    api.subprocess = types.SimpleNamespace(run=boom)
+    dm_ctrl.subprocess = types.SimpleNamespace(run=boom)
     api._sample_dev_metrics()
     assert api._dev_metrics_cache["S1"] == first      # 失败保留上一轮值
 
@@ -231,13 +253,13 @@ def test_sample_pending_subset_keeps_other_device_cache():
     api._dev_metrics_cache = {"S2": {"cpu": 12.3, "temp": 30.0}}
     api._dev_metrics_pending = {"S1"}
     calls = []
-    real_run = api.subprocess.run
+    real_run = dm_ctrl.subprocess.run
 
     def track(argv, **kw):
         calls.append(argv[argv.index("-s") + 1])
         return real_run(argv, **kw)
 
-    api.subprocess = types.SimpleNamespace(run=track)
+    dm_ctrl.subprocess = types.SimpleNamespace(run=track)
     api._sample_dev_metrics()
     assert calls == ["S1"], "只对 pending 里的设备发 shell"
     assert api._dev_metrics_cache["S2"]["cpu"] == 12.3, "未采样设备缓存保持"
@@ -247,7 +269,6 @@ def test_sample_pending_subset_keeps_other_device_cache():
 
 def test_sample_skips_when_io_lock_busy_and_rearms(monkeypatch):
     import threading
-    from backend.controllers import devmetrics as dm_ctrl
     api = _make_api([{"serial": "S1", "ok": True}], {"S1": RAW})
     lock = threading.Lock()
     lock.acquire()
@@ -256,7 +277,7 @@ def test_sample_skips_when_io_lock_busy_and_rearms(monkeypatch):
     api._dev_metrics_sched = {"S1": {"since": 0.0, "sampled": False,
                                      "last_try": time.time()}}
     calls = []
-    api.subprocess = types.SimpleNamespace(
+    dm_ctrl.subprocess = types.SimpleNamespace(
         run=lambda argv, **kw: calls.append(argv) or types.SimpleNamespace(
             returncode=0, stdout=RAW, stderr=""))
     monkeypatch.setattr(dm_ctrl, "_LOCK_ACQUIRE_TIMEOUT_S", 0.01)
@@ -305,7 +326,6 @@ def test_refresh_device_metrics_forces_target_and_skips_offline():
     kicked[0][1]()
     payload = api.bus.events[-1][1]
     assert set(payload["items"]) == {"S1"}
-    assert api.subprocess is not None
     api.devices = _FakeDevices([{"serial": "S1", "ok": False}])
     res = api.refresh_device_metrics("S1")
     assert res["ok"] is False and "不在线" in res["reason"]

@@ -1,6 +1,17 @@
 # 修复说明
 
-- **顶部精简：移除「已就绪」胶囊 + 日志跑马灯改固定单行最近日志（最新一轮，第 86 轮，用户反馈）**：
+- **设备卡 CPU / 内存 / 温度一直为空：采样误用不存在的 `self.subprocess`（最新一轮，第 87 轮，用户反馈）**：
+  第 85 轮恢复周期采样后，用户反馈左侧设备小卡的 CPU / 内存仍显示 `--`（概览区正常）。
+  根因：`DeviceMetricsMixin._read_dev_snapshot()` 使用了 `self.subprocess.run(...)`，
+  但 `WebApi` 实例上从未注入 `subprocess` 属性（其它控制器都是 `from backend.controller
+  import subprocess` 后调用模块级 `subprocess.run`）；每次采样都抛 `AttributeError`，
+  又被外层 `except Exception` 当作「超时 / 掉线」静默吞掉并返回 `None`，导致
+  `device_metrics` 事件永远不会发出。单元测试此前通过是因为假件手写了
+  `api.subprocess = ...`，掩盖了真实运行缺失属性的问题。修复：`devmetrics.py` 改为
+  导入并调用模块级 `subprocess.run`；测试改用模块级替身并新增回归用例（断言假件无
+  `subprocess` 实例属性时 `_read_dev_snapshot` 仍能返回快照），防止再次退化。
+
+- **顶部精简：移除「已就绪」胶囊 + 日志跑马灯改固定单行最近日志（第 86 轮，用户反馈）**：
   ①文件区 / Logcat 区的保存目录模块已在 85 轮移除；本轮继续为顶部腾空间：删除顶栏
   右上角独立的连接状态胶囊 `#pill`（「连接中… / 已就绪」），以及 `setPill` 函数与全部
   调用点，启动失败/超时/延迟等反馈统一走已有的 `pushStatus`（进 #status 与顶栏日志条），
