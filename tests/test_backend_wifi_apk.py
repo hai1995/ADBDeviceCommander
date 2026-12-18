@@ -1025,4 +1025,5 @@ def test_device_info_returns_busy_when_adb_io_lock_held(api, monkeypatch):
     assert res["ok"] is False
     assert "忙" in res["reason"] or "稍后" in res["reason"]
     assert calls == [], "拿不到 IO 锁时不得执行 adb shell"
-    assert not lock.locked(), "异常/拒绝路径不能泄漏锁"
+    assert lock.acquire(blocking=False), "异常/拒绝路径不能泄漏锁"
+    lock.release()
