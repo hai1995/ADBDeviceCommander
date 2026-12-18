@@ -36,15 +36,17 @@ async function waitFor(fn, ms = 4000, label = "") {
 }
 const click = (w, el) => el.dispatchEvent(new w.Event("click", { bubbles: true }));
 
-function mkEnv(overrides, stateEvents) {
+function mkEnv(overrides, stateEvents, settings) {
   const dom = new JSDOM(html, {
     runScripts: "outside-only", pretendToBeVisual: true, url: "http://localhost/",
   });
   const { window } = dom;
   const calls = [];
+  const saved = [];
+  const bootSettings = settings || {};
   const pending = [
     { kind: "booted", payload: { version: "v-test", warnings: [], adb: "adb",
-                                 commands: [], settings: {} } },
+                                 commands: [], settings: bootSettings } },
     { kind: "devices", payload: { items: [
       { serial: "A1", model: "Pixel", ok: true, checked: true, state: "device" },
     ] } },
@@ -52,10 +54,10 @@ function mkEnv(overrides, stateEvents) {
   (stateEvents || []).forEach((e) => pending.push(e));
   const impl = {
     boot: () => Promise.resolve({ version: "v-test", warnings: [], adb: "adb",
-                                  commands: [], settings: {} }),
+                                  commands: [], settings: bootSettings }),
     take_events: () => Promise.resolve(pending.splice(0)),
     default_save_dir: () => Promise.resolve({ dir: "" }),
-    save_settings: () => Promise.resolve({ ok: true }),
+    save_settings: (patch) => { saved.push(patch); return Promise.resolve({ ok: true }); },
     appmgr_list: (serial, includeSystem) => {
       calls.push({ fn: "appmgr_list", args: [serial, includeSystem] });
       return Promise.resolve({ ok: true, serial: "A1",
@@ -92,8 +94,12 @@ function mkEnv(overrides, stateEvents) {
   };
   Object.defineProperty(window.document, "readyState", { value: "complete", configurable: true });
   window.eval(js);
-  return { window, doc: window.document, calls };
+  return { window, doc: window.document, calls, saved };
 }
+
+const savedMonkey = (env) => env.saved
+  .filter((p) => Object.prototype.hasOwnProperty.call(p, "monkey_settings"))
+  .map((p) => JSON.parse(p.monkey_settings));
 
 const watchdog = setTimeout(() => {
   console.log("    (看门狗触发：疑似断言抛错导致未收尾)");
@@ -448,6 +454,131 @@ const watchdog = setTimeout(() => {
     const s = calls.filter((c) => c.fn === "monkey_start").pop();
     ok(!!s && s.args[2] === "" && s.args[14] === "8",
       "兜底：模式为时长时丢弃后塞的事件数，只下发时长");
+  }
+
+  console.log("[Q] 设置项持久化：修改即落盘 + 启动回填");
+  {
+    const env = mkEnv();
+    const { window, doc } = env;
+    await sleep(550);   // 等首轮事件轮询消费 booted（设置回填完成，允许落盘）
+    click(window, doc.getElementById("monkey-load"));
+    await waitFor(() => doc.querySelectorAll(".monkey-row").length === 3, 3000, "列表");
+    const rows = doc.querySelectorAll(".monkey-row");
+    const cb0 = rows[0].querySelector("input[type=checkbox]");
+    const cb1 = rows[1].querySelector("input[type=checkbox]");
+    cb0.checked = true; cb0.dispatchEvent(new window.Event("change", { bubbles: true }));
+    cb1.checked = true; cb1.dispatchEvent(new window.Event("change", { bubbles: true }));
+    const sys = doc.getElementById("monkey-system");
+    sys.checked = true; sys.dispatchEvent(new window.Event("change", { bubbles: true }));
+    const setVal = (id, v) => {
+      const el = doc.getElementById(id);
+      el.value = v;
+      el.dispatchEvent(new window.Event("change", { bubbles: true }));
+    };
+    setVal("monkey-events", "500");
+    setVal("monkey-throttle", "50");
+    setVal("monkey-seed", "42");
+    setVal("monkey-verbose", "2");
+    setVal("monkey-pct-touch", "40");
+    const lg = doc.getElementById("monkey-logcat");
+    lg.checked = false; lg.dispatchEvent(new window.Event("change", { bubbles: true }));
+    const igs = doc.getElementById("monkey-ignore-security");
+    igs.checked = true; igs.dispatchEvent(new window.Event("change", { bubbles: true }));
+    const mn = doc.getElementById("monkey-monitor-native");
+    mn.checked = true; mn.dispatchEvent(new window.Event("change", { bubbles: true }));
+    await sleep(60);
+    const list = savedMonkey(env);
+    const last = list[list.length - 1] || {};
+    ok(list.length > 0, "修改设置后有 save_settings(monkey_settings) 落盘");
+    ok(last.mode === "app", "记录运行模式（指定应用）");
+    ok(JSON.stringify(last.packages) === JSON.stringify(["com.foo.bar", "com.baz.app"]),
+      "记录已选应用包名：" + JSON.stringify(last.packages));
+    ok(last.include_system === true, "记录含系统应用开关");
+    ok(last.event_count === "500" && last.throttle === "50" && last.seed === "42"
+      && last.verbose === "2" && last.run_minutes === "",
+      "记录事件数 / 间隔 / 种子 / 日志等级 / 时长");
+    ok(last.pct && last.pct.touch === "40", "记录高级事件占比");
+    ok(last.logcat === false && last.ignore_security === true
+      && last.monitor_native_crashes === true, "记录同步 Logcat 与高级忽略选项");
+  }
+  {
+    const state = {
+      mode: "all", packages: ["com.keep.one", "com.keep.two"], include_system: true,
+      event_count: "", run_minutes: "15", throttle: "80", seed: "7", verbose: "3",
+      logcat: false, ignore_crashes: false, ignore_timeouts: false,
+      ignore_security: true, monitor_native_crashes: true,
+      pct: { touch: "35", rotation: "5" },
+    };
+    const env = mkEnv({}, null, { monkey_settings: JSON.stringify(state) });
+    const { doc } = env;
+    ok(await waitFor(() => doc.getElementById("monkey-minutes").value === "15", 3000,
+      "回填"), "启动回填 monkey_settings");
+    ok(doc.getElementById("monkey-mode-all").checked === true, "回填模式：全系统");
+    ok(doc.getElementById("monkey-app-area").hidden === true, "全系统模式同步隐藏应用区");
+    ok(doc.querySelectorAll(".monkey-chip").length === 2, "回填已选应用 chip");
+    ok(doc.getElementById("monkey-events").value === "" &&
+      doc.getElementById("monkey-minutes").value === "15",
+      "回填互斥的事件数/时长");
+    ok(doc.getElementById("monkey-minutes").classList.contains("monkey-active"),
+      "恢复后高亮时长框");
+    ok(doc.getElementById("monkey-throttle").value === "80" &&
+      doc.getElementById("monkey-seed").value === "7" &&
+      doc.getElementById("monkey-verbose").value === "3",
+      "回填间隔 / 种子 / 日志等级");
+    ok(doc.getElementById("monkey-logcat").checked === false &&
+      doc.getElementById("monkey-ignore-crashes").checked === false &&
+      doc.getElementById("monkey-ignore-timeouts").checked === false &&
+      doc.getElementById("monkey-ignore-security").checked === true &&
+      doc.getElementById("monkey-monitor-native").checked === true,
+      "回填同步 Logcat / 忽略选项 / native 监控");
+    ok(doc.getElementById("monkey-pct-touch").value === "35" &&
+      doc.getElementById("monkey-pct-rotation").value === "5",
+      "回填高级事件占比");
+    ok(savedMonkey(env).length === 0, "启动回填本身不重复写盘");
+  }
+
+  console.log("[R] 应用列表：首次进入 Monkey 页自动读取一次，之后不重复");
+  {
+    const env = mkEnv();
+    const { window, doc, calls } = env;
+    const countLoad = () => calls.filter((c) => c.fn === "appmgr_list").length;
+    await sleep(550);   // 等 booted 完成（默认停在截图子 tab）
+    ok(countLoad() === 0, "未进入 Monkey 页前不自动读取应用列表");
+    click(window, doc.querySelector('.tool-subtab[data-tool-tab="monkey"]'));
+    ok(await waitFor(() => doc.querySelectorAll(".monkey-row").length === 3, 3000,
+      "自动加载应用列表"), "首次进入 Monkey 页自动请求应用列表（无需先点按钮）");
+    await sleep(60);
+    const n = countLoad();
+    ok(n === 1, "首次自动只请求一次（实际 " + n + "）");
+    click(window, doc.querySelector('.tool-subtab[data-tool-tab="shot"]'));
+    click(window, doc.querySelector('.tool-subtab[data-tool-tab="monkey"]'));
+    await sleep(120);
+    ok(countLoad() === n, "切走再切回不重复自动读取");
+    click(window, doc.getElementById("monkey-load"));
+    ok(await waitFor(() => countLoad() === n + 1, 3000, "手动刷新"),
+      "手动点「读取应用列表」仍会强制刷新");
+  }
+  {
+    // 恢复「全系统」模式进入页面时不应为了隐藏的列表打设备；切回指定应用再自动读
+    const state = {
+      mode: "all", packages: [], include_system: false, event_count: "1000",
+      run_minutes: "", throttle: "100", seed: "", verbose: "1", logcat: true,
+      ignore_crashes: true, ignore_timeouts: true, ignore_security: false,
+      monitor_native_crashes: false, pct: {},
+    };
+    const env = mkEnv({}, null, { monkey_settings: JSON.stringify(state) });
+    const { window, doc, calls } = env;
+    const countLoad = () => calls.filter((c) => c.fn === "appmgr_list").length;
+    await waitFor(() => doc.getElementById("monkey-mode-all").checked === true, 3000,
+      "回填全系统");
+    click(window, doc.querySelector('.tool-subtab[data-tool-tab="monkey"]'));
+    await sleep(120);
+    ok(countLoad() === 0, "全系统模式进入页面不自动读取隐藏的应用列表");
+    const appMode = doc.getElementById("monkey-mode-app");
+    appMode.checked = true;
+    appMode.dispatchEvent(new window.Event("change", { bubbles: true }));
+    ok(await waitFor(() => doc.querySelectorAll(".monkey-row").length === 3, 3000,
+      "切回指定应用自动加载"), "切回指定应用模式后自动加载一次应用列表");
   }
 
   clearTimeout(watchdog);

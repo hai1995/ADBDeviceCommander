@@ -221,6 +221,21 @@ def test_main_tab_order_is_string_field():
         assert warnings and "main_tab_order" in warnings[0]
 
 
+def test_monkey_settings_is_string_field():
+    """Monkey 页用户设置以 JSON 对象字符串落盘（STR_KEYS 通用校验）：
+    合法字符串原样保留，非字符串回退默认空串并告警。"""
+    assert "monkey_settings" in prefs.PREFS_DEFAULTS
+    assert "monkey_settings" in prefs.STR_KEYS
+    raw = '{"mode":"app","packages":["com.demo"],"event_count":"500"}'
+    clean, warnings = prefs.sanitize_prefs({"monkey_settings": raw})
+    assert clean["monkey_settings"] == raw
+    assert warnings == []
+    for bad in (123, ["x"], {"mode": "app"}):
+        clean, warnings = prefs.sanitize_prefs({"monkey_settings": bad})
+        assert clean["monkey_settings"] == ""
+        assert warnings and "monkey_settings" in warnings[0]
+
+
 def test_sanitize_theme_choice_enforced():
     """主题 theme 只能取 dark/light/system，非法值（含 STR 分支会放过的字符串 /
     数字）必须回落 dark 并告警——这是浅色主题功能落地的配置闸门。"""

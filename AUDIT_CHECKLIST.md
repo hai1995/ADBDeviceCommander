@@ -30,12 +30,12 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 83（编号口径：第 1–83 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-18 |
-| 累计修复缺陷 | 67 项 = 第 1–56 轮 44 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18）+ 第 74 轮安全复审 14 项 + 第 77 轮用户反馈 3 项 + 第 78 轮单设备侧栏 1 项 + 第 79 轮无线连接 1 项 + 第 80 轮元素审查自动刷新 1 项 + 第 81 轮单设备隐藏冗余设备选择 1 项 + 第 82 轮设备掉线根因修复 1 项 + 第 83 轮启动优化 1 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-18 |
+| 累计审查轮次 | 84（编号口径：第 1–84 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-18 |
+| 累计修复缺陷 | 68 项 = 第 1–56 轮 44 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18）+ 第 74 轮安全复审 14 项 + 第 77 轮用户反馈 3 项 + 第 78 轮单设备侧栏 1 项 + 第 79 轮无线连接 1 项 + 第 80 轮元素审查自动刷新 1 项 + 第 81 轮单设备隐藏冗余设备选择 1 项 + 第 82 轮设备掉线根因修复 1 项 + 第 83 轮启动优化 1 项 + 第 84 轮 Monkey 设置持久化与列表自动加载 1 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-18 |
 | 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`、`999449b`、`bc6a115`、`90778a6`、`0dfbfc9`、`00752a6`、`c8d7282`、`a86c1d7`（详见 git log；其中 `e3cc5ce`/`a5aed26` 为 CI 自动发版提交） | 2026-12-18 |
 | 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已逐文件覆盖**；第6/7轮新增性能维度） | — |
 | 待审查 / 部分审查模块 | 无 | — |
-| 最近一次全量测试 | Python `2228 passed / 1 skipped`（第83轮新增 2 项：boot 不等待慢会话、预热期命令等待后执行）；前端 133 个测试文件全部通过（新增 `boot_fast_start.test.cjs` 21 断言；`boot_stuck_connection.test.cjs` 强化「boot 不被 default_save_dir 阻塞」断言；并行跑时 `perf_tab.test.cjs` 偶发受并发干扰，单独复跑 73/0 通过） | 2026-12-18 |
+| 最近一次全量测试 | Python `2229 passed / 1 skipped`（第84轮新增 1 项：`monkey_settings` 字符串字段校验）；前端 133 个测试文件全部通过（`monkey.test.cjs` 115 断言，含 Q/R 两组 24 条新增；并行跑时 `logcat_pkg_pid_persist.test.cjs` 偶发受并发时序影响，单独复跑 4/0 通过） | 2026-12-18 |
 | 最近一次静态检查 | `pyflakes backend core tools tests` 退出码 0；`ruff check .` 全绿；build/release 两份 YAML 可正常解析 | 2026-12-18 |
 | CI 状态 | ✅ 无遗留异常：第76轮提交 `577702c` 触发 build run `601`（`50220356499`）全绿——「测试（Python 3.11 + 前端 jsdom）」「打包（Windows x64）」两个 job 均 success；此前 `fbe55b4`→run `600`/release `120`、`fa7778b`→run `599`、`d00443a`→run `598`、`a86c1d7`→run `597` 全绿。本行随第76轮文档提交单独记录，该 docs-only 提交触发的 run 不再回溯登记（代码未变）。历史失败 run `49980735759`(release) 为 `test_auto_report_once_per_run` 竞态已修复；`49970265691` 为历史前端用例失败，当前 HEAD 不复现；更早的 cancelled 均为 concurrency 取代（非失败） | 2026-12-18 |
 ---
@@ -126,6 +126,7 @@
 | 第81轮 单设备隐藏冗余设备选择/标签（UX-081） | 1 | 下表 |
 | 第82轮 运行中设备反复掉线根因修复（RUNTIME-082） | 1 | 下表 |
 | 第83轮 启动优化（PERF-083） | 1 | 下表 |
+| 第84轮 Monkey 设置持久化与应用列表首次自动加载（UX-084） | 1 | 下表 |
 
 ### 第74轮 安全复审（AUD-074）
 
@@ -175,6 +176,12 @@
 |----|------|------|------|----------|
 | PERF-083-01 | 中 | ✅ 已优化（83轮） | `backend/controllers/base.py`、`backend/controllers/commands.py`、`frontend/index.html`、`frontend/js/app.js`、`main.py` | **启动耗时收敛**（承接第 66/68 轮遗留「load 0.92s 但 boot 到 7s」）：①`boot()` 曾同步创建 PowerShell 会话（`boot.session_ok` 2.1s）再推 booted，界面与设备首刷被一起挡后两秒 → 改为先推 booted/设备快照、先启动设备首刷与自动轮询，会话由后台 worker 预热；预热期点命令由执行 worker 等待会话就绪后继续（单飞锁 + 完成事件，不重复起进程、不再误报「会话尚未初始化」）；②前端启动链先 `await default_save_dir()`（桥接卡死时最多白等 5s）才调 `boot()` → 改为并发获取，booted 载荷直接用 `save_dir_effective` 回填保存目录；③`waitForApi`/`waitForApiMethod` 首检立即执行、轮询 50ms（桥接就绪后不再空等整轮）；④前端新增 `__adbdcTiming` 启动分段计时（inline/eval/start/api/bootCall/bootRequest/bootResponse/booted），随 `frontend.report` 与 `boot.bridge_probe` 落盘，后续现场日志可定位剩余耗时归属；新增 2 个后端用例、21 条 `boot_fast_start` 断言并强化 1 条 `boot_stuck_connection` 断言 |
 
+### 第84轮 Monkey 设置持久化与应用列表首次自动加载（UX-084）
+
+| ID | 级别 | 状态 | 位置 | 问题摘要 |
+|----|------|------|------|----------|
+| UX-084-01 | 低 | ✅ 已优化（84轮） | `core/prefs.py`、`frontend/js/app.js`、`tests/frontend/monkey.test.cjs`、`tests/test_core_prefs.py` | ①Monkey 页参数此前全是会话内状态，重启后回默认：config.json 新增 `monkey_settings`（JSON 对象字符串，STR_KEYS 校验），记录模式、已选应用包名、含系统应用、事件数 / 时长 / 间隔 / 种子 / 日志等级、同步 Logcat、12 项高级事件占比与忽略选项；change 即时落盘、文本 / 数字 input 300ms 防抖、启动测试前强制落盘；启动时在 `switchToolTab` 前回填（手改坏 JSON 静默回退默认），回填不写盘。②应用列表此前进入 Monkey 页需先手动点「读取应用列表」：首次进入且指定应用模式、已有受控设备时自动请求一次；无设备 / 全系统模式不消耗机会，设备到达或切回指定应用时补触发；每次会话只自动一次，切走再切回不重复，手动按钮仍强制刷新，在途请求后再触发合并补刷。新增 1 后端用例 + Q/R 两组 24 条前端断言 |
+
 ---
 
 ## 四、待办清单（下一轮目标）
@@ -186,6 +193,7 @@
 - [x] **P1** 审查 `core/apk.py` / `ui_dump.py` —— 第2轮完成，XML 三闸防护；MD5 加固见 AUDIT-002
 - [x] **P2** 审查 `backend/logcat_service.py` + `core/logcat.py` —— 第3轮完成，子串匹配无 ReDoS
 - [x] **P1** 继续推进启动优化（boot 异步预热会话 + 前端启动链减负 + 分段计时）—— 第83轮完成，详见 PERF-083-01
+- [x] **P1** Monkey 设置持久化 + 应用列表首次进入自动加载 —— 第84轮完成，详见 UX-084-01
 - [x] **P2** 审查 `backend/mf_capture_service.py` / `mf_native.py` —— 第3轮完成，签名校验+边界检查
 - [x] **P2** 通读 `backend/screen_service.py` / `settings.py` / `commands.py` —— 第3轮完成，防护完善
 - [x] **P2** 审查 `native/*.cpp` —— 第3轮完成，内存边界正确
@@ -228,6 +236,7 @@
 | 2026-12-18 | 81（单设备隐藏冗余设备选择与标签）| 新增 `syncSingleDeviceChrome()` 并在 `renderDevices` 调用：仅 1 台在线设备时隐藏元素审查设备下拉行（`#ui-dev-row`）及文件 / Logcat 实时监控 / 性能监控的「设备: xxx」标签（`#file-dev-now` / `#lc-dev` / `#perf-dev`）；0 台保留「未选设备」提示，多台或 1 在线+离线时恢复显示；隐藏元素审查下拉仍自动选中唯一设备且不触发采集；新增 `single_device_chrome.test.cjs` 16 断言，相关 6 个前端回归文件全部通过 | 本轮提交 |
 | 2026-12-18 | 82（运行中设备反复掉线根因修复）| 根因：空闲态唯一额外打设备的操作是 `DeviceMetricsMixin` 每 5s 的 `adb shell` 指标采样（且未持 `adb_io_lock`），叠加单设备概览在设备事件后立即自动发重型 `device_info` shell、UI dump 未与轮询互斥、重连后型号未缓存触发 `-l` 属性查询。修复：①指标稳定 20s 后才单次采样，失败冷却 60s，重连清空重新等窗口；②所有指标 shell 持 `adb_io_lock`，拿不到跳过不阻塞轮询；③`device_info` / UI dump 统一持 `adb_io_lock`，避免 `shell + adb devices` 并发；④型号缓存 `_model_cache` 跨移除保留，重连只走 `adb devices`；⑤侧栏概览改为稳定 10s 后仅自动读一次（显示「即将读取…」），之后仅手动刷新重读、重连不重读。新增 7 后端用例与 7 条前端断言；空闲态恢复为仅轻量 `adb devices` 轮询。 | 本轮提交 |
 | 2026-12-18 | 83（继续启动优化：boot 不再等 PowerShell + 前端启动链减负 + 分段计时）| 承接第 68 轮遗留：①`boot()` 改为先推 booted / 设备快照并启动首刷/轮询，PowerShell 会话由后台 worker 预热；命令在预热期点击由执行 worker 等待会话就绪后执行（`_ensure_default_session` 单飞锁+完成事件，不重复创建、不误报未初始化）；②前端 `default_save_dir()` 并发获取不再挡在 `boot()` 前，booted 用 `save_dir_effective` 回填保存目录；③`waitForApi`/`waitForApiMethod` 首检立即执行、轮询 50ms（桥接就绪后不再空等整轮）；④新增 `__adbdcTiming` 分段计时随 `frontend.report` 与 `boot.bridge_probe` 落盘；新增 2 后端用例、21 条 `boot_fast_start` 断言并强化 1 条 `boot_stuck_connection` 断言。 | 本轮提交 |
+| 2026-12-18 | 84（Monkey 设置持久化 + 应用列表首次进入自动加载）| ①config.json 新增 `monkey_settings`（JSON 对象字符串）持久化 Monkey 页全部设置：模式、已选应用、含系统应用、事件数/时长/间隔/种子/日志等级、同步 Logcat、12 项事件占比、忽略崩溃/ANR/安全异常、监控 native 崩溃；change 即时落盘、输入 300ms 防抖、启动前强制落盘；启动在切换工具子 tab 前回填，坏 JSON 静默回退默认且回填不重复写盘；②首次进入 Monkey 页（指定应用模式且已有受控设备）自动请求一次应用列表，无需先点按钮；无设备/全系统不消耗机会，设备到达或切回指定应用补触发；每次会话只自动一次、手动按钮仍强制刷新、在途再触发合并补刷。新增 1 后端用例与 Q/R 两组 24 条前端断言。 | 本轮提交 |
 
 > 第 1–55 轮的更新日志已归档到 `docs/archive/AUDIT_CHECKLIST-rounds-01-56.md` §二。
 

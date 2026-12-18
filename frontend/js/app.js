@@ -1570,6 +1570,8 @@
           Object.keys(devMetrics).forEach((s) => { if (!alive.has(s)) delete devMetrics[s]; });
         })();
         renderDevices(); renderFileDev(); renderPerfDev(); onAbout();
+        // Monkey 页正处于「指定应用」模式且设备刚就绪：补一次首次自动读取应用列表
+        if (toolActiveTab === "monkey") maybeAutoLoadMonkeyPackages();
         // 无线设备是「连上/断开」时才出现在列表里的：弹窗开着时同步刷新，
         // 否则用户刚连上却看到「当前没有无线设备」，会以为没成功。
         if (els.wifiModal && !els.wifiModal.classList.contains("hidden")) refreshWifi();
@@ -2169,6 +2171,10 @@
     // 否则首屏按 HTML 默认序排好、再被重排一次，用户会看到顺序跳一下。
     if (typeof s.tool_tab_order === "string") loadToolTabOrder(s.tool_tab_order);
     applyToolTabOrder();
+    // ---- Monkey 压力测试设置（JSON 对象字符串）----
+    // 必须在 switchToolTab 之前恢复：若上次就停在 Monkey 页且保存的是「全系统」，
+    // 提前回填模式可避免切页时按默认「指定应用」误触发一次应用列表自动读取。
+    restoreMonkeySettings(s.monkey_settings);
     // 恢复到上次停留的子 tab（tool_active_tab）；没记过 / key 已失效则回退截图。
     // persist:false —— 启动回填不该再写一次盘。
     switchToolTab(typeof s.tool_active_tab === "string" && s.tool_active_tab
@@ -4957,6 +4963,8 @@
   /* ---------------- 工具 ---------------- */
   function syncToolButtons() {
     const any = checkedDevices().length > 0;
+    // Monkey 页：指定应用模式且刚有受控设备（拖动/勾选/设备到达）时补首次自动读取
+    if (toolActiveTab === "monkey" && any) maybeAutoLoadMonkeyPackages();
     // 截图在途（shot_state running=true）时保持禁用：在途中改勾选不能把它
     // 放出来，恢复时也同样尊重当前勾选态（shotInFlight 与 !any 取或）。
     els.toolShot.disabled = !any || shotInFlight;
@@ -5495,6 +5503,12 @@
   // 事件数与时长互斥：当前选中的模式 "events" / "minutes"，默认按事件数（与 HTML 初值一致）。
   // 只做界面联动与参数兜底，后端 normalize 保留「两者共存时事件数优先」的既有语义。
   let monkeyRunMode = "events";
+  let monkeyPackagesLoaded = false; // 本次会话是否已成功加载过应用列表
+  let monkeyLoading = false;        // 应用列表请求在途（防止自动加载与手动点击并发）
+  let monkeyAutoLoadTried = false;  // 首次进入页自动加载是否已尝试（每次会话只自动一次）
+  let monkeyReloadPending = false;  // 列表请求在途时又触发了刷新（如切含系统应用）
+  let monkeyPrefsReady = false;     // 启动回填完成前不落盘，避免默认值覆盖已存配置
+  let monkeySaveTimer = null;       // 文本 / 数字输入防抖保存定时器
   const MONKEY_PCT_KEYS = [
     ["monkeyPctTouch", "touch"], ["monkeyPctMotion", "motion"],
     ["monkeyPctPinchzoom", "pinchzoom"], ["monkeyPctTrackball", "trackball"],
@@ -5515,21 +5529,162 @@
     if (els.monkeyAppArea) els.monkeyAppArea.hidden = !app;
   }
 
+  /* ---------- Monkey 设置项持久化（config.json 的 monkey_settings） ----------
+     设置项多且分散在面板各处，统一收集成一个 JSON 对象字符串落盘（与 lc_presets
+     同一套约定），启动时 applyBootSettings 调 restoreMonkeySettings 回填。
+     复选框 / 单选 / 下拉 / 数字框 change 立即保存，文本输入 input 300ms 防抖；
+     点「启动测试」前强制落盘一次，确保最后输入的值不丢。 */
+  const MONKEY_SAVED_STR_FIELDS = [
+    ["monkeyEvents", "event_count"], ["monkeyMinutes", "run_minutes"],
+    ["monkeyThrottle", "throttle"], ["monkeySeed", "seed"],
+    ["monkeyVerbose", "verbose"],
+  ];
+  const MONKEY_SAVED_BOOL_FIELDS = [
+    ["monkeySystem", "include_system"], ["monkeyLogcat", "logcat"],
+    ["monkeyIgnoreCrashes", "ignore_crashes"],
+    ["monkeyIgnoreTimeouts", "ignore_timeouts"],
+    ["monkeyIgnoreSecurity", "ignore_security"],
+    ["monkeyMonitorNative", "monitor_native_crashes"],
+  ];
+
+  function monkeyCollectSettings() {
+    const str = (el) => String((el && el.value) || "").trim();
+    const pct = {};
+    MONKEY_PCT_KEYS.forEach(([elKey, apiKey]) => {
+      const raw = str(els[elKey]);
+      if (raw !== "") pct[apiKey] = raw;
+    });
+    const out = {
+      mode: monkeyIsAppMode() ? "app" : "all",
+      packages: monkeySelected.slice(),
+      pct: pct,
+    };
+    MONKEY_SAVED_STR_FIELDS.forEach(([elKey, key]) => { out[key] = str(els[elKey]); });
+    MONKEY_SAVED_BOOL_FIELDS.forEach(([elKey, key]) => {
+      out[key] = !!(els[elKey] && els[elKey].checked);
+    });
+    return out;
+  }
+
+  function saveMonkeySettings() {
+    if (!monkeyPrefsReady) return;
+    if (monkeySaveTimer) { clearTimeout(monkeySaveTimer); monkeySaveTimer = null; }
+    persistPref("monkey_settings", JSON.stringify(monkeyCollectSettings()));
+  }
+
+  function scheduleSaveMonkeySettings() {
+    if (!monkeyPrefsReady) return;
+    if (monkeySaveTimer) clearTimeout(monkeySaveTimer);
+    monkeySaveTimer = setTimeout(() => {
+      monkeySaveTimer = null;
+      persistPref("monkey_settings", JSON.stringify(monkeyCollectSettings()));
+    }, 300);
+  }
+
+  function restoreMonkeySettings(raw) {
+    monkeyPrefsReady = false;
+    let st = null;
+    if (typeof raw === "string" && raw.trim()) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) st = parsed;
+      } catch (_) { st = null; }   // 手改坏 / 旧格式：静默回退界面默认
+    }
+    if (st) {
+      // 模式单选
+      if (st.mode === "all" && els.monkeyModeAll) els.monkeyModeAll.checked = true;
+      else if (st.mode === "app" && els.monkeyModeApp) els.monkeyModeApp.checked = true;
+      // 已选应用（去重、限长、限量，避免手改配置把界面撑爆）
+      if (Array.isArray(st.packages)) {
+        const seen = new Set();
+        const list = [];
+        st.packages.forEach((p) => {
+          if (typeof p !== "string") return;
+          const v = p.trim();
+          if (!v || v.length > 200 || seen.has(v) || list.length >= 500) return;
+          seen.add(v);
+          list.push(v);
+        });
+        monkeySelected = list;
+      }
+      MONKEY_SAVED_STR_FIELDS.forEach(([elKey, key]) => {
+        const v = st[key];
+        const el = els[elKey];
+        if (typeof v !== "string" || !el) return;
+        const val = v.trim();
+        if (el.tagName === "SELECT") {
+          if (Array.from(el.options).some((o) => o.value === val)) el.value = val;
+        } else {
+          el.value = val;
+        }
+      });
+      MONKEY_SAVED_BOOL_FIELDS.forEach(([elKey, key]) => {
+        if (typeof st[key] === "boolean" && els[elKey]) els[elKey].checked = st[key];
+      });
+      if (st.pct && typeof st.pct === "object" && !Array.isArray(st.pct)) {
+        MONKEY_PCT_KEYS.forEach(([elKey, apiKey]) => {
+          const v = st.pct[apiKey];
+          if (typeof v === "string" && els[elKey]) els[elKey].value = v.trim();
+        });
+      }
+    }
+    // 事件数 / 时长互斥：按恢复后的实际值确定当前模式与高亮
+    const ev = els.monkeyEvents, mi = els.monkeyMinutes;
+    if (ev && mi && !String(ev.value || "").trim() && String(mi.value || "").trim()) {
+      monkeyRunMode = "minutes";
+    } else {
+      monkeyRunMode = "events";
+    }
+    syncMonkeyMode();
+    renderMonkeyPicked();
+    syncMonkeyRunMode();
+    if (monkeyPackages.length) renderMonkeyList();
+    monkeyPrefsReady = true;
+  }
+
+  /* 首次进入 Monkey 页（指定应用模式且已有受控设备）自动读取一次应用列表，
+     省去用户先点「读取应用列表」。无设备 / 非应用模式不消耗机会，等设备到达或
+     切到指定应用模式时再触发；每次会话只自动一次，手动按钮随时可强制刷新。 */
+  function maybeAutoLoadMonkeyPackages() {
+    if (monkeyPackagesLoaded || monkeyLoading || monkeyAutoLoadTried) return;
+    if (!monkeyIsAppMode()) return;
+    if (!firstChecked()) return;
+    monkeyAutoLoadTried = true;
+    loadMonkeyPackages();
+  }
+
   async function loadMonkeyPackages() {
     if (!els.monkeyLoad) return;
+    if (monkeyLoading) { monkeyReloadPending = true; return; }
+    monkeyLoading = true;
     markBtnBusy(els.monkeyLoad, true);
     const includeSystem = !!(els.monkeySystem && els.monkeySystem.checked);
-    const res = await callApi(api.appmgr_list(null, includeSystem));
-    markBtnBusy(els.monkeyLoad, false);
-    if (!res) return;
+    let res = null;
+    try {
+      res = await callApi(api.appmgr_list(null, includeSystem));
+    } finally {
+      monkeyLoading = false;
+      markBtnBusy(els.monkeyLoad, false);
+    }
+    const again = () => {
+      if (monkeyReloadPending && !monkeyLoading) {
+        monkeyReloadPending = false;
+        loadMonkeyPackages();
+      }
+    };
+    if (!res) { again(); return; }
     if (res.ok === false) {
       monkeyPackages = [];
       renderMonkeyList();
-      return pushStatus("warn", "⚠ 读取应用列表失败：" + (res.reason || "未知原因"));
+      pushStatus("warn", "⚠ 读取应用列表失败：" + (res.reason || "未知原因"));
+      again();
+      return;
     }
     monkeyPackages = res.packages || [];
+    monkeyPackagesLoaded = true;
     renderMonkeyList();
     pushStatus("ok", "✓ 已读取 " + monkeyPackages.length + " 个应用（可勾选参与 Monkey 测试）");
+    again();
   }
 
   function renderMonkeyPicked() {
@@ -5551,6 +5706,7 @@
         monkeySelected = monkeySelected.filter((p) => p !== pkg);
         renderMonkeyPicked();
         renderMonkeyList();
+        saveMonkeySettings();
       });
       els.monkeyPicked.appendChild(chip);
     });
@@ -5585,6 +5741,7 @@
           monkeySelected = monkeySelected.filter((p) => p !== pkg);
         }
         renderMonkeyPicked();
+        saveMonkeySettings();
       });
       const name = document.createElement("span");
       name.className = "monkey-row-pkg";
@@ -5749,6 +5906,7 @@
 
   async function startMonkey() {
     if (monkeyRunning) return;
+    saveMonkeySettings();   // 启动前把当前设置（含防抖未落盘的输入）强制落盘
     const params = monkeyCollectParams();
     if (monkeyIsAppMode() && !params.packages.length) {
       return pushStatus("warn", "⚠ 请先勾选至少一个应用，或切换到「全系统」模式。");
@@ -6232,8 +6390,9 @@
     }
     // 切回 Monkey 面板时主动拉一次状态：测试可能在别的 tab 跑完 / 起崩，
     // 事件在离开期间已推送过，按钮态与输出面板此刻要重新对齐。
-    if (key === "monkey" && typeof refreshMonkeyState === "function") {
-      refreshMonkeyState();
+    if (key === "monkey") {
+      if (typeof refreshMonkeyState === "function") refreshMonkeyState();
+      maybeAutoLoadMonkeyPackages();
     }
   }
 
@@ -12135,8 +12294,13 @@
     if (els.appmgrSearch) els.appmgrSearch.addEventListener("input", renderAppmgrList);
     if (els.appmgrSystem) els.appmgrSystem.addEventListener("change", loadAppmgrPackages);
     // Monkey 压力测试
-    if (els.monkeyModeApp) els.monkeyModeApp.addEventListener("change", () => { syncMonkeyMode(); renderMonkeyPicked(); });
-    if (els.monkeyModeAll) els.monkeyModeAll.addEventListener("change", () => { syncMonkeyMode(); renderMonkeyPicked(); });
+    if (els.monkeyModeApp) els.monkeyModeApp.addEventListener("change", () => {
+      syncMonkeyMode(); renderMonkeyPicked(); saveMonkeySettings();
+      maybeAutoLoadMonkeyPackages();   // 从全系统切回指定应用时补自动读取
+    });
+    if (els.monkeyModeAll) els.monkeyModeAll.addEventListener("change", () => {
+      syncMonkeyMode(); renderMonkeyPicked(); saveMonkeySettings();
+    });
     if (els.monkeyLoad) els.monkeyLoad.addEventListener("click", loadMonkeyPackages);
     // 全选 / 取消全选：只作用于当前搜索过滤出的可见应用，避免误选被过滤项。
     if (els.monkeySelectAll) els.monkeySelectAll.addEventListener("click", () => {
@@ -12151,12 +12315,47 @@
       }
       renderMonkeyList();
       renderMonkeyPicked();
+      saveMonkeySettings();
     });
-    if (els.monkeySystem) els.monkeySystem.addEventListener("change", loadMonkeyPackages);
+    if (els.monkeySystem) {
+      els.monkeySystem.addEventListener("change", () => {
+        saveMonkeySettings();
+        loadMonkeyPackages();
+      });
+    }
     if (els.monkeySearch) els.monkeySearch.addEventListener("input", renderMonkeyList);
-    // 事件数 / 时长互斥：一输入就清空对方并切换高亮；监听 input 覆盖键盘输入、粘贴、滚轮改值。
-    if (els.monkeyEvents) els.monkeyEvents.addEventListener("input", () => syncMonkeyRunMode("events"));
-    if (els.monkeyMinutes) els.monkeyMinutes.addEventListener("input", () => syncMonkeyRunMode("minutes"));
+    // 设置项落盘：复选框 / 下拉 / 数字框 change 立即保存，文本 / 数字输入 input
+    // 走 300ms 防抖；事件数 / 时长的 input 还要保持互斥联动与高亮。
+    if (els.monkeyEvents) {
+      els.monkeyEvents.addEventListener("input", () => {
+        syncMonkeyRunMode("events"); scheduleSaveMonkeySettings();
+      });
+      els.monkeyEvents.addEventListener("change", saveMonkeySettings);
+    }
+    if (els.monkeyMinutes) {
+      els.monkeyMinutes.addEventListener("input", () => {
+        syncMonkeyRunMode("minutes"); scheduleSaveMonkeySettings();
+      });
+      els.monkeyMinutes.addEventListener("change", saveMonkeySettings);
+    }
+    [["monkeyThrottle"], ["monkeySeed"]].forEach(([k]) => {
+      const el = els[k];
+      if (!el) return;
+      el.addEventListener("input", scheduleSaveMonkeySettings);
+      el.addEventListener("change", saveMonkeySettings);
+    });
+    if (els.monkeyVerbose) els.monkeyVerbose.addEventListener("change", saveMonkeySettings);
+    if (els.monkeyLogcat) els.monkeyLogcat.addEventListener("change", saveMonkeySettings);
+    MONKEY_PCT_KEYS.forEach(([elKey]) => {
+      const el = els[elKey];
+      if (!el) return;
+      el.addEventListener("input", scheduleSaveMonkeySettings);
+      el.addEventListener("change", saveMonkeySettings);
+    });
+    [["monkeyIgnoreCrashes"], ["monkeyIgnoreTimeouts"], ["monkeyIgnoreSecurity"],
+     ["monkeyMonitorNative"]].forEach(([k]) => {
+      if (els[k]) els[k].addEventListener("change", saveMonkeySettings);
+    });
     syncMonkeyRunMode();   // 初始化高亮：按 HTML 初值（事件数 1000）标记
     if (els.monkeyStart) els.monkeyStart.addEventListener("click", startMonkey);
     if (els.monkeyStop) els.monkeyStop.addEventListener("click", stopMonkey);
