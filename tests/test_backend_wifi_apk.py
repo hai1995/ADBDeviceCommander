@@ -12,6 +12,7 @@ import time
 import pytest
 
 import backend.controller as ctrl
+import backend.controllers.settings as settings_mod
 from backend.controller import WebApi
 
 
@@ -267,7 +268,10 @@ def test_wifi_connect_unauthorized_gives_guidance(api, monkeypatch):
 
 
 def test_wifi_connect_offline_gives_guidance(api, monkeypatch):
-    """设备已注册但 offline（连接未就绪）→ 给出 offline 提示。"""
+    """设备已注册但 offline（连接未就绪）→ 等待重试后给出 offline 提示。"""
+    monkeypatch.setattr(settings_mod, "WIFI_CONNECT_OFFLINE_WAIT_S", 0)
+    monkeypatch.setattr(settings_mod, "WIFI_CONNECT_RETRY_WAIT_S", 0)
+
     def fake_run(cmd, **kw):
         if len(cmd) > 1 and cmd[1] == "connect":
             return _R("", "failed to connect to '172.20.2.35:5555': Connection refused")
@@ -281,6 +285,75 @@ def test_wifi_connect_offline_gives_guidance(api, monkeypatch):
     assert res["ok"] is False, res
     assert "offline" in res["reason"].lower(), res
     assert api.wifi_state()["recent"] == []
+
+
+def test_wifi_connect_waits_for_transient_offline_to_become_device(api, monkeypatch):
+    """adb connect 后设备短暂 offline，应轮询等到 device 而不是立刻判失败。"""
+    monkeypatch.setattr(settings_mod, "WIFI_CONNECT_OFFLINE_WAIT_S", 1.0)
+    states = ["offline", "offline", "device"]
+
+    def fake_run(cmd, **kw):
+        if len(cmd) > 1 and cmd[1] == "connect":
+            return _R("", "connected to 172.20.2.35:5555")
+        if len(cmd) > 1 and cmd[1] == "devices":
+            st = states.pop(0) if states else "device"
+            return _R("List of devices attached\n172.20.2.35:5555\t%s\n" % st)
+        return _R()
+    _patch_run(monkeypatch, fake_run)
+    monkeypatch.setattr(api.workers, "spawn", lambda *a, **k: None)
+
+    res = api.wifi_connect("172.20.2.35:5555")
+    assert res["ok"] is True, res
+    assert api.wifi_state()["recent"] == ["172.20.2.35:5555"]
+
+
+def test_wifi_connect_retries_stale_offline_entry(api, monkeypatch):
+    """持续 offline 时清理残留条目并重连一次（切 USB → 无线常见）。"""
+    monkeypatch.setattr(settings_mod, "WIFI_CONNECT_OFFLINE_WAIT_S", 0)
+    monkeypatch.setattr(settings_mod, "WIFI_CONNECT_RETRY_WAIT_S", 0.5)
+    calls = []
+    disconnected = {"done": False}
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        if len(cmd) > 1 and cmd[1] == "connect":
+            return _R("", "connected to 172.20.2.35:5555")
+        if len(cmd) > 1 and cmd[1] == "disconnect":
+            disconnected["done"] = True
+            return _R("disconnected 172.20.2.35:5555", "")
+        if len(cmd) > 1 and cmd[1] == "devices":
+            if disconnected["done"]:
+                return _R("List of devices attached\n172.20.2.35:5555\tdevice\n")
+            return _R("List of devices attached\n172.20.2.35:5555\toffline\n")
+        return _R()
+    _patch_run(monkeypatch, fake_run)
+    monkeypatch.setattr(api.workers, "spawn", lambda *a, **k: None)
+
+    res = api.wifi_connect("172.20.2.35:5555")
+    assert res["ok"] is True, res
+    assert _adb(calls, "adb", "disconnect")[0] == ["adb", "disconnect",
+                                                   "172.20.2.35:5555"]
+    assert len(_adb(calls, "adb", "connect")) == 2
+
+
+def test_wifi_enable_picks_reachable_ip_among_multiple_candidates(api, monkeypatch):
+    """多网卡时用 TCP 探测挑可达 IP，避免填入车机内网/不可达地址。"""
+    route = ("default via 192.168.71.1 dev wlan0 proto dhcp src 192.168.71.1\n"
+             "192.168.0.0/24 dev eth0 proto kernel scope link src 192.168.0.3\n")
+
+    def fake_run(cmd, **kw):
+        if len(cmd) > 3 and cmd[3] == "shell":
+            return _R(route)
+        return _R("", "restarting in TCP mode port: 5555")
+
+    _patch_run(monkeypatch, fake_run)
+    monkeypatch.setattr(settings_mod, "_wifi_tcp_open",
+                        lambda host, port, timeout=0.3: host == "192.168.0.3")
+    res = api.wifi_enable("A1")
+    assert res["ok"] is True
+    assert res["address"] == "192.168.0.3:5555", res
+    assert res["results"][0]["ip"] == "192.168.0.3"
+    assert res["results"][0]["iface"] == "eth0"
 
 
 def test_wifi_connect_genuine_failure_not_in_devices(api, monkeypatch):

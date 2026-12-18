@@ -787,7 +787,10 @@ def test_upload_stream_falls_back_without_p_on_old_adb(monkeypatch):
 
     class FakeProc:
         def __init__(self, argv, **kw):
-            calls.append(list(argv))
+            # 只记录 push 调用：别的用例泄漏的后台轮询也可能走 Popen 打一条
+            # `adb devices`，会把精确调用次数断言带偏（与上方用例同因）。
+            if "push" in list(argv):
+                calls.append(list(argv))
             old_adb = "-p" in argv
             self.stdout = io.StringIO(
                 "error: unknown option 'p'\n" if old_adb
@@ -816,7 +819,8 @@ def test_upload_stream_no_fallback_on_real_failure(monkeypatch):
 
     class FakeProc:
         def __init__(self, argv, **kw):
-            calls.append(list(argv))
+            if "push" in list(argv):
+                calls.append(list(argv))
             self.stdout = io.StringIO("adb: error: failed to copy: remote offline\n")
             self.returncode = 1
 

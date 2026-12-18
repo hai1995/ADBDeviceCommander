@@ -65,6 +65,22 @@ def _adb_server_probe(port=None):
         return "unknown"
 
 
+# 无线连接状态轮询窗口：adb connect 成功后设备常先以 offline 出现（adbd 刚从
+# USB 切到 TCP 模式，握手/认证尚未完成），需要等它变成 device；超时后再清理
+# 陈旧 offline 条目重连一次。单测可 monkeypatch 为 0 避免等待。
+WIFI_CONNECT_OFFLINE_WAIT_S = 6.0
+WIFI_CONNECT_RETRY_WAIT_S = 4.0
+
+
+def _wifi_tcp_open(host, port, timeout=0.3):
+    """从电脑侧探测 host:port 是否可建立 TCP 连接（多网卡 IP 选择用）。"""
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
 def _adb_server_listening(port=None):
     """本机 adb server 是否已在监听（纯 TCP 探测，不执行任何 adb 子命令）。
 
@@ -560,6 +576,43 @@ class SettingsMixin:
             "selected": self.devices.selected_serials(),
         }
 
+    def _wifi_wait_state(self, addr, timeout_s):
+        """轮询 adb devices，等地址从 offline/空 变成 device 或 unauthorized。
+
+        `adb connect` 报 connected 只代表 TCP 建连完成，安卓端握手/认证还在进行；
+        立刻查 `adb devices` 常抓到瞬态 offline。旧实现直接判失败，正是日志里
+        「已检测到新设备 192.168.0.3:5555」后紧接着「offline 失败」的原因。
+        """
+        try:
+            wait = float(timeout_s)
+        except (TypeError, ValueError):
+            wait = 0.0
+        if wait <= 0:
+            return self._wifi_device_state(addr)
+        deadline = time.monotonic() + wait
+        state = ""
+        while True:
+            state = self._wifi_device_state(addr)
+            if state in ("device", "unauthorized"):
+                return state
+            if time.monotonic() >= deadline:
+                return state
+            time.sleep(0.25)
+
+    def _wifi_retry_offline(self, addr):
+        """清掉 adb 里残留的 offline 条目并重新 connect（针对陈旧会话）。"""
+        with contextlib.suppress(Exception):
+            subprocess.run([self._adb_argv(), "disconnect", addr],
+                           **adb_kwargs(8))
+        try:
+            r = subprocess.run([self._adb_argv(), "connect", addr],
+                               **adb_kwargs(25))
+        except Exception as e:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
+            return None, f"执行 adb connect 失败：{e}"
+        res = wifi.parse_connect_output(
+            (r.stdout or "") + "\n" + (r.stderr or ""))
+        return res, None
+
     def wifi_connect(self, address):
         """`adb connect <ip:port>`：连上后立刻刷新设备列表。
 
@@ -575,6 +628,12 @@ class SettingsMixin:
         try:
             r = subprocess.run([self._adb_argv(), "connect", addr],
                                **adb_kwargs(25))
+        except subprocess.TimeoutExpired:
+            self._push_status(
+                "err", f"✗ 无线连接失败（{addr}）：连接超时——设备不可达，请确认电脑与车机在同一网段",
+                toast=True)
+            return {"ok": False, "reason": "连接超时，设备不可达（请确认同一网段）",
+                    "address": addr}
         except Exception as e:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
             self._push_status(
                 "err", f"✗ 无线连接失败（{addr}）：执行 adb connect 失败：{e}", toast=True)
@@ -595,12 +654,51 @@ class SettingsMixin:
                     "reason": "设备未授权，请在设备上点「允许 USB 调试」后重试",
                     "address": addr}
         if state == "offline":
+            # 关键：offline 是常见瞬态（adbd 刚切 TCP / 从 USB 切无线），等它
+            # 完成握手，不要 5 毫秒就判死刑。超时后再清掉残留条目重连一次。
+            state = self._wifi_wait_state(addr, WIFI_CONNECT_OFFLINE_WAIT_S)
+            if state == "device":
+                return self._wifi_connect_ok(addr)
+            if state == "unauthorized":
+                self._push_status(
+                    "err", "✗ 无线连接失败（{}）：设备未授权——请在车机 / 手机端"
+                           "「允许 USB 调试吗」弹窗里点「允许」，再重新连接".format(addr), toast=True)
+                return {"ok": False,
+                        "reason": "设备未授权，请在设备上点「允许 USB 调试」后重试",
+                        "address": addr}
+            res2, err2 = self._wifi_retry_offline(addr)
+            if err2:
+                self._push_status(
+                    "err", f"✗ 无线连接失败（{addr}）：{err2}", toast=True)
+                return {"ok": False, "reason": err2, "address": addr}
+            state = self._wifi_wait_state(addr, WIFI_CONNECT_RETRY_WAIT_S)
+            if state == "device":
+                return self._wifi_connect_ok(addr)
+            if state == "unauthorized":
+                self._push_status(
+                    "err", "✗ 无线连接失败（{}）：设备未授权——请在车机 / 手机端"
+                           "「允许 USB 调试吗」弹窗里点「允许」，再重新连接".format(addr), toast=True)
+                return {"ok": False,
+                        "reason": "设备未授权，请在设备上点「允许 USB 调试」后重试",
+                        "address": addr}
+            if res2:
+                res = res2
+            if state != "offline":
+                if res["ok"]:
+                    # adb connect 明确报成功且设备不在 offline 态：与主路径兜底
+                    # 一致，按成功处理，避免「连上了却报 offline」。
+                    return self._wifi_connect_ok(addr)
+                # 重连后设备彻底不在列表：按 adb 输出解释，别误导成 offline
+                self._push_status(
+                    "err", "✗ 无线连接失败（{}）：{}".format(addr, res["message"]), toast=True)
+                return {"ok": False, "reason": res["message"], "address": addr}
             self._push_status(
                 "err", "✗ 无线连接失败（{}）：设备已注册但连接未就绪（offline）——"
-                       "确认电脑与设备在同一网段后，稍等几秒再试".format(addr),
+                       "请确认电脑与车机在同一网段且未开启 AP 隔离；若仍不行，"
+                       "重新插 USB 执行「开启无线调试」后再试".format(addr),
                 toast=True)
             return {"ok": False,
-                    "reason": "设备已注册但连接未就绪（offline），稍后重试",
+                    "reason": "设备已注册但连接未就绪（offline），请确认同网段后重试",
                     "address": addr}
         if not res["ok"]:
             self._push_status("err", "✗ 无线连接失败（{}）：{}".format(addr, res["message"]), toast=True)
@@ -670,16 +768,34 @@ class SettingsMixin:
                            self._adb_argv(), True, True)
         return {"ok": True, "address": addr}
 
-    def _device_ip(self, serial):
-        """读设备自身 IP（`ip route` + `ip -4 addr`）。返回 (ip, iface)。"""
+    def _device_ips(self, serial):
+        """读设备自身所有候选 IP（`ip route` + `ip -4 addr`）。"""
         script = "ip route 2>/dev/null; echo @@ADDR; ip -4 addr 2>/dev/null"
         try:
             r = subprocess.run(
                 [self._adb_argv(), "-s", serial, "shell", script],
                 **adb_kwargs(15))
         except Exception:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
-            return "", ""
-        return wifi.parse_device_ip(r.stdout or "")
+            return []
+        return wifi.parse_device_ips(r.stdout or "")
+
+    def _device_ip(self, serial):
+        """读设备自身首选 IP（`ip route` + `ip -4 addr`）。返回 (ip, iface)。"""
+        ips = self._device_ips(serial)
+        return ips[0] if ips else ("", "")
+
+    def _wifi_pick_reachable(self, ips, port):
+        """多网卡时探测哪个候选 IP 的 TCP 端口真实可达（电脑侧）。"""
+        if len(ips) <= 1:
+            return ips[0] if ips else ("", "")
+        deadline = time.monotonic() + 2.5
+        while True:
+            for ip, iface in ips:
+                if _wifi_tcp_open(ip, port, 0.3):
+                    return ip, iface
+            if time.monotonic() >= deadline:
+                return ("", "")
+            time.sleep(0.15)
 
     def wifi_enable(self, serial=None, port=None):
         """对目标设备执行 `adb tcpip <port>`，顺便把设备 IP 一起取回来。
@@ -701,7 +817,8 @@ class SettingsMixin:
             return {"ok": False, "reason": "请先在左侧勾选设备（首次开启必须走 USB）"}
         results = []
         for s in targets:
-            ip, iface = self._device_ip(s)
+            ips = self._device_ips(s)
+            ip, iface = ips[0] if ips else ("", "")
             try:
                 r = subprocess.run(
                     [self._adb_argv(), "-s", s, "tcpip", str(p)],
@@ -710,6 +827,14 @@ class SettingsMixin:
             except Exception as e:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
                 out = str(e)
             res = wifi.parse_tcpip_output(out)
+            if res["ok"] and len(ips) > 1:
+                chosen_ip, chosen_iface = self._wifi_pick_reachable(ips, p)
+                if chosen_ip:
+                    ip, iface = chosen_ip, chosen_iface
+                else:
+                    res["message"] += ("；检测到多个网卡地址但都未探测到可达，"
+                                       "已填入首选 {}，若连接超时请确认电脑与车机同网段"
+                                       .format(ip or "（无）"))
             addr = f"{ip}:{p:d}" if ip else ""
             results.append({
                 "serial": s, "ip": ip, "iface": iface,

@@ -146,6 +146,24 @@ def test_parse_connect_refused_explains_next_step():
     assert "无线调试" in res["message"]
 
 
+def test_parse_device_ips_lists_all_candidates():
+    raw = ("default via 192.168.71.1 dev wlan0 proto dhcp src 192.168.71.1\n"
+           "192.168.0.0/24 dev eth0 proto kernel scope link src 192.168.0.3\n"
+           "@@ADDR\n2: wlan0: <UP>\n"
+           "    inet 192.168.71.1/24 brd 192.168.71.255 scope global wlan0\n"
+           "3: eth0: <UP>\n"
+           "    inet 192.168.0.3/24 brd 192.168.0.255 scope global eth0\n")
+    assert w.parse_device_ips(raw) == [
+        ("192.168.71.1", "wlan0"), ("192.168.0.3", "eth0")]
+
+
+def test_explain_connect_failure_windows_10060_is_network_guidance():
+    msg = w.explain_connect_failure(
+        "cannot connect to 192.168.71.1:5555: 由于连接方在一段时间后没有"
+        "正确答复或连接的主机没有反应，连接尝试失败。 (10060)")
+    assert "不可达" in msg and "同一" in msg
+
+
 def test_parse_connect_empty_output_is_failure():
     res = w.parse_connect_output("")
     assert res["ok"] is False and "没有" in res["message"]

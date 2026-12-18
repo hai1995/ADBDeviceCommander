@@ -30,12 +30,12 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 78（编号口径：第 1–78 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-18 |
-| 累计修复缺陷 | 62 项 = 第 1–56 轮 44 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18）+ 第 74 轮安全复审 14 项 + 第 77 轮用户反馈 3 项 + 第 78 轮单设备侧栏 1 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-18 |
+| 累计审查轮次 | 79（编号口径：第 1–79 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-18 |
+| 累计修复缺陷 | 63 项 = 第 1–56 轮 44 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18）+ 第 74 轮安全复审 14 项 + 第 77 轮用户反馈 3 项 + 第 78 轮单设备侧栏 1 项 + 第 79 轮无线连接 1 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-18 |
 | 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`、`999449b`、`bc6a115`、`90778a6`、`0dfbfc9`、`00752a6`、`c8d7282`、`a86c1d7`（详见 git log；其中 `e3cc5ce`/`a5aed26` 为 CI 自动发版提交） | 2026-12-18 |
 | 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已逐文件覆盖**；第6/7轮新增性能维度） | — |
 | 待审查 / 部分审查模块 | 无 | — |
-| 最近一次全量测试 | Python 2214 passed / 1 skipped（第78轮新增 2 项：`test_device_overview_returns_compact_fields_only`、`test_device_overview_forwards_failure`；第77轮 5 项见前）；前端受影响的 9 个设备栏用例 + 新增 `side_overview.test.cjs`（18 断言）全部通过 | 2026-12-18 |
+| 最近一次全量测试 | Python 2219 passed / 1 skipped（第79轮新增 5 项：`test_wifi_connect_waits_for_transient_offline_to_become_device`、`test_wifi_connect_retries_stale_offline_entry`、`test_wifi_enable_picks_reachable_ip_among_multiple_candidates`、`test_parse_device_ips_lists_all_candidates`、`test_explain_connect_failure_windows_10060_is_network_guidance`）；前端 `wifi_apk_devinfo.test.cjs` 50 断言通过 | 2026-12-18 |
 | 最近一次静态检查 | `pyflakes backend core tools tests` 退出码 0；`ruff check .` 全绿；build/release 两份 YAML 可正常解析 | 2026-12-18 |
 | CI 状态 | ✅ 无遗留异常：第76轮提交 `577702c` 触发 build run `601`（`50220356499`）全绿——「测试（Python 3.11 + 前端 jsdom）」「打包（Windows x64）」两个 job 均 success；此前 `fbe55b4`→run `600`/release `120`、`fa7778b`→run `599`、`d00443a`→run `598`、`a86c1d7`→run `597` 全绿。本行随第76轮文档提交单独记录，该 docs-only 提交触发的 run 不再回溯登记（代码未变）。历史失败 run `49980735759`(release) 为 `test_auto_report_once_per_run` 竞态已修复；`49970265691` 为历史前端用例失败，当前 HEAD 不复现；更早的 cancelled 均为 concurrency 取代（非失败） | 2026-12-18 |
 ---
@@ -121,6 +121,7 @@
 | 第74轮 安全复审（AUD-074-01~14） | 14 | 下表 |
 | 第77轮 用户反馈与界面美化（RUNTIME/UX-077） | 3 | 下表 |
 | 第78轮 单设备侧栏概览与快捷操作（UX-078） | 1 | 下表 |
+| 第79轮 USB 开无线失败修复（RUNTIME-079） | 1 | 下表 |
 
 ### 第74轮 安全复审（AUD-074）
 
@@ -154,6 +155,12 @@
 | ID | 级别 | 状态 | 位置 | 问题摘要 |
 |----|------|------|------|----------|
 | UX-078-01 | 低 | ✅ 已优化（78轮） | `frontend/index.html`、`frontend/css/app.css`、`frontend/js/app.js`、`backend/controllers/deviceinfo.py` | 单设备时左侧「已连接设备」下方大片空白：新增自适应「设备概览 + 快捷操作」面板。概览显示系统版本/SDK、分辨率与 DPI、CPU 架构、电量与充电状态、存储已用/总量、USB/无线连接；快捷操作提供立即截图、录屏、文件、Logcat、设备信息、无线调试。后端新增精简 `device_overview(serial)`（复用 device_info 解析但只回传侧栏字段）；前端 60s 缓存 + 换设备/手动刷新重读 + 请求序号防乱序，多设备/0 设备/侧栏折叠时自动隐藏，保持原列表滚动行为；所有设备回传值用 `textContent` 渲染防注入 |
+
+### 第79轮 USB 已连设备开启无线连接失败（RUNTIME-079）
+
+| ID | 级别 | 状态 | 位置 | 问题摘要 |
+|----|------|------|------|----------|
+| RUNTIME-079-01 | 中高 | ✅ 已修复（79轮） | `backend/controllers/settings.py`、`core/wireless.py`、`frontend/js/app.js` | USB 设备开启无线后 `adb connect` 报 offline / 请求超时失败，根因与修复：①`adb connect` 后设备常先以瞬态 offline 出现（adbd 刚切 TCP），旧逻辑立即判失败 → 新增状态轮询等待（6s）+ 仍 offline 时清理残留条目并重连一次（4s）；②前端 15s 超时短于后端 adb connect 25s，先弹「请求超时」再叠真正失败 → `wifi_connect`/`wifi_enable` 调用超时提高到 45s；③多网卡车机只取首选 IP 可能选到不可达地址（如 192.168.71.1）→ 解析全部候选并在 `adb tcpip` 后从电脑侧 TCP 探测可达地址；④Windows 10060 中文报错未翻译 → 映射为同网段/AP 隔离指引；⑤开启后提示等待 2~3 秒再点连接 |
 
 ---
 
@@ -202,6 +209,7 @@
 | 2026-12-18 | 76（维护：文档归档 + 日志落盘预算收紧）| ①文档归档：`FIX_NOTES.md`（812KB→78KB）与 `AUDIT_CHECKLIST.md`（90KB→30KB）的旧轮次按「只搬运不改写」整段搬到 `docs/archive/`，新增 `docs/archive/README.md` 写明滚动窗口与归档约定，主文件只留最近轮次 + 归档指针；归档目录加入 `build.py` / `tools/package.py` 排除表，不进源码分发包。②运行日志：`_MAX_FILE_BYTES` 32MB→8MB、`_KEEP_DAYS` 7→5（最坏占用 224MB→40MB），内存环形缓冲 2000 行与逐行 flush 保持不变。③实测确认「精简注释提速」不成立（Python 编译期 / JS 解析期即丢弃），未动注释。④顺带修掉更新日志表格断行与「进度总览」巨型单元格。新增 3 处回归断言。 | 本轮提交 |
 | 2026-12-18 | 77（用户反馈：命令成功误报失败 + 截图未授权指引 + 界面交互美化）| ①`adb shell auth` 输出 `success: shell success!!` 但厂商退出码 126 导致右上角误弹「命令失败」：ShellSession 记录当前命令输出快照，失败判定识别「最后一行明确成功且无失败措辞」时按成功处理（指令输出留一行说明），不弹错误 toast、不计失败条数。②截图权限拒绝（未 root/remount）时追加明确授权步骤与当前 root 状态探测（未 root / 已是 root 但仍被拒 / 无法确认），截图页新增可折叠授权指引，长错误 toast 限高滚动。③界面精修：工具卡/面板层次、按钮与 tab 交互反馈、设备卡选中态、截图预览悬停、toast 语义渐变与长文本阅读、减少动画适配。新增 5 个 Python 回归用例；全量 Python 2212 passed / 1 skipped，前端 130 文件 0 失败，ruff 全绿。 | 本轮提交 |
 | 2026-12-18 | 78（单设备侧栏空旷：设备概览 + 快捷操作）| 仅 1 台设备时侧栏设备卡下方改为「设备概览 + 快捷操作」：系统/SDK、分辨率/DPI、架构、电量/充电状态、存储已用/总量、连接方式（USB/无线）；快捷操作：立即截图（切工具页并触发 screenshot）、录屏、文件、Logcat、设备信息、无线调试、概览刷新。后端新增精简 `device_overview(serial)`，复用 `device_info` 解析但只回传 13 个展示字段；前端 60s 缓存、换设备/刷新重读、请求序号防乱序、失败 15s 冷却防重试风暴；多设备、0 设备与侧栏折叠自动隐藏，原有设备列表滚动/折叠/测试行为不变；设备回传值全部 `textContent` 防 XSS。新增 2 个后端回归用例与 `side_overview.test.cjs`（18 断言）。 | 本轮提交 |
+| 2026-12-18 | 79（USB 已连设备开启无线连接失败）| ①`wifi_connect` 对 `offline` 不再立即判失败：轮询 `adb devices` 等握手完成（最长 6s），仍 offline 则 `adb disconnect` 清理残留后重连并再等 4s；②前端 `wifi_connect`/`wifi_enable` 调用超时由 15s 提到 45s，避免先弹「请求超时」再叠后端真实失败；③`core.wireless.parse_device_ips` 返回全部候选 IP，多网卡时 `wifi_enable` 在 `adb tcpip` 后从电脑侧探测可达端口，优先填入真正可达地址；④Windows 10060/中文「没有正确答复」映射为同网段/AP 隔离排查指引；⑤已开启提示改为等待 2~3 秒再连接。新增 5 个后端回归用例；全量 Python 2219 passed / 1 skipped，前端无线用例 50 断言通过，ruff 全绿。 | 本轮提交 |
 
 > 第 1–55 轮的更新日志已归档到 `docs/archive/AUDIT_CHECKLIST-rounds-01-56.md` §二。
 

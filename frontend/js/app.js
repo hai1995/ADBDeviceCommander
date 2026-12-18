@@ -5114,7 +5114,10 @@
     markBtnBusy(els.wifiConnect, true);
     const old = els.wifiConnect.textContent;
     els.wifiConnect.textContent = "连接中…";
-    const res = await callApi(api.wifi_connect(addr));
+    // 后端 adb connect 最坏约 25s（不可达 IP 的 TCP 超时），比默认 15s 长：
+    // 前端必须先等后端给出明确原因，否则会先弹「请求超时（15s）」再叠一条
+    // 真正的系统 10060 失败，用户看到两条互相矛盾的报错。
+    const res = await callApi(api.wifi_connect(addr), 45);
     els.wifiConnect.disabled = false;
     markBtnBusy(els.wifiConnect, false);
     els.wifiConnect.textContent = old;
@@ -5130,7 +5133,7 @@
 
   async function wifiDisconnect(addr, btn) {
     if (btn) { btn.disabled = true; markBtnBusy(btn, true); }
-    const res = await callApi(api.wifi_disconnect(addr));
+    const res = await callApi(api.wifi_disconnect(addr), 25);
     if (btn) { btn.disabled = false; markBtnBusy(btn, false); }
     if (res && res.ok) refreshWifi();
     else if (res && res.reason) pushStatus("err", "✗ 断开失败：" + res.reason);
@@ -5143,7 +5146,8 @@
     els.wifiTcpip.disabled = true;
     markBtnBusy(els.wifiTcpip, true);
     els.wifiTcpipState.textContent = "处理中…（需要几秒）";
-    const res = await callApi(api.wifi_enable(null, null));
+    // 多设备逐台执行 shell(15s)+tcpip(20s)，默认 15s 必超时；给足 45s。
+    const res = await callApi(api.wifi_enable(null, null), 45);
     wifiBusy = false;
     els.wifiTcpip.disabled = checkedDevices().length === 0;
     markBtnBusy(els.wifiTcpip, false);
@@ -5158,7 +5162,7 @@
     }
     failed.forEach((x) => pushStatus("warn", "⚠ " + x.serial + "：" + x.message));
     if (res.address) {
-      pushStatus("info", "把设备地址填好后点「连接」，即可拔掉 USB 线。");
+      pushStatus("info", "无线服务正在重启，等 2~3 秒后点「连接」，连上即可拔掉 USB 线。");
     }
     refreshWifi();
   }

@@ -178,17 +178,12 @@ def split_endpoint(addr):
     return s, DEFAULT_PORT
 
 
-def parse_device_ip(raw):
-    """从设备端 `ip route` + `ip -4 addr` 的输出里挑出可用的 IPv4。
+def parse_device_ips(raw):
+    """从设备端 `ip route` + `ip -4 addr` 输出里列出全部候选 IPv4。
 
-    返回 `(ip, iface)`；挑不出来时返回 `("", "")`。
-
-    取值顺序（车机上常见多网卡：wlan0 连调试网、eth0 连车载以太网）：
-      1. 默认路由里的 `src`（`default via 192.168.1.1 dev wlan0 ... src 192.168.1.23`）
-         —— 这是设备真正出网用的地址，电脑大概率能连上；
-      2. 任一网段的 `src`；
-      3. `ip -4 addr` 里 `scope global` 的 `inet`。
-    网卡优先级 wlan0 > wlan1 > 其它 wlan* > eth* > 其它，同一优先级取先出现的。
+    返回 `[(ip, iface), ...]`，已按「电脑最可能连上」排序并去重；挑不出来时
+    返回 `[]`。多网卡车机（例如 wlan0 只有内网、eth0 才是调试网）只给一个
+    首选 IP 会让用户拿到不可达地址，调用方可据此探测/回退。
     """
     text = (raw or "")
     route_part, _, addr_part = text.partition("@@ADDR")
@@ -251,9 +246,29 @@ def parse_device_ip(raw):
         order += 1
 
     if not candidates:
-        return "", ""
+        return []
     candidates.sort(key=lambda c: (c[0], c[1]))
-    return candidates[0][2], candidates[0][3]
+    out = []
+    seen = set()
+    for _rank, _order, ip, iface in candidates:
+        if ip in seen:
+            continue
+        seen.add(ip)
+        out.append((ip, iface))
+    return out
+
+
+def parse_device_ip(raw):
+    """从输出里挑出首选 IPv4，返回 `(ip, iface)`；无候选返回 `("", "")`。
+
+    取值顺序（多网卡车机常见）：
+      1. 默认路由里的 `src`（`default via ... dev wlan0 ... src 192.168.1.23`）；
+      2. 任一网段的 `src`；
+      3. `ip -4 addr` 里 `scope global` 的 `inet`。
+    网卡优先级 wlan0 > wlan1 > 其它 wlan* > eth* > 其它，同一优先级取先出现的。
+    """
+    ips = parse_device_ips(raw)
+    return ips[0] if ips else ("", "")
 
 
 def explain_connect_failure(text):
@@ -266,8 +281,14 @@ def explain_connect_failure(text):
         return "设备拒绝连接：多半还没开启无线调试（先对勾选设备点「开启无线调试 5555」），或端口不是 5555"
     if "no route to host" in low or "unreachable" in low or "network is unreachable" in low:
         return "网络不通：确认电脑与设备连的是同一个 Wi-Fi / 网段，且没有开启 AP 隔离"
-    if "timed out" in low or "timeout" in low:
-        return "连接超时：设备 IP 可能变了，重新「开启无线调试」获取新地址再试"
+    # Windows 中文/英文 locale 的底层错误常以 10060/10065 或「没有正确答复」
+    # 结尾，既不含 timed out 也不是标准英文，不映射就会把一整段系统报错甩给用户。
+    if ("timed out" in low or "timeout" in low or "10060" in low
+            or "10065" in low or "没有正确答复" in t or "连接尝试失败" in t
+            or "connection timed out" in low):
+        return ("连接超时 / 设备不可达：请确认电脑与车机连的是同一个 Wi-Fi / 网段"
+                "（车机可能有多网卡，可重新「开启无线调试」获取可达地址），"
+                "并检查路由器 AP 隔离 / 防火墙后重试")
     if "authenticate" in low or "authentication" in low or "unauthorized" in low:
         return "需要授权：请解锁设备，在「允许 USB 调试吗」弹窗里点允许"
     if "protocol fault" in low or "cannot connect to daemon" in low:
