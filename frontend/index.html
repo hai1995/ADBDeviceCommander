@@ -135,20 +135,14 @@
         <button class="tab-btn" data-tab="files">文件</button>
         <button class="tab-btn" data-tab="about">设置</button>
       </nav>
-      <div class="pill idle" id="pill">连接中…</div>
-      <!-- 主题切换（深 / 浅 / 随系统）已移入「设置 → 配置」页：顶部只保留
-           连接状态与运行信息，不让常驻控件挤占标题栏。控件 id/class 保持原样，
-           app.js 仍按 #theme-switch 取元素，绑定与联动逻辑无需改动。 -->
-      <!-- 核心运行信息（全局唯一状态入口，跨 tab 常驻）：横向跑马灯，悬停暂停、
-           点击弹出完整历史。原先的底部常驻状态栏已并入此处（#status 直接住在弹窗里）。 -->
+      <!-- 顶部不再单独占用「连接中… / 已就绪」胶囊：启动状态并入顶栏日志条
+           的语义色 LED，把顶栏空间让给左侧 tab 区。主题切换仍位于「设置 → 配置」。 -->
+      <!-- 核心运行信息（全局唯一状态入口，跨 tab 常驻）：固定单行显示最近一条
+           日志，超长省略号裁切；点击弹出完整历史弹窗（#status 直接住在弹窗里）。 -->
       <button class="ticker" id="status-ticker" type="button" title="点击查看完整状态信息">
         <span class="ticker-led" id="ticker-led"></span>
         <span class="ticker-viewport" id="ticker-viewport">
-          <span class="ticker-track" id="ticker-track">
-            <span class="ticker-seq" id="ticker-seq-a"></span>
-            <!-- 第二份与第一份内容完全相同：滚动到 -50% 时首尾相接，无缝循环 -->
-            <span class="ticker-seq" id="ticker-seq-b" aria-hidden="true"></span>
-          </span>
+          <span class="ticker-line" id="ticker-seq-a"></span>
         </span>
         <span class="ticker-count" id="ticker-count">0</span>
       </button>

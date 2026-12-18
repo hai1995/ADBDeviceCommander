@@ -392,19 +392,7 @@ html { scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent; 
 :root[data-theme="light"] .cmd-chip .chip-popup-item--del:hover {
   color: var(--err);
 }
-/* 连接状态 LED 胶囊：点亮的灯 + 等宽文案 */
-.pill {
-  display: inline-flex; align-items: center; gap: 8px; align-self: center;
-  padding: 4px 12px; border-radius: 999px; white-space: nowrap;
-  background: var(--surface-2); border: 1px solid var(--line-strong); color: var(--muted);
-  font: 500 var(--fs-sm)/1 var(--font-mono); letter-spacing: .04em;
-}
-.pill::before {
-  content: ""; width: 7px; height: 7px; border-radius: 50%; flex: none;
-  background: currentColor; box-shadow: 0 0 8px currentColor;
-}
-.pill.ok { color: var(--ok); border-color: rgba(61, 220, 132, .42); background: var(--ok-soft); }
-/* 主题切换分段控件（深 / 浅 / 随系统）：贴近状态胶囊放在顶栏右侧，纯令牌化配色，
+/* 主题切换分段控件（深 / 浅 / 随系统）：纯令牌化配色，
    浅色主题下自动随 :root[data-theme="light"] 换色，无需单独适配。 */
 .theme-switch {
   align-self: center; display: inline-flex; gap: 2px; padding: 2px;
@@ -424,9 +412,6 @@ html { scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent; 
   color: var(--accent-ink); background: var(--accent);
   box-shadow: 0 0 10px var(--accent-glow);
 }
-.pill.err { color: var(--err); border-color: rgba(255, 95, 107, .42); background: var(--err-soft); }
-/* 就绪灯的缓慢呼吸，一眼确认链路活着 */
-.pill.ok::before { animation: led-pulse 2.2s ease-in-out infinite; }
 @keyframes led-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
 
 /* ---------------- 按钮（仪器按键：渐变 + 发丝边 + 磷光 hover） ----------------
@@ -665,13 +650,13 @@ input[type="checkbox"]:disabled { opacity: .45; cursor: not-allowed; }
   box-shadow: var(--shadow-1), inset 0 1px 0 rgba(255, 255, 255, .03);
 }
 
-/* ---------------- 顶栏状态跑马灯（全局唯一状态入口，点击弹窗看全量） ----------------
-   原先的底部常驻状态栏已撤除（内容区整块让给 logcat / 文件表格）：核心运行
-   信息改为顶栏右侧的横向滚动条——悬停暂停细看一行，点击展开完整历史弹窗。
-   两条内容完全相同的轨道拼在一起，整体左移 50% 回到起点，首尾相接无缝循环。 */
+/* ---------------- 顶栏最近日志条（全局唯一状态入口，点击弹窗看全量） ----------------
+   原先的底部常驻状态栏已撤除：核心运行信息收进顶栏右侧的窄条，固定显示最近
+   一条日志（不再横向滚动），超长由 CSS 省略号裁切，点击展开完整历史弹窗。
+   宽度刻意收窄，为左侧 tab 区让出更多空间。 */
 .ticker {
-  align-self: center; display: inline-flex; align-items: center; gap: 9px;
-  width: clamp(180px, 30vw, 420px); height: 28px; padding: 0 11px;
+  align-self: center; display: inline-flex; align-items: center; gap: 8px;
+  width: clamp(120px, 18vw, 260px); height: 28px; padding: 0 10px;
   background: var(--surface-2); border: 1px solid var(--line-strong);
   border-radius: 999px; color: var(--muted); cursor: pointer; overflow: hidden;
   transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease,
@@ -694,29 +679,22 @@ input[type="checkbox"]:disabled { opacity: .45; cursor: not-allowed; }
 .ticker-led.warn { background: var(--warn); color: var(--warn); }
 .ticker-led.err { background: var(--err); color: var(--err); }
 .ticker-led.info { background: var(--accent); color: var(--accent); }
-/* 视口裁切 + 轨道不设宽度：内容超宽时才滚动（滚动与否由 JS 实测宽度决定） */
+/* 固定单行：只承载最近一条日志，超长省略号裁切（不再有滚动轨道 / 动画） */
 .ticker-viewport {
   flex: 1; min-width: 0; overflow: hidden; height: 100%;
   display: flex; align-items: center;
-  -webkit-mask-image: linear-gradient(90deg, transparent, #000 12px,
-                    #000 calc(100% - 12px), transparent);
-          mask-image: linear-gradient(90deg, transparent, #000 12px,
-                    #000 calc(100% - 12px), transparent);
 }
-.ticker-track { display: flex; align-items: center; width: max-content; }
-.ticker-seq { display: inline-flex; align-items: center; gap: 9px; }
-.tk { font: 400 var(--fs-sm)/1 var(--font-mono); color: var(--muted); white-space: pre; }
-.tk.ok { color: var(--ok); }
-.tk.warn { color: var(--warn); }
-.tk.err { color: var(--err); }
-.tk.info { color: var(--text-2); }
-.tk-sep { color: var(--faint); font: 400 var(--fs-sm)/1 var(--font-mono); }
-/* 只有内容宽于视口才加 .rolling（JS 判定）；悬停暂停滚动，方便停下来读一行 */
-.ticker.rolling .ticker-track { animation: ticker-scroll var(--tk-dur, 24s) linear infinite; }
-.ticker:hover .ticker-track { animation-play-state: paused; }
-@keyframes ticker-scroll { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+.ticker-line {
+  display: block; width: 100%; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 400 var(--fs-sm)/1.35 var(--font-mono); color: var(--muted);
+}
+.ticker-line.ok { color: var(--ok); }
+.ticker-line.warn { color: var(--warn); }
+.ticker-line.err { color: var(--err); }
+.ticker-line.info { color: var(--text-2); }
 .ticker-count {
-  flex: none; padding-left: 9px; border-left: 1px solid var(--line);
+  flex: none; padding-left: 8px; border-left: 1px solid var(--line);
   font: 500 var(--fs-xs)/1 var(--font-mono); color: var(--faint);
   font-variant-numeric: tabular-nums;
 }
@@ -2755,7 +2733,7 @@ code { background: var(--surface-2); border: 1px solid var(--line); padding: 1px
   .topbar { height: 44px; padding: 0 10px; }
   .tab-btn { padding: 0 11px; }
   .sidebar-sub, .status-tag { display: none; }
-  .ticker { width: clamp(120px, 24vw, 240px); }   /* 窄窗先让位给 tab 按钮 */
+  .ticker { width: clamp(96px, 16vw, 180px); }   /* 窄窗先让位给 tab 按钮 */
   .status-modal-box .status-hint { display: none; }
 }
 

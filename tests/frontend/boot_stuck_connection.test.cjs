@@ -65,10 +65,8 @@ function mkEnv(impl) {
   return window;
 }
 
-const pillOf = (window) => {
-  const p = window.document.getElementById("pill");
-  return p ? p.textContent : "";
-};
+// 顶部「已就绪」胶囊已取消：以启动阶段标记判断 booted 是否已处理（语义不变）
+const pillOf = (window) => (window.__adbdcBootStage === "booted" ? "已就绪" : "");
 const statusOf = (window) => {
   const s = window.document.getElementById("status");
   return s ? s.textContent : "";

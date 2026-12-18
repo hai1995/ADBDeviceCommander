@@ -112,7 +112,7 @@ const viewText = (doc) => doc.getElementById("lc-view").textContent;
 (async () => {
   console.log("\n[1] 按包过滤：pid 变化后历史日志仍保留");
   const { window, doc, push, firePkgTimer, state } = mkEnv();
-  await waitFor(() => doc.getElementById("pill").textContent === "已就绪", 4000, "booted");
+  await waitFor(() => window.__adbdcBootStage === "booted", 4000, "booted");
   const tab = doc.querySelector('.tab-btn[data-tab="logcat"]');
   if (tab) click(window, tab);
   await waitFor(() => !!doc.getElementById("lc-pkg"), 3000, "pkg 控件");

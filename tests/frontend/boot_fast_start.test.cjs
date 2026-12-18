@@ -83,8 +83,8 @@ function mkEnv(opts) {
       save_dir_effective: "C:\\Effective\\Shots", state_labels: [],
       lc_buffers: [], adb_ok: true,
     } });
-    ok(await waitFor(() => window.document.getElementById("pill").textContent === "已就绪",
-                     4000, "已就绪"), "收到 booted 后进入已就绪");
+    ok(await waitFor(() => window.__adbdcBootStage === "booted",
+                     4000, "已就绪"), "收到 booted 后进入已就绪阶段");
     ok(window.document.getElementById("tool-dir").value === "C:\\Effective\\Shots",
        "保存目录按 save_dir_effective 回填（不依赖 default_save_dir 返回）");
     window.close();

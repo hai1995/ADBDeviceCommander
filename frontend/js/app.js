@@ -27,7 +27,7 @@
   } catch (_) { /* 体检标记失败不影响启动 */ }
   const $ = (id) => document.getElementById(id);
   const els = {
-    pill: $("pill"),    btnRefresh: $("btn-refresh"), btnAll: $("btn-all"),
+    btnRefresh: $("btn-refresh"), btnAll: $("btn-all"),
     btnRun: $("btn-run"), btnStop: $("btn-stop"),
     btnClearStatus: $("btn-clear-status"), btnClearConsole: $("btn-clear-console"),
     devCount: $("dev-count"), devCountUnit: $("dev-count-unit"), devList: $("device-list"),
@@ -40,11 +40,9 @@
     cmdPrompt: $("cmd-prompt"),
     status: $("status"), console: $("console"),
     btnCopyStatus: $("btn-copy-status"),
-    // 状态信息：顶栏跑马灯（概览）+ 弹窗（全量历史，#status 就住在弹窗里）
+    // 状态信息：顶栏最近日志条（概览）+ 弹窗（全量历史，#status 就住在弹窗里）
     statusTicker: $("status-ticker"), tickerLed: $("ticker-led"),
-    tickerViewport: $("ticker-viewport"), tickerTrack: $("ticker-track"),
-    tickerSeqA: $("ticker-seq-a"), tickerSeqB: $("ticker-seq-b"),
-    tickerCount: $("ticker-count"),
+    tickerSeqA: $("ticker-seq-a"), tickerCount: $("ticker-count"),
     statusModal: $("status-modal"), statusModalClose: $("status-modal-close"),
     logModal: $("log-modal"), logModalClose: $("log-modal-close"),
     logModalCopy: $("log-modal-copy"), logModalHint: $("log-modal-hint"),
@@ -758,10 +756,6 @@
   }
 
   /* ---------------- 通用工具 ---------------- */
-  function setPill(text, cls) {
-    els.pill.textContent = text;
-    els.pill.className = "pill" + (cls ? " " + cls : "");
-  }
   // 指令输出 / 状态区：高频输出（大段命令回显、状态流）时，把行压入队列、下一帧
   // 一次性用 DocumentFragment 插入，只在末尾读一次 scrollHeight——避免逐行 appendChild
   // + 每行强制重排（logcat 区已用同样手法规避，这里对齐）。各容器独立队列。
@@ -889,12 +883,11 @@
     }
   };
 
-  /* ---------------- 顶栏状态跑马灯（全局运行信息概览） ----------------
-     状态行有两个去处：弹窗里的 #status（全量、可框选复制，唯一 DOM）与这里的
-     跑马灯（最近几条的横向滚动概览）。DOM 由 pushLine 批量插入，跑马灯另用
-     一个轻量数组镜像 —— 它只需要「最近几行 + 最新一条的语义色」，没必要从
+  /* ---------------- 顶栏最近日志条（全局运行信息概览） ----------------
+     状态行有两个去处：弹窗里的 #status（全量、可框选复制，唯一 DOM）与顶栏
+     固定单行日志条（只显示最近一条 + 语义色，超长 CSS 省略号）。DOM 由
+     pushLine 批量插入，日志条另用轻量数组镜像 —— 只需「最新一条」，不必从
      DOM 里回读，更不能让每次 flush 都重排一遍 DOM。 */
-  const TICKER_LINES = 6;         // 跑马灯最多带几条（多了滚太快，读不清）
   const TICKER_MS = 220;          // 刷新节流：一批命令回显可能瞬间几十行
   const statusLog = [];           // {text, cls} 镜像，与 #status 的行上限一致
   let _tickerTimer = null;
@@ -914,49 +907,22 @@
     renderTicker();
   }
 
-  function fillTickerSeq(node, items) {
-    node.textContent = "";
-    items.forEach((it, i) => {
-      if (i) {
-        const sep = document.createElement("span");
-        sep.className = "tk-sep";
-        sep.textContent = "·";
-        node.appendChild(sep);
-      }
-      const s = document.createElement("span");
-      s.className = "tk " + (it.cls || "");
-      s.textContent = it.text;
-      node.appendChild(s);
-    });
-  }
-
+  /* 顶栏日志条：固定单行显示最近一条（不做跑马灯），超长由 CSS 省略号裁切；
+     点击仍打开完整状态历史弹窗（#status 住在弹窗里）。 */
   function renderTicker() {
     if (!els.statusTicker || !els.tickerSeqA) return;
-    const items = statusLog.length
-      ? statusLog.slice(-TICKER_LINES)
-      : [{ cls: "dim", text: "暂无状态 · 点击查看完整信息" }];
-    fillTickerSeq(els.tickerSeqA, items);
-    fillTickerSeq(els.tickerSeqB, items);       // 第二份同内容：左移 50% 无缝接上
-    const last = statusLog.length ? items[items.length - 1] : null;
-    els.tickerLed.className = "ticker-led" + (last && last.cls !== "dim" ? " " + last.cls : "");
+    const last = statusLog.length ? statusLog[statusLog.length - 1] : null;
+    els.tickerSeqA.textContent = last ? last.text : "暂无状态 · 点击查看完整信息";
+    els.tickerSeqA.className = "ticker-line" +
+      (last && last.cls && last.cls !== "dim" ? " " + last.cls : "");
+    els.tickerLed.className = "ticker-led" +
+      (last && last.cls && last.cls !== "dim" ? " " + last.cls : "");
     els.tickerCount.textContent = String(statusLog.length);
-    els.statusTicker.title = last && statusLog.length
+    els.statusTicker.title = last
       ? "点击查看完整状态信息（最新：" + last.text + "）" : "点击查看完整状态信息";
-    // 只有内容宽于视口才滚动（jsdom 无布局，实测宽度恒为 0 → 不加 .rolling）
-    const need = els.tickerSeqA.offsetWidth > els.tickerViewport.clientWidth;
-    els.statusTicker.classList.toggle("rolling", need);
-    if (need) {
-      // 滚动时长按内容长度给（约 46px/s，太快看不清、太慢要等），下限 14s
-      els.statusTicker.style.setProperty(
-        "--tk-dur", Math.max(14, (els.tickerSeqA.offsetWidth || 0) / 46) + "s");
-      // 重启动画：内容变长后若从原进度续走，新行会有一段时间看不见
-      els.tickerTrack.style.animation = "none";
-      void els.tickerTrack.offsetWidth;        // 强制重排让 animation 重置生效
-      els.tickerTrack.style.animation = "";
-    }
   }
 
-  /* ---------------- 状态信息弹窗（跑马灯点击展开） ----------------
+  /* ---------------- 状态信息弹窗（点击顶栏日志条展开） ----------------
      #status 一直住在弹窗里，关闭只是整块随弹窗隐藏 —— 不做「搬进搬出」的 DOM
      搬家，避免搬动过程中丢失选区或打断未落地的渲染队列。 */
   function openStatusModal() {
@@ -1837,7 +1803,6 @@
         const res = await callApi(liveApi().boot(), BOOT_CALL_TIMEOUT_S);
         markBootTiming("bootResponse");
         if (res && res.ok === false && res.reason === "shutting_down") {
-          setPill("已退出", "err");
           return;
         }
         if (res) {
@@ -1855,7 +1820,6 @@
         } else if (attempts % 3 === 0) {
           pushStatus("warn", "启动仍在重试：已等待 " + waited + "s");
         }
-        setPill("启动重试中…", "warn");
         reportFrontend("warn", "boot call retry", { attempts, waited_s: waited });
         // 逐轮放缓但设上限：慢机能等到，又不至于把 IPC 打满。
         await new Promise((r) => setTimeout(r, Math.min(3000 * attempts, 15000)));
@@ -1866,7 +1830,6 @@
         const sp = document.getElementById("boot-splash");
         if (sp) sp.setAttribute("data-faded", "1");
         if (els.overlay) els.overlay.classList.remove("hidden");
-        setPill("启动超时", "err");
         pushStatus("err", "界面引擎 10 分钟仍未建立连接：可点遮罩上的「重新加载界面」，"
                         + "或按弹出提示排查安全软件 / WebView2。");
         reportFrontend("error", "boot deadline exceeded", {
@@ -1876,7 +1839,6 @@
     } catch (e) {
       // 兜底：宁可给出「启动失败 + 真实原因」，也不能安静地停在「连接中…」
       const msg = e && e.message ? e.message : String(e);
-      setPill("启动失败", "err");
       pushStatus("err", "启动初始化失败：" + msg);
       reportFrontend("error", "boot failed", { error: msg });
     }
@@ -1925,7 +1887,6 @@
         // 只抑制本兜底重复触发：真正的 booted 事件仍照常交给 onBooted 处理
         // （重复重放由 bootSnapshotApplied 去重，见 onBooted）。
         booted = true;
-        setPill("已就绪（延迟）", "warn");
         pushStatus("warn", "⚠ 启动初始化稍有延迟，已自动启用设备刷新按钮");
         if (els.btnRefresh) els.btnRefresh.disabled = false;
         if (els.btnAll) els.btnAll.disabled = false;
@@ -1973,7 +1934,6 @@
     // data-faded 一旦置位后面的 setAttribute 等于空操作。
     const sp = document.getElementById("boot-splash");
     if (sp) sp.setAttribute("data-faded", "1");
-    setPill("已就绪", "ok");
     (p.warnings || []).forEach((w) => pushStatus("warn", "⚠ " + w));
     els.btnRefresh.disabled = false;
     els.btnAll.disabled = false;

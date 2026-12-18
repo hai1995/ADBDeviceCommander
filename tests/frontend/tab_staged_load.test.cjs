@@ -101,8 +101,7 @@ function clickTab(doc, key) {
 
 async function boot(opts) {
   const env = mkEnv(opts);
-  await waitFor(() => env.doc.getElementById("pill").textContent === "已就绪",
-                6000, "booted");
+  await waitFor(() => env.window.__adbdcBootStage === "booted", 6000, "booted");
   return env;
 }
 

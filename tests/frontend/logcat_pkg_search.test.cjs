@@ -100,7 +100,7 @@ const filterVal = (doc) => doc.getElementById("lc-filter").value;
 const countFn = (calls, fn) => calls.filter((c) => c.fn === fn).length;
 
 async function ready(doc) {
-  await waitFor(() => doc.getElementById("pill").textContent === "已就绪", 4000, "booted");
+  await waitFor(() => doc.defaultView.__adbdcBootStage === "booted", 4000, "booted");
   // 切到 Logcat 页触发 tab prepare -> 拉包列表
   const tab = doc.querySelector('.tab-btn[data-tab="logcat"]');
   if (tab) tab.click();

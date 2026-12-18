@@ -94,10 +94,9 @@ function mkEnv(settings, pidOfPids, withDevice) {
 async function boot(settings, pidOfPids, withDevice) {
   savedPatches = [];
   const { window, doc } = mkEnv(settings, pidOfPids, withDevice);
-  // 必须等 booted 事件真正被处理（顶部状态变成「已就绪」），否则断言会抢在
+  // 必须等 booted 事件真正被处理（启动阶段标记变为 booted），否则断言会抢在
   // 配置恢复（含预设下拉分步加载）之前跑起来。
-  await waitFor(() => doc.getElementById("pill").textContent === "已就绪",
-                6000, "booted");
+  await waitFor(() => window.__adbdcBootStage === "booted", 6000, "booted");
   // 分步加载：预设下拉（#lc-preset）属于 Logcat 页的数据，启动时**不**加载，
   // 切到 Logcat 页时才恢复。所以本文件的每个用例都要先切过去。
   switchTab(doc, "logcat");
