@@ -94,6 +94,7 @@
     diagLines: $("diag-lines"), diagResult: $("diag-result"),
     // 元素审查（Appium Inspector 式）
     uiCapture: $("ui-capture"), uiAuto: $("ui-auto"),
+    uiDevRow: $("ui-dev-row"),
     uiStatus: $("ui-status"), uiSerial: $("ui-serial"), uiSearch: $("ui-search"),
     uiSearchCount: $("ui-search-count"), uiSearchPrev: $("ui-search-prev"), uiSearchNext: $("ui-search-next"),
     uiTree: $("ui-tree"), uiEmpty: $("ui-empty"), uiScreen: $("ui-screen"),
@@ -2470,6 +2471,9 @@
     syncSideOverview();
     // 元素审查设备下拉：跟随受控设备变化，保持当前选择（若仍有效）
     syncUiSerial();
+    // 单设备在线时，各模块的设备选择 / 设备标签是冗余信息（目标唯一），自动隐藏；
+    // 0 台或多台时展示，保留「未选设备」提示与多设备选择能力。
+    syncSingleDeviceChrome();
     // 抓取开始按钮：不在抓取中且至少有一个受控设备时可点（与监控按钮解耦）
     els.lcCapStart.disabled = lcCapRunning || !checkedDevices().length;
   }
@@ -2477,6 +2481,18 @@
   async function toggleDevice(serial, on) {
     const res = await callApi(api.toggle_device(serial, on));
     if (res && res.ok === false) pushStatus("warn", "⚠ 设备不可操作：" + serial);
+  }
+
+  /* 单设备在线时隐藏各模块冗余的设备选择 / 标签：
+     元素审查设备下拉、文件「设备: xxx」、Logcat 实时监控「设备: xxx」、
+     性能监控「设备: xxx」。0 台时保留「未选设备」提示，多台时恢复显示。 */
+  function syncSingleDeviceChrome() {
+    const usable = devices.filter((d) => d.ok);
+    const hide = usable.length === 1;
+    if (els.uiDevRow) els.uiDevRow.hidden = hide;
+    if (els.fileDevNow) els.fileDevNow.hidden = hide;
+    if (els.lcDev) els.lcDev.hidden = hide;
+    if (els.perfDev) els.perfDev.hidden = hide;
   }
 
   /* ---------------- 单设备侧栏：设备概览 + 快捷操作 ---------------- */

@@ -817,8 +817,9 @@
                 <span id="ui-auto-hint" class="ui-auto-hint" title="采集较慢时不会在上一轮未结束时重复发起">每 10 秒</span>
                 <span id="ui-status" class="tool-result dim" role="status" aria-live="polite">尚未采集</span>
               </div>
-              <!-- 设备选择：明确指定要审查哪台（多设备时避免歧义） -->
-              <div class="tool-row ui-dev-row">
+              <!-- 设备选择：明确指定要审查哪台（多设备时避免歧义）；仅 1 台在线设备时
+                   JS 给整行加 hidden（单设备无需再选，自动锁定该设备） -->
+              <div class="tool-row ui-dev-row" id="ui-dev-row">
                 <label class="lbl" for="ui-serial">设备</label>
                 <select id="ui-serial" class="inp sel-inp grow" aria-label="要审查的设备"></select>
               </div>
