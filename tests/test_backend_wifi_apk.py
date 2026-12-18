@@ -995,3 +995,34 @@ def test_diag_collect_not_locked_when_spawn_fails(api, monkeypatch):
     res2 = api.diag_collect(None, False, 2000)
     assert res2.get("reason") != "busy", res2
     assert _wait(lambda: not api._diag_running)
+
+
+def test_device_info_returns_busy_when_adb_io_lock_held(api, monkeypatch):
+    """adb_io_lock 被别的操作占用时，设备信息 shell 不应并发压设备。"""
+    import threading
+    from backend.controllers import deviceinfo as dinfo_mod
+    lock = api.devices.adb_io_lock
+    ready = threading.Event()
+    release = threading.Event()
+
+    def holder():
+        lock.acquire()
+        ready.set()
+        release.wait(2.0)
+        lock.release()
+
+    th = threading.Thread(target=holder, daemon=True)
+    th.start()
+    assert ready.wait(1.0)
+    monkeypatch.setattr(dinfo_mod, "_INFO_LOCK_TIMEOUT_S", 0.05)
+    calls = []
+    _patch_run(monkeypatch, lambda cmd, **kw: calls.append(cmd) or _R(_INFO_RAW))
+    try:
+        res = api.device_info("A1")
+    finally:
+        release.set()
+        th.join(2.0)
+    assert res["ok"] is False
+    assert "忙" in res["reason"] or "稍后" in res["reason"]
+    assert calls == [], "拿不到 IO 锁时不得执行 adb shell"
+    assert not lock.locked(), "异常/拒绝路径不能泄漏锁"

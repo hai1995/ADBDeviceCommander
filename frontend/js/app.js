@@ -310,7 +310,11 @@
   // 手动刷新才重新读取。请求带递增序号，丢弃乱序返回。
   let sideOv = { serial: "", info: null, error: "", at: 0, errorAt: 0,
                  loading: false, req: 0 };
-  const SIDE_OV_TTL_MS = 60000;
+  let sideOvTimer = null;
+  // 侧栏概览：设备上线后先等 10 秒稳定再打第一条 adb shell（getprop + wm +
+  // dumpsys battery + df ... 较重）；自动只读一次，之后仅在用户点刷新时重读。
+  // 避免刚插入 / adb 重启后的脆弱窗口被并发 shell 再次拖掉线。
+  const SIDE_OV_SETTLE_MS = 10000;
   const SIDE_OV_ERROR_RETRY_MS = 15000;
   let booted = false;
   // 「后端确认 booted」与 booted 不同：booted 还会被 5s 兜底置真（只为先把
@@ -2549,7 +2553,8 @@
     }
     const info = sideOv.info;
     const loading = sideOv.loading && !info;
-    const ph = loading ? "读取中…" : "—";
+    const waiting = !info && sideOvTimer !== null;
+    const ph = loading ? "读取中…" : (waiting ? "即将读取…" : "—");
     const rows = [
       ["系统", info ? fmtOvAndroid(info) : ph],
       ["分辨率", info ? fmtOvResolution(info) : ph],
@@ -2559,12 +2564,12 @@
       ["连接", single.ok ? (String(single.serial || "").indexOf(":") >= 0
         ? "无线 ADB" : "USB") : "离线"],
     ];
-    els.sideOvGrid.classList.toggle("is-loading", loading);
+    els.sideOvGrid.classList.toggle("is-loading", loading || waiting);
     // 全部用 textContent 写设备回传值，避免不可信型号/属性造成 HTML 注入。
     els.sideOvGrid.textContent = "";
     rows.forEach(([k, v]) => {
       const item = document.createElement("div");
-      item.className = "side-ov-item" + (loading ? " is-loading" : "");
+      item.className = "side-ov-item" + ((loading || waiting) ? " is-loading" : "");
       const kk = document.createElement("span");
       kk.className = "side-ov-k"; kk.textContent = k;
       const vv = document.createElement("span");
@@ -2611,8 +2616,16 @@
     });
   }
 
+  function clearSideOvTimer() {
+    if (sideOvTimer !== null) {
+      clearTimeout(sideOvTimer);
+      sideOvTimer = null;
+    }
+  }
+
   async function loadSideOverview(serial, force) {
     if (!serial) return;
+    clearSideOvTimer();
     if (!api || typeof api.device_overview !== "function") {
       // 旧后端 / 测试桩未提供该接口：保留占位，不反复重试，也不抛异常。
       sideOv.info = {};
@@ -2657,19 +2670,36 @@
     if (!single) {
       sideOv.req += 1;
       sideOv.loading = false;
+      clearSideOvTimer();
       return;
     }
     if (sideOv.serial !== single.serial) {
+      clearSideOvTimer();
       sideOv = { serial: single.serial, info: null, error: "", at: 0,
                  errorAt: 0, loading: false, req: sideOv.req + 1 };
     }
-    renderSideOverview();
-    if (!single.ok) return;
-    const stale = !sideOv.info || (Date.now() - sideOv.at > SIDE_OV_TTL_MS);
-    const cooling = sideOv.errorAt && (Date.now() - sideOv.errorAt < SIDE_OV_ERROR_RETRY_MS);
-    if (!sideOv.loading && stale && !cooling) {
-      loadSideOverview(single.serial, false);
+    if (!single.ok) {
+      clearSideOvTimer();
+      sideOv.loading = false;
+      renderSideOverview();
+      return;
     }
+    renderSideOverview();
+    // 每台设备只自动读取一次（已有数据不按 TTL 反复 shell；重连也保留旧值，
+    // 用户点刷新才重读）；等待 10 秒稳定窗口后再发起，避免抢在刚重连时压设备。
+    if (sideOv.info || sideOv.loading || sideOvTimer !== null) return;
+    const cooling = sideOv.errorAt && (Date.now() - sideOv.errorAt < SIDE_OV_ERROR_RETRY_MS);
+    if (cooling) return;
+    sideOvTimer = setTimeout(() => {
+      sideOvTimer = null;
+      const cur = sideOverviewDevice();
+      if (!cur || !cur.ok || cur.serial !== single.serial) {
+        renderSideOverview();
+        return;
+      }
+      loadSideOverview(single.serial, false);
+    }, SIDE_OV_SETTLE_MS);
+    renderSideOverview();
   }
 
   function bindSideOverview() {

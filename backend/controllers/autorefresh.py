@@ -45,8 +45,9 @@ class AutoRefreshMixin:
                 continue
             with contextlib.suppress(Exception):
                 self.devices.refresh(self.state.adb_path, verbose=False)
-            # 设备卡轻量指标（内存/CPU/温度）跟随本轮刷新节奏采一次。实际采样
-            # 丢进命名 worker（见 DeviceMetricsMixin），此处只 kick，不阻塞轮询。
+            # 设备卡轻量指标：只做一次轻量「是否到点」判断（见 DeviceMetricsMixin）。
+            # 设备稳定后的首个周期才采样一次，之后本连接周期内不再自动打 adb shell，
+            # 保持空闲态只有纯 adb devices 轮询——这是脆弱车机稳定在线的关键。
             with contextlib.suppress(Exception):
                 self._kick_dev_metrics()
             # 以「本轮结束」为起点排下一轮，跳过已经错过的周期：adb 超时让

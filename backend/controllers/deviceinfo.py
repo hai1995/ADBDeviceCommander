@@ -9,6 +9,12 @@ from backend.controller import (
 )
 from core import screenparams
 
+# 拿 adb_io_lock 的等待上限（秒）：设备信息 / 侧栏概览会跑 `getprop + wm +
+# dumpsys battery + df + cat /proc/...` 这条较重的 shell；它与 5s 轮的
+# `adb devices` 或其他 shell 并发时，部分车机 adbd 会直接断链。宁可稍等或在
+# 明显繁忙时返回「稍后再试」，也不要叠在轮询 / 命令上一起压 USB。
+_INFO_LOCK_TIMEOUT_S = 5.0
+
 
 class DeviceInfoMixin:
     """设备信息、诊断包收集。"""
@@ -20,14 +26,27 @@ class DeviceInfoMixin:
         s = (serial or "").strip()
         if not s:
             return {"ok": False, "reason": "请先选择设备"}
+        lock = getattr(self.devices, "adb_io_lock", None)
+        acquired = False
+        if lock is not None:
+            try:
+                acquired = lock.acquire(timeout=_INFO_LOCK_TIMEOUT_S)
+            except Exception:  # noqa: BLE001  锁实现异常按忙碌处理，不能拖垮请求
+                acquired = False
+            if not acquired:
+                return {"ok": False, "reason": "设备正忙（其他操作进行中），请稍后再试"}
         try:
-            r = subprocess.run(
-                [self._adb_argv(), "-s", s, "shell", devinfo.SCRIPT],
-                **adb_kwargs(20))
-        except subprocess.TimeoutExpired:
-            return {"ok": False, "reason": "读取设备信息超时（设备可能无响应）"}
-        except Exception as e:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
-            return {"ok": False, "reason": f"读取设备信息失败：{e}"}
+            try:
+                r = subprocess.run(
+                    [self._adb_argv(), "-s", s, "shell", devinfo.SCRIPT],
+                    **adb_kwargs(20))
+            except subprocess.TimeoutExpired:
+                return {"ok": False, "reason": "读取设备信息超时（设备可能无响应）"}
+            except Exception as e:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值
+                return {"ok": False, "reason": f"读取设备信息失败：{e}"}
+        finally:
+            if acquired:
+                lock.release()
         info = devinfo.parse_info(r.stdout or "")
         # adb shell 会把设备端的报错并进 **stdout**（`error: closed`、
         # `sh: xxx: not found` 都在这一路），所以不能拿「stdout 是否为空」判断

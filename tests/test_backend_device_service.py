@@ -1018,3 +1018,38 @@ def test_poll_devices_aborts_during_pause(monkeypatch):
     mgr.pause_adb(30)
     assert mgr._poll_devices("adb", False) is None
     assert calls == [], "维护窗口内不得执行 adb（含重试与自愈）"
+
+
+def test_reconnect_reuses_model_cache_without_long_poll(monkeypatch):
+    """adb 重启 / 掉线后同一序列号回来：型号从缓存补全，不再立刻跑 -l 碰设备。
+
+    刚重连的 transport 很脆弱，`adb devices -l` 的属性查询可能就是让设备
+    再次掉线的最后一根稻草；缓存保留后重连走轻量轮询即可恢复卡片型号。
+    """
+    bus = BackendBus()
+    mgr = ds.DeviceManager(bus)
+    calls = []
+
+    def fake_run(cmd, **kw):
+        calls.append(list(cmd))
+        if "-l" in cmd:
+            return type("R", (), {"stdout": _adb_lines([("A1", "device", "Pixel")]),
+                                  "stderr": "", "returncode": 0})()
+        return type("R", (), {"stdout": "List of devices attached\nA1\tdevice\n",
+                              "stderr": "", "returncode": 0})()
+
+    monkeypatch.setattr(ds.subprocess, "run", fake_run)
+    assert mgr.refresh("adb", verbose=False) is True      # 首轮完整取型号
+    assert "-l" in calls[-1]
+    # 模拟设备被判定已移除（device_model 丢了，但进程内型号缓存仍在）
+    mgr._update_snapshot({"states": {}, "models": {}, "checked": {"A1": True},
+                          "absent_streak": {}, "gone": {"A1"}})
+    assert mgr.device_model == {}
+    mgr._polled_once = True
+    mgr._last_long_poll = __import__("time").monotonic()
+    mgr._force_long_next = False
+    calls.clear()
+    assert mgr.refresh("adb", verbose=False) is True
+    assert calls == [["adb", "devices"]], "重连后不应再自动跑 -l"
+    assert mgr._force_long_next is False
+    assert mgr.get_items()[0]["model"] == "Pixel", "型号应从缓存补全"

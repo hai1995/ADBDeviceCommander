@@ -116,6 +116,10 @@ class DeviceManager:
         self.device_checked = {}   # serial -> bool（勾选保留，粘性）
         self.device_state = {}     # serial -> adb state（仅含在列表中的设备）
         self.device_model = {}     # serial -> model（含宽限内设备的最后已知型号）
+        # 跨「已移除」保留的型号缓存：adb 重启 / USB 重枚举后同一序列号回来时
+        # 不必为了补型号立刻再跑一次 `adb devices -l`（属性查询会碰设备，
+        # 刚恢复的脆弱 transport 可能因此再掉线）。
+        self._model_cache = {}
         self._absent = {}          # serial -> float（宽限内「消失」的首次缺失 monotonic 时刻）
         # serial -> float：该设备本轮生效的断开宽限（秒）。只在「预期会重启 adbd」
         # 的场合登记（`adb root` / `adb unroot`，见 expect_adbd_restart），设备回到
@@ -175,6 +179,9 @@ class DeviceManager:
             if s not in models and s in self.device_model:
                 models[s] = self.device_model[s]
         self.device_model = models
+        for s, m in models.items():
+            if m:
+                self._model_cache[s] = m
         self.device_checked = dict(plan["checked"])
         self._absent = dict(plan["absent_streak"])
 
@@ -292,7 +299,8 @@ class DeviceManager:
             # 把 model 清空一次，触发 model_changed → 前端整表重建。型号只在
             # 完整轮询（首次 / 手动 / 新设备 / 每 5 分钟）时真正刷新。
             with self._lock:
-                prev_models = dict(self.device_model)
+                prev_models = dict(self._model_cache)
+                prev_models.update(self.device_model)
             devices = [(s, st, m or prev_models.get(s, ""))
                        for s, st, m in devices]
             # 读旧快照 + 规划 + 写新快照 + 广播必须原子化，与 toggle 等互斥
@@ -608,7 +616,10 @@ class DeviceManager:
             if want_long:
                 self._last_long_poll = now
                 self._force_long_next = False
-            elif any(s not in self.device_model
+                for s, _st, m in parse_devices(raw):
+                    if s and m:
+                        self._model_cache[s] = m
+            elif any(s not in self._model_cache and s not in self.device_model
                      for s, _st, _m in parse_devices(raw)):
                 self._force_long_next = True
         if want_long:

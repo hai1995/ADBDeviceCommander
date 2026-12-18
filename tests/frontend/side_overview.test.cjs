@@ -32,11 +32,17 @@ async function waitFor(fn, ms = 4000, label = "") {
   return false;
 }
 
-async function boot(events) {
+async function boot(events, opts) {
   const dom = new JSDOM(html, {
     runScripts: "outside-only", pretendToBeVisual: true, url: "http://localhost/",
   });
   const { window } = dom;
+  // 侧栏概览自动读取前有 10s 稳定窗口（避免刚重连就 adb shell 拖掉设备）；
+  // 测试默认加速到 40ms，opts.fastOverview=false 时保持真实 10s 验证「不会立即请求」。
+  if (!opts || opts.fastOverview !== false) {
+    const realSet = window.setTimeout.bind(window);
+    window.setTimeout = (fn, ms, ...rest) => realSet(fn, ms === 10000 ? 40 : ms, ...rest);
+  }
   const queue = events.slice();
   const calls = [];
   const overview = {
@@ -127,6 +133,43 @@ const dev = (serial, extra) => Object.assign({
      "设备列表清空");
   ok(!doc.getElementById("device-sidebar").classList.contains("is-single"),
      "0 设备时不显示概览");
+
+  console.log("\n[4] 自动概览：等待稳定窗口，不立即 adb shell；点刷新才立即读取");
+  {
+    const t2 = await boot([
+      BOOT,
+      { kind: "devices", payload: { items: [dev("A1")] } },
+    ], { fastOverview: false });
+    const d2 = t2.doc;
+    ok(await waitFor(() => d2.querySelectorAll("#device-list .device-card").length === 1, 3000, "设备卡"),
+       "设备卡已渲染");
+    await sleep(300);
+    ok(!t2.calls.some((c) => c.fn === "device_overview"),
+       "刚上线稳定窗口内不自动调用 device_overview（避免重连即 shell 拖掉设备）");
+    ok(/即将读取/.test(d2.getElementById("side-ov-grid").textContent),
+       "稳定窗口内展示「即将读取…」提示");
+    d2.getElementById("side-ov-refresh").click();
+    ok(await waitFor(() => t2.calls.some((c) => c.fn === "device_overview"), 2000, "手动刷新"),
+       "用户点刷新 → 立即读取设备概览");
+    ok(await waitFor(() => /Android 13/.test(d2.getElementById("side-ov-grid").textContent), 2000, "刷新结果"),
+       "手动刷新后概览字段更新");
+  }
+
+  console.log("\n[5] 概览已加载后设备事件变化不重复自动 shell（每连接只读一次）");
+  {
+    const t3 = await boot([
+      BOOT,
+      { kind: "devices", payload: { items: [dev("A1")] } },
+    ]);
+    const d3 = t3.doc;
+    ok(await waitFor(() => t3.calls.some((c) => c.fn === "device_overview"), 2000, "首次概览"),
+       "首次概览已加载");
+    const n1 = t3.calls.filter((c) => c.fn === "device_overview").length;
+    t3.push({ kind: "devices", payload: { items: [dev("A1", { checked: false })] } });
+    await sleep(250);
+    ok(t3.calls.filter((c) => c.fn === "device_overview").length === n1,
+       "已有概览后设备事件不触发重复 device_overview（不按 TTL 反复打 shell）");
+  }
 
   console.log("\n" + "=".repeat(46));
   console.log("结果：" + pass + " 通过 / " + fail + " 失败");

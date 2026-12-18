@@ -30,12 +30,12 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 81（编号口径：第 1–81 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-18 |
-| 累计修复缺陷 | 65 项 = 第 1–56 轮 44 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18）+ 第 74 轮安全复审 14 项 + 第 77 轮用户反馈 3 项 + 第 78 轮单设备侧栏 1 项 + 第 79 轮无线连接 1 项 + 第 80 轮元素审查自动刷新 1 项 + 第 81 轮单设备隐藏冗余设备选择 1 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-18 |
+| 累计审查轮次 | 82（编号口径：第 1–82 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-18 |
+| 累计修复缺陷 | 66 项 = 第 1–56 轮 44 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18）+ 第 74 轮安全复审 14 项 + 第 77 轮用户反馈 3 项 + 第 78 轮单设备侧栏 1 项 + 第 79 轮无线连接 1 项 + 第 80 轮元素审查自动刷新 1 项 + 第 81 轮单设备隐藏冗余设备选择 1 项 + 第 82 轮设备掉线根因修复 1 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-18 |
 | 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`、`999449b`、`bc6a115`、`90778a6`、`0dfbfc9`、`00752a6`、`c8d7282`、`a86c1d7`（详见 git log；其中 `e3cc5ce`/`a5aed26` 为 CI 自动发版提交） | 2026-12-18 |
 | 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已逐文件覆盖**；第6/7轮新增性能维度） | — |
 | 待审查 / 部分审查模块 | 无 | — |
-| 最近一次全量测试 | Python 2219 passed / 1 skipped（第79轮新增 5 项，第80/81轮仅前端改动）；前端新增 `single_device_chrome.test.cjs`（16 断言）通过，回归 `ui_inspector` 129、`file_no_device_guard` 10、`logcat_counter_switch` 13、`perf_tab` 73、`perf_multi_device` 18、`main_tab_memory` 16 断言全部通过 | 2026-12-18 |
+| 最近一次全量测试 | Python `2226 passed / 1 skipped`（第82轮新增 7 项：指标调度/IO 锁 5 项、型号缓存重连 1 项、设备信息锁忙碌 1 项）；前端 `side_overview.test.cjs` 25 断言、`ui_inspector.test.cjs` 129、`single_device_chrome.test.cjs` 16、`device_card_metrics.test.cjs` 19、`checkbox_switch_style.test.cjs` 74 断言通过 | 2026-12-18 |
 | 最近一次静态检查 | `pyflakes backend core tools tests` 退出码 0；`ruff check .` 全绿；build/release 两份 YAML 可正常解析 | 2026-12-18 |
 | CI 状态 | ✅ 无遗留异常：第76轮提交 `577702c` 触发 build run `601`（`50220356499`）全绿——「测试（Python 3.11 + 前端 jsdom）」「打包（Windows x64）」两个 job 均 success；此前 `fbe55b4`→run `600`/release `120`、`fa7778b`→run `599`、`d00443a`→run `598`、`a86c1d7`→run `597` 全绿。本行随第76轮文档提交单独记录，该 docs-only 提交触发的 run 不再回溯登记（代码未变）。历史失败 run `49980735759`(release) 为 `test_auto_report_once_per_run` 竞态已修复；`49970265691` 为历史前端用例失败，当前 HEAD 不复现；更早的 cancelled 均为 concurrency 取代（非失败） | 2026-12-18 |
 ---
@@ -124,6 +124,7 @@
 | 第79轮 USB 开无线失败修复（RUNTIME-079） | 1 | 下表 |
 | 第80轮 元素审查自动刷新间隔调整（UX-080） | 1 | 下表 |
 | 第81轮 单设备隐藏冗余设备选择/标签（UX-081） | 1 | 下表 |
+| 第82轮 运行中设备反复掉线根因修复（RUNTIME-082） | 1 | 下表 |
 
 ### 第74轮 安全复审（AUD-074）
 
@@ -165,6 +166,7 @@
 | RUNTIME-079-01 | 中高 | ✅ 已修复（79轮） | `backend/controllers/settings.py`、`core/wireless.py`、`frontend/js/app.js` | USB 设备开启无线后 `adb connect` 报 offline / 请求超时失败，根因与修复：①`adb connect` 后设备常先以瞬态 offline 出现（adbd 刚切 TCP），旧逻辑立即判失败 → 新增状态轮询等待（6s）+ 仍 offline 时清理残留条目并重连一次（4s）；②前端 15s 超时短于后端 adb connect 25s，先弹「请求超时」再叠真正失败 → `wifi_connect`/`wifi_enable` 调用超时提高到 45s；③多网卡车机只取首选 IP 可能选到不可达地址（如 192.168.71.1）→ 解析全部候选并在 `adb tcpip` 后从电脑侧 TCP 探测可达地址；④Windows 10060 中文报错未翻译 → 映射为同网段/AP 隔离指引；⑤开启后提示等待 2~3 秒再点连接 |
 | UX-080-01 | 低 | ✅ 已优化（80轮） | `frontend/index.html`、`frontend/js/app.js`、`frontend/css/app.css`、`tests/frontend/ui_inspector.test.cjs` | 元素审查自动刷新原可选 2/3/5/10 秒（默认 3 秒），但 uiautomator dump + 截图 + 稳定性二次 dump 实际耗时较长，导致刚采完就重采甚至长期停在「正在采集…」。取消用户自选时间下拉，固定每 10 秒并从上一轮采集完成后再计时（串行 setTimeout 调度），不重叠请求；界面显示「每 10 秒」提示徽标；新增慢采集不重叠与取消勾选停止的回归断言 |
 | UX-081-01 | 低 | ✅ 已优化（81轮） | `frontend/index.html`、`frontend/js/app.js`、`tests/frontend/single_device_chrome.test.cjs` | 单设备用户在各模块看到冗余的「设备」选择/标签：元素审查 `.ui-dev-row` 设备下拉、文件 `#file-dev-now`、Logcat 实时监控 `#lc-dev`、性能监控 `#perf-dev`。`renderDevices` 中新增 `syncSingleDeviceChrome()`：仅 1 台在线设备（`ok`）时统一加 `hidden`，0 台保留「未选设备」提示、多台或 1 在线+离线时恢复显示；元素审查隐藏下拉仍自动锁定唯一设备；新增 16 断言回归测试 |
+| RUNTIME-082-01 | 高 | ✅ 已修复（82轮） | `backend/controllers/devmetrics.py`、`backend/controllers/deviceinfo.py`、`backend/controllers/uielements.py`、`backend/device_service.py`、`frontend/js/app.js` | **设备运行中反复掉线根因**（日志 11:44 启动后 12:07 掉线、13:42:52 重连 13:42:56 再掉、用户关闭程序后仅 `adb devices` 可长期在线）：①`DeviceMetricsMixin._kick_dev_metrics` 每 5s 无条件对每台在线设备发 `adb shell`（未持 `adb_io_lock`），是程序与外部「只跑 adb devices」的唯一差别；②单设备侧栏概览在设备事件到达后立即自动发重型 `device_info` shell（`getprop + wm + dumpsys battery + df + ...`），与指标 shell 并发打刚恢复的 transport；③`device_info`、元素审查 UI dump 未走 `adb_io_lock`，与 5s `adb devices` 并发；④adb 重启/重连后因型号缓存未跨移除保留，下一轮自动补 `-l` 再碰设备。修复：指标改为设备稳定 20s 后单次采样（失败冷却 60s、重连重新计时），全部 shell 采样持 `adb_io_lock`；概览稳定 10s 后只自动读一次、重连不重读，手动刷新才重读；`device_info`/UI dump 统一持 IO 锁；型号缓存跨移除保留，重连不再触发 `-l`；新增 7 Python 回归用例与 7 条概览前端断言 |
 
 ---
 
@@ -216,6 +218,7 @@
 | 2026-12-18 | 79（USB 已连设备开启无线连接失败）| ①`wifi_connect` 对 `offline` 不再立即判失败：轮询 `adb devices` 等握手完成（最长 6s），仍 offline 则 `adb disconnect` 清理残留后重连并再等 4s；②前端 `wifi_connect`/`wifi_enable` 调用超时由 15s 提到 45s，避免先弹「请求超时」再叠后端真实失败；③`core.wireless.parse_device_ips` 返回全部候选 IP，多网卡时 `wifi_enable` 在 `adb tcpip` 后从电脑侧探测可达端口，优先填入真正可达地址；④Windows 10060/中文「没有正确答复」映射为同网段/AP 隔离排查指引；⑤已开启提示改为等待 2~3 秒再连接。新增 5 个后端回归用例；全量 Python 2219 passed / 1 skipped，前端无线用例 50 断言通过，ruff 全绿。 | 本轮提交 |
 | 2026-12-18 | 80（元素审查自动刷新时间改为固定 10 秒串行计时）| 取消 `ui-interval` 用户自选下拉（原 2/3/5/10 秒），固定 10 秒自动刷新，并改为「上一轮采集完成后才计时」的串行 `setTimeout` 调度，避免慢设备上请求重叠或长期卡在「正在采集…」；界面增加「每 10 秒」提示徽标；取消勾选立即清除定时器；更新 README 与前端测试（新增慢采集不重叠、取消停止、固定间隔断言）；`ui_inspector.test.cjs` 129 断言、`checkbox_switch_style.test.cjs` 74 断言通过 | 本轮提交 |
 | 2026-12-18 | 81（单设备隐藏冗余设备选择与标签）| 新增 `syncSingleDeviceChrome()` 并在 `renderDevices` 调用：仅 1 台在线设备时隐藏元素审查设备下拉行（`#ui-dev-row`）及文件 / Logcat 实时监控 / 性能监控的「设备: xxx」标签（`#file-dev-now` / `#lc-dev` / `#perf-dev`）；0 台保留「未选设备」提示，多台或 1 在线+离线时恢复显示；隐藏元素审查下拉仍自动选中唯一设备且不触发采集；新增 `single_device_chrome.test.cjs` 16 断言，相关 6 个前端回归文件全部通过 | 本轮提交 |
+| 2026-12-18 | 82（运行中设备反复掉线根因修复）| 根因：空闲态唯一额外打设备的操作是 `DeviceMetricsMixin` 每 5s 的 `adb shell` 指标采样（且未持 `adb_io_lock`），叠加单设备概览在设备事件后立即自动发重型 `device_info` shell、UI dump 未与轮询互斥、重连后型号未缓存触发 `-l` 属性查询。修复：①指标稳定 20s 后才单次采样，失败冷却 60s，重连清空重新等窗口；②所有指标 shell 持 `adb_io_lock`，拿不到跳过不阻塞轮询；③`device_info` / UI dump 统一持 `adb_io_lock`，避免 `shell + adb devices` 并发；④型号缓存 `_model_cache` 跨移除保留，重连只走 `adb devices`；⑤侧栏概览改为稳定 10s 后仅自动读一次（显示「即将读取…」），之后仅手动刷新重读、重连不重读。新增 7 后端用例与 7 条前端断言；空闲态恢复为仅轻量 `adb devices` 轮询。 | 本轮提交 |
 
 > 第 1–55 轮的更新日志已归档到 `docs/archive/AUDIT_CHECKLIST-rounds-01-56.md` §二。
 

@@ -9,6 +9,7 @@
 core/ui_dump.py（纯函数，便于单测）。
 """
 import base64
+import contextlib
 import itertools
 import threading
 import time
@@ -107,8 +108,11 @@ class UiElementsMixin:
             return {"ok": False, "reason": "no_device", "error": "请先勾选一台设备"}
 
         adb = self._adb_argv()
-        # 串行化：两台设备连点也逐个采，避免争抢设备端 uiautomator
-        with _UI_DUMP_LOCK:
+        io_lock = getattr(getattr(self, "devices", None), "adb_io_lock", None)
+        # 串行化：两台设备连点也逐个采，避免争抢设备端 uiautomator；
+        # 同时与 5s 一次的 `adb devices` 轮询 / 其它 adb shell 互斥——长 dump
+        # 期间让轮询主动跳过，而不是并发压 USB 把脆弱车机 adbd 拖断。
+        with _UI_DUMP_LOCK, (io_lock or contextlib.nullcontext()):
             t0 = time.time()
             # 用上次成功的通道优先，避免车机上 /dev/tty 不通时每次都先失败再降级。
             prefer = _remembered_channel(s)

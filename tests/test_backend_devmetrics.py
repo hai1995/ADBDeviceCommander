@@ -3,6 +3,7 @@
 无 adb 依赖：core 部分直接喂字符串；mixin 部分用最小 duck-typed 假件驱动，
 只验证编排（跳过 perf 设备 / 差分基线 / 掉线清缓存 / 事件广播 / 失败降级）。
 """
+import time
 import types
 
 from backend import devmetrics as dm
@@ -180,9 +181,101 @@ def test_sample_clears_gone_device_baseline():
 
 
 def test_kick_uses_named_worker():
-    api = _make_api([], {})
+    api = _make_api([{"serial": "S1", "ok": True}], {"S1": RAW})
     kicked = []
     api.workers = types.SimpleNamespace(
         spawn=lambda key, fn: kicked.append((key, fn)))
+    api._dev_metrics_sched = {"S1": {"since": 0.0, "sampled": False, "last_try": 0.0}}
     api._kick_dev_metrics()
     assert kicked and kicked[0][0] == "dev_metrics"
+
+
+# ---------------------------------------------------------------- 自动采样调度（第82轮）
+def test_kick_waits_stable_window_before_first_shell():
+    """设备刚上线不立刻打 shell：稳定窗口内不启动 worker，窗口过后只启动一次。"""
+    api = _make_api([{"serial": "S1", "ok": True}], {"S1": RAW})
+    kicked = []
+    api.workers = types.SimpleNamespace(spawn=lambda key, fn: kicked.append((key, fn)))
+    api._kick_dev_metrics()
+    assert kicked == [], "设备刚上线（稳定窗口内）不得发起 adb shell 采样"
+    # 模拟设备已稳定超过阈值（把 since 拨到很久以前）
+    api._dev_metrics_sched["S1"]["since"] = 0.0
+    api._kick_dev_metrics()
+    assert [k for k, _ in kicked] == ["dev_metrics"]
+    # 同一连接周期内再次 kick：不重复采样（冷却 + sampled 状态）
+    api._kick_dev_metrics()
+    assert len(kicked) == 1, "稳定后同一连接只自动采样一次，不能每 5s 打 shell"
+
+
+def test_kick_rearms_after_disconnect_and_skips_offline():
+    api = _make_api([{"serial": "S1", "ok": False}], {"S1": RAW})
+    kicked = []
+    api.workers = types.SimpleNamespace(spawn=lambda key, fn: kicked.append((key, fn)))
+    api._kick_dev_metrics()
+    assert kicked == [] and getattr(api, "_dev_metrics_sched", {}) == {}
+    api.devices = _FakeDevices([{"serial": "S1", "ok": True}])
+    api._dev_metrics_sched = {"S1": {"since": time.monotonic(), "sampled": False,
+                                     "last_try": 0.0}}
+    api._kick_dev_metrics()
+    assert kicked == [], "重连后的新设备必须先重新等稳定窗口"
+    api._dev_metrics_sched["S1"]["since"] = 0.0
+    api._kick_dev_metrics()
+    assert len(kicked) == 1
+
+
+def test_sample_pending_subset_keeps_other_device_cache():
+    """自动路径按 pending 计划只采目标设备；其它在线设备的旧缓存不能被清掉。"""
+    items = [{"serial": "S1", "ok": True}, {"serial": "S2", "ok": True}]
+    api = _make_api(items, {"S1": RAW, "S2": RAW})
+    api._dev_metrics_prev = {"S2": {"total": 1, "idle": 0}}
+    api._dev_metrics_cache = {"S2": {"cpu": 12.3, "temp": 30.0}}
+    api._dev_metrics_pending = {"S1"}
+    calls = []
+    real_run = api.subprocess.run
+
+    def track(argv, **kw):
+        calls.append(argv[argv.index("-s") + 1])
+        return real_run(argv, **kw)
+
+    api.subprocess = types.SimpleNamespace(run=track)
+    api._sample_dev_metrics()
+    assert calls == ["S1"], "只对 pending 里的设备发 shell"
+    assert api._dev_metrics_cache["S2"]["cpu"] == 12.3, "未采样设备缓存保持"
+    payload = api.bus.events[-1][1]
+    assert set(payload["items"]) == {"S1"}
+
+
+def test_sample_skips_when_io_lock_busy_and_rearms(monkeypatch):
+    import threading
+    from backend.controllers import devmetrics as dm_ctrl
+    api = _make_api([{"serial": "S1", "ok": True}], {"S1": RAW})
+    lock = threading.Lock()
+    lock.acquire()
+    api.devices = types.SimpleNamespace(get_items=lambda: [{"serial": "S1", "ok": True}],
+                                        adb_io_lock=lock)
+    api._dev_metrics_sched = {"S1": {"since": 0.0, "sampled": False,
+                                     "last_try": time.time()}}
+    calls = []
+    api.subprocess = types.SimpleNamespace(
+        run=lambda argv, **kw: calls.append(argv) or types.SimpleNamespace(
+            returncode=0, stdout=RAW, stderr=""))
+    monkeypatch.setattr(dm_ctrl, "_LOCK_ACQUIRE_TIMEOUT_S", 0.01)
+    api._sample_dev_metrics()
+    lock.release()
+    assert calls == [], "拿不到 adb_io_lock 时不能与轮询并发执行 shell"
+    assert api._dev_metrics_sched["S1"]["last_try"] == 0.0, "被锁挡住的这一轮应允许下轮重试"
+    assert not api.bus.events
+
+
+def test_worker_marks_sampled_once_per_connection():
+    """worker 成功完成一轮后写 sampled=True，后续 kick 不再为同一连接打 shell。"""
+    api = _make_api([{"serial": "S1", "ok": True}], {"S1": RAW})
+    kicked = []
+    api.workers = types.SimpleNamespace(spawn=lambda key, fn: kicked.append((key, fn)))
+    api._dev_metrics_sched = {"S1": {"since": 0.0, "sampled": False, "last_try": 0.0}}
+    api._kick_dev_metrics()
+    assert len(kicked) == 1
+    kicked[0][1]()                       # 同步执行 worker
+    assert api._dev_metrics_sched["S1"]["sampled"] is True
+    api._kick_dev_metrics()
+    assert len(kicked) == 1, "sampled 后不得自动重采"
