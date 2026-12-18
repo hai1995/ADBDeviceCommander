@@ -269,6 +269,31 @@ def test_source_zip_excludes_build_outputs_and_crash_logs(tmp_path):
         "崩溃日志不该进源码包：%r" % names
 
 
+def test_source_zip_excludes_archived_docs(tmp_path):
+    """归档的历史文档（docs/archive）只留在仓库内，不进源码分发包。
+
+    第 76 轮把 FIX_NOTES / AUDIT_CHECKLIST 的旧轮次搬到 docs/archive（~810KB），
+    源码包是发给外部看代码的，带上历史归档只会平白膨胀。
+    """
+    root = tmp_path / "proj"
+    root.mkdir()
+    (root / "main.py").write_text("print(1)", encoding="utf-8")
+    (root / "core").mkdir()
+    (root / "core" / "constants.py").write_text(
+        'VERSION = "2026.1013.2244"\n', encoding="utf-8")
+    arch = root / "docs" / "archive"
+    arch.mkdir(parents=True)
+    (arch / "FIX_NOTES-rounds-02-55.md").write_text("# 历史", encoding="utf-8")
+    (root / "docs" / "README.md").write_text("# 文档", encoding="utf-8")
+
+    zp = build.make_source_zip(root, tmp_path / "dist")
+    names = zipfile.ZipFile(zp).namelist()
+    top = zp.stem + "/"
+    assert not any("docs/archive/" in n for n in names), \
+        "归档的历史文档不该进源码包：%r" % names
+    assert top + "docs/README.md" in names, "docs 其它内容仍应随源码分发"
+
+
 def test_real_source_zip_is_lean(tmp_path):
     """真实工程打源码包：必须排除 node_modules/__pycache__，且总体积受控。"""
     zp = build.make_source_zip(build.ROOT, tmp_path)

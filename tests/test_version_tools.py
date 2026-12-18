@@ -197,6 +197,10 @@ def test_package_excludes_dev_only_dirs(tmp_path):
         (root / name).write_text("secret", encoding="utf-8")
     (root / ".uploads").mkdir()
     (root / ".uploads" / "private.txt").write_text("secret", encoding="utf-8")
+    # 归档的历史文档（第 76 轮起）：只留在仓库内，不进源码分发包
+    (root / "docs" / "archive").mkdir(parents=True)
+    (root / "docs" / "archive" / "FIX_NOTES-rounds-02-55.md").write_text(
+        "# 历史", encoding="utf-8")
 
     names = [p.relative_to(root).as_posix() for p in pkg.iter_files(root)]
     assert "core/constants.py" in names and "main.py" in names
@@ -205,6 +209,8 @@ def test_package_excludes_dev_only_dirs(tmp_path):
         assert not any(n.startswith(d + "/") for n in names), \
             "%s 不该进源码分发包：%r" % (d, names)
     assert "settings.json" not in names, "运行时个人配置不该进包"
+    assert not any(n.startswith("docs/archive/") for n in names), \
+        "归档的历史文档不该进源码包：%r" % names
     assert not any(n.endswith(".wav") for n in names), "调试录音残留不该进包"
     for name in (".git-credential", ".git-push-log.txt", "commands.json",
                  "crash_1.log", "preview_x.cjs", "tool.exe", "tool.pdb"):

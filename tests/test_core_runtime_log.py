@@ -103,6 +103,17 @@ def test_daily_file_prunes_old_files(tmp_path):
     assert not (d / "runtime-2020-01-01.log").exists()
 
 
+def test_default_retention_budget_is_tight():
+    """默认落盘预算：最多 5 份 × 8MB = 40MB（第 76 轮收紧，原为 7×32MB=224MB）。
+
+    日志是排障证据，但不能在用户磁盘上无上限堆积：这两个常量一改就会把
+    「最坏占用」成倍放大，钉死预算防止以后悄悄涨回去。
+    """
+    assert rl._KEEP_DAYS == 5
+    assert rl._MAX_FILE_BYTES == 8 << 20
+    assert rl._KEEP_DAYS * rl._MAX_FILE_BYTES <= 40 << 20
+
+
 def test_setup_falls_back_when_log_dir_unwritable(tmp_path, monkeypatch):
     """目录不可写（这里用「同名文件挡住目录」模拟）时必须换到临时目录。
 

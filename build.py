@@ -207,6 +207,9 @@ SOURCE_ZIP_EXCLUDE_DIRS = (
     # 开发期上传的截图 / 临时素材（几 MB 的 png），只属于本机会话，
     # 一旦混进源码包会让分发包凭空膨胀数 MB。
     ".uploads",
+    # 归档的历史文档（docs/archive）：FIX_NOTES / AUDIT_CHECKLIST 的旧轮次
+    # 全文（~810KB），只供仓库内开发查阅，进源码包只会凭空膨胀分发包。
+    "archive",
 )
 SOURCE_ZIP_EXCLUDE_FILES = (
     "*.pyc", "*.pyo", "*.spec", ".DS_Store", "Thumbs.db", "desktop.ini",

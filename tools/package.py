@@ -41,7 +41,9 @@ EXCLUDE_DIRS = {"node_modules", "__pycache__", ".pytest_cache", "build",
                 "__pypackages__", ".idea", ".vscode", ".mypy_cache",
                 # 与 build.py SOURCE_ZIP_EXCLUDE_DIRS 对齐：开发期上传的素材/
                 # 截图不属于分发包，且可能含敏感现场内容。
-                ".uploads"}
+                ".uploads",
+                # 归档的历史文档（docs/archive，仅仓库内开发查阅）
+                "archive"}
 EXCLUDE_FILES = {".DS_Store", "Thumbs.db", "desktop.ini",
                  # 调试/构建残留：绝不打进交付物（.txt 不在 EXCLUDE_SUFFIX 内，
                  # 这些临时文件曾意外随 zip 泄露给同事）。新增调试产物时在此登记。
