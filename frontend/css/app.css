@@ -3466,3 +3466,190 @@ body.tool-sorting, body.tool-sorting * {
 }
 .update-hint { margin-top: 10px; font-size: var(--fs-sm); line-height: 1.6; }
 .update-hint code { font-family: var(--font-mono); color: var(--text); }
+
+/* ================================================================
+   界面观感与交互精修（第 77 轮）
+   保持原有青蓝仪器风格与深浅主题令牌不变，只细化层次、反馈与可读性：
+     · 统一按钮/标签/卡片的 hover、按压与键盘焦点反馈；
+     · 工具子 tab、设备卡、截图预览增加克制的描边辉光与过渡；
+     · 右上角 toast 支持长错误（如截图授权指引）滚动阅读，不再撑爆屏幕；
+     · 截图授权指引使用可折叠说明块，降低首屏噪音又随时可查。
+   ================================================================ */
+:root {
+  --ease-polish: cubic-bezier(.22, .82, .28, 1);
+}
+
+/* 主面板：顶部一层极淡高光，让工作区从噪点背景里“浮”起来 */
+.panel, .device-sidebar, .tool-card {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .045), var(--shadow-1);
+  transition: border-color .22s var(--ease-polish), box-shadow .22s var(--ease-polish);
+}
+.tool-card:hover {
+  border-color: rgba(52, 224, 234, .32);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .055), var(--shadow-2),
+              0 0 0 1px rgba(52, 224, 234, .045);
+}
+
+/* 按钮：轻微抬升 + 按压回弹；键盘 Tab 时给清晰的青色焦点环 */
+.btn {
+  transition: background .16s ease, border-color .16s ease, color .16s ease,
+              box-shadow .18s ease, transform .14s var(--ease-polish);
+}
+.btn:hover:not(:disabled) { transform: translateY(-1px); }
+.btn:active:not(:disabled) { transform: translateY(0) scale(.985); }
+.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* 主 tab 与工具子 tab：激活态更有层次，切页过渡更顺滑 */
+.tab-btn {
+  transition: color .16s ease, background .18s ease, border-color .18s ease,
+              box-shadow .18s ease, transform .16s var(--ease-polish);
+}
+.tab-btn:hover { transform: translateY(-1px); }
+.tool-subtab {
+  transition: color .16s ease, background .18s ease, border-color .18s ease,
+              box-shadow .18s ease, transform .14s var(--ease-polish);
+}
+.tool-subtab:hover { transform: translateY(-1px); }
+.tool-subtab.active {
+  background: linear-gradient(180deg, rgba(52, 224, 234, .18), rgba(52, 224, 234, .045));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .10),
+              0 0 0 1px rgba(52, 224, 234, .18),
+              0 6px 16px rgba(8, 20, 30, .28);
+}
+:root[data-theme="light"] .tool-subtab.active {
+  background: linear-gradient(180deg, rgba(10, 154, 168, .18), rgba(10, 154, 168, .04));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .9),
+              0 0 0 1px rgba(10, 154, 168, .2), 0 5px 14px rgba(20, 40, 70, .12);
+}
+
+/* 设备卡选中态：更明显的左侧能量条 + 柔和外发光 */
+.device-card {
+  transition: transform .18s var(--ease-polish), background .18s ease,
+              border-color .18s ease, box-shadow .2s ease;
+}
+.device-card:hover { translate: 1px 0 0; }
+.device-card.selected {
+  background: linear-gradient(100deg, rgba(52, 224, 234, .12), var(--surface-2) 58%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .07),
+              0 0 0 1px rgba(52, 224, 234, .20),
+              0 8px 22px rgba(5, 16, 24, .25);
+}
+:root[data-theme="light"] .device-card.selected {
+  background: linear-gradient(100deg, rgba(10, 154, 168, .13), #ffffff 60%);
+  box-shadow: 0 6px 18px rgba(20, 40, 70, .12), 0 0 0 1px rgba(10, 154, 168, .18);
+}
+
+/* 指令芯片 / 命令按钮：悬停时轻微提亮，按下有触感 */
+.cmd-chip, .wifi-chip, .theme-opt {
+  transition: color .15s ease, background .18s ease, border-color .18s ease,
+              box-shadow .18s ease, transform .12s var(--ease-polish);
+}
+.cmd-chip:hover, .wifi-chip:hover { transform: translateY(-1px); }
+.cmd-chip:active, .wifi-chip:active, .theme-opt:active { transform: scale(.97); }
+
+/* 截图预览：更像一张悬浮的相片，拖拽/悬停时有细腻反馈 */
+.shot-preview {
+  transition: border-color .2s ease, box-shadow .2s ease;
+}
+.shot-preview:hover { border-color: var(--line-strong); box-shadow: 0 6px 20px rgba(4, 12, 20, .22); }
+.shot-preview-frame {
+  transition: box-shadow .22s ease, outline-color .16s ease;
+}
+.shot-preview-frame:hover {
+  box-shadow: 0 0 0 1px rgba(52, 224, 234, .24), 0 8px 24px rgba(4, 12, 20, .28);
+}
+.shot-preview-grip:hover { transform: scale(1.08); }
+
+/* 截图授权指引：可折叠、低噪音；展开后步骤清晰可读 */
+.shot-auth-help {
+  margin: 2px 0 10px; padding: 7px 11px;
+  border: 1px solid var(--line); border-radius: var(--r-sm);
+  background: linear-gradient(180deg, rgba(52, 224, 234, .055), transparent 70%), var(--surface-2);
+  font-size: var(--fs-sm); line-height: 1.65;
+}
+.shot-auth-help > summary {
+  cursor: pointer; color: var(--text-2); font-weight: 600;
+  list-style: none; display: flex; align-items: center; gap: 7px;
+  user-select: none;
+}
+.shot-auth-help > summary::-webkit-details-marker { display: none; }
+.shot-auth-help > summary::before {
+  content: "▸"; color: var(--accent); font-size: 11px;
+  transition: transform .16s ease;
+}
+.shot-auth-help[open] > summary::before { transform: rotate(90deg); }
+.shot-auth-help > summary:hover { color: var(--accent); }
+.shot-auth-help ol {
+  margin: 7px 0 2px; padding-left: 20px; color: var(--muted);
+}
+.shot-auth-help li { margin: 2px 0; }
+.shot-auth-help code {
+  padding: 1px 5px; border-radius: 4px;
+  color: var(--accent); background: rgba(52, 224, 234, .08);
+  border: 1px solid rgba(52, 224, 234, .16);
+  font-family: var(--font-mono); font-size: .95em;
+}
+:root[data-theme="light"] .shot-auth-help {
+  background: linear-gradient(180deg, rgba(10, 154, 168, .06), transparent 70%), #fff;
+}
+:root[data-theme="light"] .shot-auth-help code {
+  color: var(--accent-deep); background: rgba(10, 154, 168, .09);
+  border-color: rgba(10, 154, 168, .2);
+}
+
+/* Toast：支持长错误信息（截图授权步骤等）滚动阅读，避免遮满整屏 */
+.toast-wrap {
+  max-width: min(440px, calc(100vw - 32px));
+}
+.toast {
+  transition: transform .16s var(--ease-polish), box-shadow .18s ease, border-color .18s ease;
+}
+.toast:hover { box-shadow: var(--shadow-3), 0 0 0 1px rgba(52, 224, 234, .10); }
+.toast-body {
+  max-height: min(46vh, 320px);
+  overflow: auto;
+  padding-right: 2px;
+  overscroll-behavior: contain;
+}
+.toast-body::-webkit-scrollbar { width: 6px; }
+.toast-body::-webkit-scrollbar-thumb { border-width: 1px; }
+.toast--err {
+  background:
+    linear-gradient(180deg, rgba(255, 95, 107, .10), transparent 46%),
+    rgba(22, 30, 41, .94);
+  border-color: rgba(255, 95, 107, .34);
+}
+.toast--err .toast-body::first-line { font-weight: 600; }
+.toast--ok {
+  background:
+    linear-gradient(180deg, rgba(61, 220, 132, .10), transparent 46%),
+    rgba(22, 30, 41, .94);
+}
+:root[data-theme="light"] .toast {
+  background: rgba(255, 255, 255, .96);
+  box-shadow: 0 12px 32px rgba(20, 40, 70, .18);
+}
+:root[data-theme="light"] .toast--err {
+  background: linear-gradient(180deg, rgba(207, 53, 64, .08), transparent 46%), #fff;
+  border-color: rgba(207, 53, 64, .28);
+}
+
+/* 输入框 / 下拉统一焦点反馈，键盘操作更明确 */
+.inp:focus, select:focus, textarea:focus {
+  box-shadow: 0 0 0 3px rgba(52, 224, 234, .12);
+}
+:root[data-theme="light"] .inp:focus,
+:root[data-theme="light"] select:focus,
+:root[data-theme="light"] textarea:focus {
+  box-shadow: 0 0 0 3px rgba(10, 154, 168, .12);
+}
+
+/* 尊重系统“减少动态效果”偏好 */
+@media (prefers-reduced-motion: reduce) {
+  .btn, .tab-btn, .tool-subtab, .device-card, .cmd-chip, .wifi-chip,
+  .theme-opt, .shot-preview-frame, .shot-auth-help > summary::before {
+    transition: none !important;
+  }
+  .btn:hover:not(:disabled), .tab-btn:hover, .tool-subtab:hover,
+  .cmd-chip:hover, .wifi-chip:hover, .device-card:hover { transform: none !important; translate: none !important; }
+}

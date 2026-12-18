@@ -41,6 +41,33 @@ _ADB_SERVER_OP_RE = re.compile(
     r"|taskkill\b[^\n]*\badb(?:\.exe)?\b",
     re.IGNORECASE)
 
+# 厂商命令退出码误报兼容：部分车机 ROM 的认证 / 配置类命令（典型如
+# `adb shell auth` 输出 success 后仍返回 126）实际已成功执行，但 adb 会把
+# 远端非 0 退出码原样传回，PowerShell `$?` 因此为 False。若最后一行明确
+# 报告成功且不含失败措辞，按成功处理，避免右上角误弹「命令失败」。
+_SUCCESS_OUTPUT_RE = re.compile(
+    r"(?i)^\s*(?:\[\s*)?(?:success(?:ful(?:ly)?)?|done|passed|ok|"
+    r"操作成功|执行成功|成功)(?:\s*[\]!.:：)）\-]|$)")
+_FAILURE_OUTPUT_RE = re.compile(
+    r"(?i)\b(?:fail(?:ed|ure)?|error|exception|denied|not found|unable|"
+    r"invalid|cannot|can't)\b|失败|错误|异常|拒绝|未找到|无法")
+
+
+def _output_reports_success(sess):
+    """命令输出最后一条非空行是否明确报告成功（用于纠正厂商退出码误报）。"""
+    try:
+        fn = getattr(sess, "recent_output", None)
+        lines = fn() if callable(fn) else []
+    except Exception:  # noqa: BLE001  读取输出快照失败时保持原有判定
+        return False
+    lines = [str(x).strip() for x in (lines or []) if str(x).strip()]
+    if not lines:
+        return False
+    last = lines[-1]
+    if _FAILURE_OUTPUT_RE.search(last):
+        return False
+    return bool(_SUCCESS_OUTPUT_RE.search(last))
+
 
 class CommandMixin:
     """快捷指令：执行、保存、导入导出、自定义、停止。"""
@@ -730,10 +757,19 @@ class CommandMixin:
             # False 时才判定失败（native 退出码非 0 / cmdlet 报错）。交互式
             # 直通不写 sentinel，上一轮的 last_exit_ok 与本条无关，跳过。
             if not interactive and getattr(sess, "last_exit_ok", True) is False:
-                failed += 1
                 code = getattr(sess, "last_exit_code", None)
-                detail = f"（退出码 {code}）" if code is not None else ""
-                self._ws_status("err", f"✗ 命令失败{detail}：{stripped}")
+                if _output_reports_success(sess):
+                    # 车机 `adb shell auth` 等厂商命令会打印 `success: ...` 后
+                    # 仍返回 126：实际已成功，不弹错误 toast、不计入失败条数；
+                    # 在指令输出里留一行说明，避免用户疑惑退出码为何被忽略。
+                    detail = f"（退出码 {code}）" if code is not None else ""
+                    self._push_console(
+                        "info",
+                        f"✓ 命令输出明确报告成功{detail}，已按成功处理：{stripped}")
+                else:
+                    failed += 1
+                    detail = f"（退出码 {code}）" if code is not None else ""
+                    self._ws_status("err", f"✗ 命令失败{detail}：{stripped}")
             delay = 0
             if not interactive and 0 <= end_idx < len(entries):
                 delay = int(entries[end_idx].get("delay", 0) or 0)

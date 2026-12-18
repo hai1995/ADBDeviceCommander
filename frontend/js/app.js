@@ -1021,7 +1021,7 @@
      弹窗与状态信息并存：toast 负责即时强提醒（切 tab 也能看到），状态信息负责
      常驻可回看（顶栏跑马灯 + 点击弹窗）。纯 DOM/CSS/JS，兼容 pywebview。 */
   const TOAST_MAX = 4;                       // 同屏最多可见条数，超出淘汰最旧
-  const TOAST_MS = { err: 8000, warn: 6000, ok: 4000, info: 4000 };
+  const TOAST_MS = { err: 10000, warn: 6000, ok: 4000, info: 4000 };
 
   function showToast(type, text) {
     if (!els.toastWrap) return;

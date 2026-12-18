@@ -180,6 +180,55 @@ _SHELL_DENIED_HINTS = (
 _SHELL_UNAUTH_HINTS = (
     "unauthorized", "authentication required", "not authenticated",
 )
+# 设备拒绝 screenshot 写入/执行权限的典型原文（screencap 在部分车机 ROM 上
+# 需要先 root + remount 才允许访问帧缓冲/落盘）。命中后给出可照做的授权步骤。
+_SCREEN_PERM_HINTS = (
+    "permission denied", "operation not permitted", "permission denial",
+    "error opening file", "read-only file system", "avc: denied", "eacces",
+    "eperm", "权限",
+)
+
+
+def _screen_permission_denied(*texts):
+    low = " ".join(str(x or "") for x in texts).lower()
+    return any(hint in low for hint in _SCREEN_PERM_HINTS)
+
+
+def _quick_root_state(adb, serial, timeout=4):
+    """失败提示用的轻量 root 探测：只跑一次 `id -u`，不重试、不拖慢报错。"""
+    try:
+        r = subprocess.run(  # noqa: PLW1510  失败不致命，只看输出判断
+            [adb, "-s", serial, "shell", "id", "-u"], **adb_kwargs(timeout))
+    except Exception:  # noqa: BLE001  超时/不存在都按「无法确认」
+        return None
+    out = (r.stdout or "").strip()
+    if r.returncode != 0 or not out:
+        return None
+    token = out.splitlines()[0].strip().split()[0] if out.splitlines() else ""
+    return int(token) == 0 if token.isdigit() else None
+
+
+def _screen_permission_guidance(adb, serial, detail):
+    """截图因权限被拒时，明确告诉用户当前授权/root 状态与正确操作步骤。"""
+    rooted = _quick_root_state(adb, serial)
+    if rooted is True:
+        state_text = ("当前 adb shell 已是 root，但设备仍拒绝写入/截图 —— "
+                      "通常是没有执行 remount，或 SELinux 仍拦截了 screencap")
+    elif rooted is False:
+        state_text = ("当前 adb shell 未处于 root（已连上设备但尚未提权）—— "
+                      "请先完成 root 与 remount")
+    else:
+        state_text = ("未能确认当前 root / 调试授权状态（探测无响应）—— "
+                      "请先在设备上确认 USB 调试授权已允许")
+    return (
+        "截图被设备权限拒绝。请确认是否已完成授权，并按顺序操作：\n"
+        "1) 在设备屏幕弹出的“允许 USB 调试吗”里点允许（建议勾选“一律允许”）；\n"
+        "2) 提权：执行 adb root（或指令台内置命令 root）；\n"
+        "3) 解除只读并挂载：执行 adb remount（或内置命令 remount）；\n"
+        "4) 回到「工具 → 设备截图」重新点击“立即截图”。\n"
+        "检测结果：{}。\n原始错误：{}".format(
+            state_text, " ".join(str(detail or "").split())[:320])
+    )
 
 
 def _shell_blocked_text(state, detail, serial):
@@ -205,9 +254,11 @@ def _shell_blocked_text(state, detail, serial):
                 "收紧了 shell 执行权限。请用系统命令行执行 adb -s {} shell echo hi "
                 "确认：停在 Password: 就是密码校验，回 Permission denied 就是权限被限。".format(serial))
     if state == "denied":
-        return ("车机拒绝了 adb shell 执行命令{}。screencap 不需要 root，这通常是该"
-                "车型的定制系统收紧了 shell 权限（SELinux / 调试策略），不是本工具"
-                "缺少 root 权限；换成别的 adb 命令同样会被拒。".format(tail))
+        return ("车机拒绝了 adb shell 执行命令{}。标准 Android 的 screencap 不需要 root，"
+                "但部分车型的定制系统会收紧 shell / 截图权限（SELinux / 调试策略）："
+                "请先在设备上允许 USB 调试授权，再尝试执行 adb root（内置命令 root）与 "
+                "adb remount（内置命令 remount）后重试；若仍被拒，说明该车型未开放此权限。"
+                .format(tail))
     if state == "unauthorized":
         return ("这台设备的 USB 调试尚未授权：请在车机弹出的「允许 USB 调试吗」"
                 "对话框里点允许（建议勾选「一律允许」）后重试。{}".format(tail))
@@ -298,8 +349,12 @@ class ScreenCapturer:
             pull_why = err
         _rlog.event("screen", "shot_failed", level="WARNING", serial=serial,
                     exec_out_reason=why, pull_reason=pull_why)
-        return None, ("两条取图通道都没成功：exec-out 报「{}」；"
-                      "设备端落盘再 pull 报「{}」".format(why, pull_why))
+        base = ("两条取图通道都没成功：exec-out 报「{}」；"
+                "设备端落盘再 pull 报「{}」".format(why, pull_why))
+        if _screen_permission_denied(why, pull_why):
+            return None, base + "\n\n" + _screen_permission_guidance(
+                adb, serial, pull_why or why)
+        return None, base
     @staticmethod
     def _exec_out(adb, serial, timeout=30):
         """exec-out 直取 PNG 字节；返回 (data, 原因)，data 为空即失败。"""

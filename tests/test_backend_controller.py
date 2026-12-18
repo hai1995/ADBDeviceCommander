@@ -3918,6 +3918,50 @@ def test_command_failure_is_not_reported_as_done():
     assert not any(t == "✓ 完成" for t in texts), texts
 
 
+def test_success_output_overrides_vendor_nonzero_exit():
+    """厂商命令（如车机 adb shell auth）打印 success 却返回 126：不应报失败。
+
+    回归：adb 会把远端非 0 退出码原样传回，PowerShell `$?` 为 False；但输出
+    最后一行明确 `success: shell success!!`，实际认证已成功。旧实现只认退出码，
+    右上角误弹「命令失败」且汇总「1 条命令失败」。
+    """
+    class AuthSession(InteractiveSession):
+        last_exit_ok = False
+        last_exit_code = 126
+
+        def recent_output(self):
+            return ["Adayo@shell", "success: shell success!!"]
+
+    sess = AuthSession()
+    api = _make_api(session=sess)
+    _no_sleep(api)
+    api._run_entries(_entries(("adb shell auth", 0)), None)
+    by_kind = _events_by_kind(api)
+    status = [p["text"] for p in by_kind.get("status", [])]
+    console = [p["text"] for p in by_kind.get("console", [])]
+    assert not any("命令失败" in t for t in status), status
+    assert any(t == "✓ 完成" for t in status), status
+    assert any("已按成功处理" in t and "126" in t for t in console), console
+
+
+def test_failure_output_still_fails_despite_ok_like_words():
+    """最后一行明确报错时，即使退出码为 0 之外的形态也不能误判成功。"""
+    class BadSession(InteractiveSession):
+        last_exit_ok = False
+        last_exit_code = 1
+
+        def recent_output(self):
+            return ["ok", "error: permission denied"]
+
+    sess = BadSession()
+    api = _make_api(session=sess)
+    _no_sleep(api)
+    api._run_entries(_entries(("adb shell auth", 0)), None)
+    texts = [p["text"] for p in _events_by_kind(api).get("status", [])]
+    assert any("命令失败" in t for t in texts), texts
+    assert any("✗ 完成" in t for t in texts), texts
+
+
 def test_interactive_command_ignores_stale_exit_status():
     """交互式直通没有 sentinel / 退出码，不能拿上一条命令的状态误判失败。"""
     class StaleFailSession(InteractiveSession):

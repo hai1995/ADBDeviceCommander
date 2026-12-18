@@ -30,12 +30,12 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 76（编号口径：第 1–76 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-18 |
-| 累计修复缺陷 | 58 项 = 第 1–56 轮 44 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18）+ 第 74 轮安全复审 14 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-18 |
+| 累计审查轮次 | 77（编号口径：第 1–77 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-18 |
+| 累计修复缺陷 | 61 项 = 第 1–56 轮 44 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18）+ 第 74 轮安全复审 14 项 + 第 77 轮用户反馈 3 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-18 |
 | 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`、`999449b`、`bc6a115`、`90778a6`、`0dfbfc9`、`00752a6`、`c8d7282`、`a86c1d7`（详见 git log；其中 `e3cc5ce`/`a5aed26` 为 CI 自动发版提交） | 2026-12-18 |
 | 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已逐文件覆盖**；第6/7轮新增性能维度） | — |
 | 待审查 / 部分审查模块 | 无 | — |
-| 最近一次全量测试 | Python 2207 passed / 1 skipped（第76轮新增 2 项：`test_default_retention_budget_is_tight` 钉死 5×8MB 预算、`test_source_zip_excludes_archived_docs` 归档目录不进源码包；第74轮安全复审 14 项；第75轮 10 项）；前端最近一次全量 130 文件 0 失败（第75轮新增 `device_card_metrics.test.cjs` 19 断言） | 2026-12-18 |
+| 最近一次全量测试 | Python 2212 passed / 1 skipped（第77轮新增 5 项：`test_success_output_overrides_vendor_nonzero_exit`、`test_failure_output_still_fails_despite_ok_like_words`、`test_screenshot_permission_denied_gives_authorization_steps`、`test_screenshot_permission_denied_when_already_root_mentions_remount`、`test_recent_output_only_keeps_current_command`）；前端最近一次全量 130 文件 0 失败 | 2026-12-18 |
 | 最近一次静态检查 | `pyflakes backend core tools tests` 退出码 0；`ruff check .` 全绿；build/release 两份 YAML 可正常解析 | 2026-12-18 |
 | CI 状态 | ✅ 无遗留异常：第76轮提交 `577702c` 触发 build run `601`（`50220356499`）全绿——「测试（Python 3.11 + 前端 jsdom）」「打包（Windows x64）」两个 job 均 success；此前 `fbe55b4`→run `600`/release `120`、`fa7778b`→run `599`、`d00443a`→run `598`、`a86c1d7`→run `597` 全绿。本行随第76轮文档提交单独记录，该 docs-only 提交触发的 run 不再回溯登记（代码未变）。历史失败 run `49980735759`(release) 为 `test_auto_report_once_per_run` 竞态已修复；`49970265691` 为历史前端用例失败，当前 HEAD 不复现；更早的 cancelled 均为 concurrency 取代（非失败） | 2026-12-18 |
 ---
@@ -119,6 +119,7 @@
 | UI 改进 / 运行时缺陷 / 交互改进 / 整洁改进（UI、RUNTIME、UX、LOG） | 19 | 归档 §一 |
 | 逐轮增量复审（AUD-043~AUD-055、CI-003） | 18 | 归档 §三 |
 | 第74轮 安全复审（AUD-074-01~14） | 14 | 下表 |
+| 第77轮 用户反馈与界面美化（RUNTIME/UX-077） | 3 | 下表 |
 
 ### 第74轮 安全复审（AUD-074）
 
@@ -138,6 +139,14 @@
 | AUD-074-12 | 中低 | ✅ 已修复（74轮） | `frontend/js/app.js` | 分片上传在途取消后回调仍把状态改回 uploading 并继续发片；重试读取全局 `fileSerial/filePath` 而非任务快照，切换设备/目录后文件被静默传到新目标。两处改按任务快照与取消态判定 |
 | AUD-074-13 | 中低 | ✅ 已修复（74轮） | `backend/controllers/record.py` | `mirror_stop(None)` 只停当前勾选设备，取消勾选/宽限失联设备的投屏停不掉；stop 期间新登记的同设备实例还会被无条件 pop 失去控制。改为停表内全部并按对象身份摘表 |
 | AUD-074-14 | 中 | ✅ 已修复（74轮） | `adb_inject.py` | PowerShell 把 U+2018–U+201B 弯引号也识别为单引号定界符；设备序列号含 `’` 时只翻倍 ASCII `'` 会被提前闭合、注入本机命令。统一归一弯引号后按 PowerShell 单引号串转义 |
+
+### 第77轮 用户反馈与界面美化（RUNTIME/UX-077）
+
+| ID | 级别 | 状态 | 位置 | 问题摘要 |
+|----|------|------|------|----------|
+| RUNTIME-077-01 | 中 | ✅ 已修复（77轮） | `core/shell.py`、`backend/controllers/commands.py` | 车机 `adb shell auth` 实际输出 `success: shell success!!` 并认证成功，但厂商命令返回非 0（126），adb 原样透传后 PowerShell `$?` 为 False，右上角误弹「命令失败 / 1 条命令失败」。ShellSession 增加当前命令输出快照；失败判定若最后一条非空输出明确报告成功且无失败措辞，则按成功处理并在指令输出留说明行（退出码已忽略） |
+| RUNTIME-077-02 | 中 | ✅ 已修复（77轮） | `backend/screen_service.py`、`frontend/index.html`、`frontend/css/app.css` | 设备未完成 root/remount 授权时截图被 `Permission denied` 拒绝，旧提示只列原始错误，用户不知道如何操作。检测权限拒绝后追加结构化授权指引（USB 调试允许 → `adb root` → `adb remount` → 重试），并用 `adb shell id -u` 轻量探测明确告知当前「未 root / 已是 root 但仍被拒 / 无法确认」；截图页新增可折叠授权步骤帮助，长错误 toast 支持限高滚动阅读 |
+| UX-077-01 | 低 | ✅ 已优化（77轮） | `frontend/css/app.css`、`frontend/js/app.js` | 界面观感与交互精修：面板/工具卡悬浮高光与描边过渡、按钮/主 tab/子 tab hover 抬升与按压反馈、激活态渐变层次、设备卡选中态能量条与柔光、芯片/预览悬停反馈、输入框焦点环、toast 圆角/语义渐变/长文本滚动、错误 toast 停留 10s；支持 `prefers-reduced-motion` |
 
 ---
 
@@ -184,6 +193,7 @@
 | 2026-12-17 | 73（UI：元素审查联动 + 设备栏全局层级，用户实测）| 用户两点反馈：①「元素审查右侧图片上点击，左侧元素树应同步联动」；②「已连接设备列表是全局的，但排版看起来像在『设备指令』tab 之下、属于内部项，需以资深 UI 视角优化」。①根因：`selectUiNode(order, true)`（点图命中）虽高亮树行，但深层节点默认折叠（`depth>=3`）、搜索态 `is-hidden` 时命中行根本不在 DOM，且从未把行滚动到可视区——「点图定位」看不到联动。修复：新增 `revealUiNodeInTree()`，点图命中后展开命中节点全部祖先、必要时清掉把它隐藏的搜索过滤、diff 重渲染，并把树行 `scrollIntoView` + 高亮（与「树点选时把框滚到可视」对称）。②审视结论：设备栏 DOM 里本就跨 tab 常驻，但与内容面板同用圆角卡片材质、又紧贴「设备指令」tab 下方，按格式塔邻近性被误读为该页内部项。修复把它提升为「框架层」：头部加「全局」作用域徽标（含跨页 title）、副标题改 GLOBAL / DEVICES、左缘磷光青导能轨 + 渐变表面与内容面板分层，折叠窄轨隐藏徽标保留导能轨；DOM 结构与折叠/铭牌/拖动约定均不变。新增 `ui_inspector.test.cjs` 2 场景（折叠祖先展开+行高亮、搜索过滤下点图清过滤现身）+ 新 `device_sidebar_global.test.cjs`（14 断言）。真实 Chromium 截图确认头部不挤压、导能轨与徽标到位。前端 129 文件全绿，Python 全绿，pyflakes/ruff 全绿。 | 本轮提交 |
 | 2026-12-17 | 75（用户想法：设备栏抽离为整体左右布局 + 卡片指标小卡）| 用户提出两点想法并要求评估后实现：①把左侧设备栏大块抽离到最外层，程序形成整体左右布局，直观体现全局性；②列表区改小卡，增加内存 / CPU / 温度，刷新率与在线状态一致，尽量低开销不影响车机。①布局：把 `.device-sidebar` + `.splitter` 提到最外层 `.main-row`（贯穿窗口全高），右侧新增 `.app-main` 包住 `header.topbar + main.content`；保留 `.main-row` 类名使折叠 / 铭牌 / 拖动逻辑零改动，同步更新 `layout_resizable` / `device_sidebar_global` 两条结构断言。②指标：新增 `backend/devmetrics.py`（一次 `adb shell` 取全 `/proc/stat` 首行 + `/proc/meminfo` 前 8 行 + `dumpsys battery` 温度一行；命令内无 sleep，CPU 用跨刷新周期差分；复用 `perf_service` 解析纯函数）+ `DeviceMetricsMixin`（跟随 5s 在线刷新节奏、命名 worker 去重防叠加、跳过 perf 监控中的设备、单台 3s 超时、失败静默保留旧值、掉线清基线）→ 推 `device_metrics` 事件；前端设备卡改 grid 两行小卡，底部通栏三枚指标格（CPU / 内存 / 温度），事件只改三格文本不重建卡片，离线 / 无数据回落占位符并弱化；perf 监控中的设备由 `perfIngestOne` 把最新采样点回填卡片。新增 `tests/test_backend_devmetrics.py`（10 用例）+ `tests/frontend/device_card_metrics.test.cjs`（19 断言）。真实 Chromium 截图确认全高左栏 + 指标完整不截断；前端全量 130 文件、Python 全量、pyflakes/ruff 全绿。 | 本轮提交 |
 | 2026-12-18 | 76（维护：文档归档 + 日志落盘预算收紧）| ①文档归档：`FIX_NOTES.md`（812KB→78KB）与 `AUDIT_CHECKLIST.md`（90KB→30KB）的旧轮次按「只搬运不改写」整段搬到 `docs/archive/`，新增 `docs/archive/README.md` 写明滚动窗口与归档约定，主文件只留最近轮次 + 归档指针；归档目录加入 `build.py` / `tools/package.py` 排除表，不进源码分发包。②运行日志：`_MAX_FILE_BYTES` 32MB→8MB、`_KEEP_DAYS` 7→5（最坏占用 224MB→40MB），内存环形缓冲 2000 行与逐行 flush 保持不变。③实测确认「精简注释提速」不成立（Python 编译期 / JS 解析期即丢弃），未动注释。④顺带修掉更新日志表格断行与「进度总览」巨型单元格。新增 3 处回归断言。 | 本轮提交 |
+| 2026-12-18 | 77（用户反馈：命令成功误报失败 + 截图未授权指引 + 界面交互美化）| ①`adb shell auth` 输出 `success: shell success!!` 但厂商退出码 126 导致右上角误弹「命令失败」：ShellSession 记录当前命令输出快照，失败判定识别「最后一行明确成功且无失败措辞」时按成功处理（指令输出留一行说明），不弹错误 toast、不计失败条数。②截图权限拒绝（未 root/remount）时追加明确授权步骤与当前 root 状态探测（未 root / 已是 root 但仍被拒 / 无法确认），截图页新增可折叠授权指引，长错误 toast 限高滚动。③界面精修：工具卡/面板层次、按钮与 tab 交互反馈、设备卡选中态、截图预览悬停、toast 语义渐变与长文本阅读、减少动画适配。新增 5 个 Python 回归用例；全量 Python 2212 passed / 1 skipped，前端 130 文件 0 失败，ruff 全绿。 | 本轮提交 |
 
 > 第 1–55 轮的更新日志已归档到 `docs/archive/AUDIT_CHECKLIST-rounds-01-56.md` §二。
 

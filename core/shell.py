@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import deque
 
 # 已经从 _pending 移除的（超时 / 初始化已完成）sentinel 行，若进程稍后才输出，
 # reader 匹配不到任何 pending，绝不能当普通输出回显到指令台（形如
@@ -264,6 +265,10 @@ class ShellSession:
         self.last_exit_code = None
         # sentinel -> (ok, code)：reader 解析到状态后暂存，run() 取走并清理。
         self._sentinel_meta = {}
+        # 最近一条命令的输出行快照：某些厂商命令（如车机 `adb shell auth`）
+        # 实际成功并打印 success，却仍返回非 0 退出码（常见 126）。调用方需要
+        # 结合输出判断「明确成功但退出码异常」，避免误弹「命令失败」。
+        self._recent_output = deque(maxlen=200)
         self._start()
 
     def _start(self):
@@ -393,7 +398,10 @@ class ShellSession:
                 # `__DONE_xxx__|C:\path` 的乱码）。
                 if _ORPHAN_SENTINEL_RE.match(t):
                     continue
-                # 正常输出：有 callback 走 callback，否则入队
+                # 正常输出：有 callback 走 callback，否则入队；同时留一份
+                # 本轮输出快照供控制流判定（见 recent_output）。
+                with contextlib.suppress(Exception):
+                    self._recent_output.append(text)
                 if self.output_callback:
                     with contextlib.suppress(Exception):
                         self.output_callback(text)
@@ -443,6 +451,8 @@ class ShellSession:
             self.last_error = ""
             self.last_exit_ok = True
             self.last_exit_code = None
+            with contextlib.suppress(Exception):
+                self._recent_output.clear()
             self._pending.append((sentinel, done))
             # sentinel 后拼上执行完命令后的当前路径，用于刷新提示符
             payload = script + '\n' + self._sentinel_stmt(sentinel) + '\n'
@@ -496,6 +506,12 @@ class ShellSession:
             else:
                 self.last_error = "未等到命令结束标记"
         return False
+
+    def recent_output(self):
+        """返回最近一条非交互命令的普通输出行（去尾部空白前的原文快照）。"""
+        with contextlib.suppress(Exception):
+            return [str(x) for x in self._recent_output]
+        return []
 
     @property
     def aborted(self):

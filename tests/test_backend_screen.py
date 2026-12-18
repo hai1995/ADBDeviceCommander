@@ -1265,6 +1265,45 @@ def test_screenshot_reports_both_channels_when_pull_also_fails(monkeypatch, tmp_
     assert "Permission denied" in err, "第二条通道的原因也不能丢"
 
 
+def test_screenshot_permission_denied_gives_authorization_steps(monkeypatch, tmp_path):
+    """权限被拒时必须明确告知授权/root 状态与 root → remount 操作步骤。"""
+    class _Proc:
+        returncode = 0
+
+        def communicate(self, timeout=None):
+            return b"", b""
+
+    monkeypatch.setattr(ss.subprocess, "Popen", lambda *a, **k: _Proc())
+    _stub_fallback(
+        monkeypatch,
+        pull=(b"", "adb pull 没有取回截图：Error opening file: Permission denied"))
+    monkeypatch.setattr(ss, "_quick_root_state",
+                        lambda adb, serial, timeout=4: False)
+    path, err = ss.ScreenCapturer.screenshot("adb", "A1", str(tmp_path))
+
+    assert path is None
+    assert "Permission denied" in err, err
+    assert "USB 调试" in err and "adb root" in err and "adb remount" in err, err
+    assert "未处于 root" in err, err
+
+
+def test_screenshot_permission_denied_when_already_root_mentions_remount(monkeypatch, tmp_path):
+    class _Proc:
+        returncode = 0
+
+        def communicate(self, timeout=None):
+            return b"", b""
+
+    monkeypatch.setattr(ss.subprocess, "Popen", lambda *a, **k: _Proc())
+    _stub_fallback(monkeypatch, pull=(b"", "screencap: Permission denied"))
+    monkeypatch.setattr(ss, "_quick_root_state",
+                        lambda adb, serial, timeout=4: True)
+    path, err = ss.ScreenCapturer.screenshot("adb", "A1", str(tmp_path))
+
+    assert path is None
+    assert "已是 root" in err and "remount" in err, err
+
+
 def test_pull_capture_cleans_remote_and_part_file(monkeypatch, tmp_path):
     """落盘 + pull 必须按「截图 → 拉回 → 删远端」走，本地不留 .part。"""
     png = _tiny_png()

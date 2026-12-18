@@ -386,7 +386,7 @@
 <div class="tool-card" id="shot-card">
           <div class="tool-h" id="shot-h">设备截图</div>
           <div class="tool-body" id="shot-body">
-            <div class="tool-desc">对受控设备各截一张 PNG（adb exec-out screencap）。</div>
+            <div class="tool-desc">对受控设备各截一张 PNG（adb exec-out screencap）。若提示 <code>Permission denied</code> / 无法打开文件，请先确认设备已完成 USB 调试授权，并执行 <code>root</code> → <code>remount</code> 后再重试。</div>
             <div class="tool-row">
               <button id="tool-shot" class="btn accent" data-icon="camera">立即截图</button>
               <label class="chk"><input type="checkbox" id="shot-clipboard" checked>同步至粘贴板</label>
@@ -400,6 +400,15 @@
               <li>「自动保存文件」默认开启；只想瞄一眼、不想让保存目录被一堆截图占满时，取消勾选即可——仍会生成下方预览、可复制到粘贴板，只是不落盘。</li>
               <li>开关与保存目录都记在 <code>config.json</code>，下次启动沿用。</li>
             </ul>
+            <details class="shot-auth-help">
+              <summary>截图被拒 / 权限不足？查看授权步骤</summary>
+              <ol>
+                <li>确认设备屏幕已弹出并点击“允许 USB 调试授权”（建议勾选“一律允许”）。</li>
+                <li>如车机需要提权：在「指令台 → 内置命令」执行 <code>root</code>（或命令行 <code>adb root</code>）。</li>
+                <li>解除只读挂载：执行 <code>remount</code>（或命令行 <code>adb remount</code>）。</li>
+                <li>完成后回到本页重新点击「立即截图」；截图失败时右上角会显示当前检测到的授权/root 状态与原始原因。</li>
+              </ol>
+            </details>
             <!-- 未截图时的占位图：参考元素审查空态，给一张设备示意 + 引导文案，
                  避免「截完一张图之前卡片下方一片空白」。首次截图后由 JS 隐藏。 -->
             <div class="shot-empty ui-empty ui-empty-figure" id="shot-empty">

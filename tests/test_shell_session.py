@@ -57,6 +57,17 @@ def test_plain_command_roundtrip(sess):
     """普通命令：写进去、等到结束标记、输出被捕获。"""
     assert sess.run("echo hello", timeout=5) is True
     assert "hello" in sess.out_lines
+    assert any("hello" in ln for ln in sess.recent_output())
+
+
+def test_recent_output_only_keeps_current_command(sess):
+    """输出快照用于纠正常见厂商退出码误报，必须每条命令重新开始采集。"""
+    assert sess.run("echo first_marker", timeout=5) is True
+    assert any("first_marker" in ln for ln in sess.recent_output())
+    assert sess.run("echo second_marker", timeout=5) is True
+    cur = sess.recent_output()
+    assert any("second_marker" in ln for ln in cur), cur
+    assert not any("first_marker" in ln for ln in cur), cur
 
 
 def test_interactive_mode_does_not_wait_for_sentinel(sess):
