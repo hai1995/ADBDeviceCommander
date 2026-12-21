@@ -37,7 +37,7 @@
 | 待审查 / 部分审查模块 | 无 | — |
 | 最近一次全量测试 | Python `2234 passed / 1 skipped`（第88轮新增 2 项回归：`test_force_refresh_not_swallowed_when_worker_busy` / `test_cold_kick_not_swallowed_when_worker_busy`，钉死 worker 忙时 `next_at=0` 不被去重吞请求；第87轮 1 项、第86轮仅前端改动）；前端 133 个文件通过（`status_ticker_modal` 31 断言；4 个并跑时序受扰用例单独复跑均 0 失败）；`pyflakes` / `ruff` 全绿 | 2026-12-18 |
 | 最近一次静态检查 | `pyflakes backend core tools tests` 退出码 0；`ruff check .` 全绿；build/release 两份 YAML 可正常解析 | 2026-12-18 |
-| CI 状态 | ✅ 无遗留异常：第76轮提交 `577702c` 触发 build run `601`（`50220356499`）全绿——「测试（Python 3.11 + 前端 jsdom）」「打包（Windows x64）」两个 job 均 success；此前 `fbe55b4`→run `600`/release `120`、`fa7778b`→run `599`、`d00443a`→run `598`、`a86c1d7`→run `597` 全绿。本行随第76轮文档提交单独记录，该 docs-only 提交触发的 run 不再回溯登记（代码未变）。历史失败 run `49980735759`(release) 为 `test_auto_report_once_per_run` 竞态已修复；`49970265691` 为历史前端用例失败，当前 HEAD 不复现；更早的 cancelled 均为 concurrency 取代（非失败） | 2026-12-18 |
+| CI 状态 | ✅ 无遗留异常：第88轮提交 `27642fc` 触发 build run `615`（`50707634438`）全绿——「测试（Python 3.11 + 前端 jsdom）」「打包（Windows x64）」两个 job 均 success、无失败步骤；此前 `1b2f56a`→run `614`、`fbe55b4`→run `600`/release `120`、`fa7778b`→run `599`、`d00443a`→run `598`、`a86c1d7`→run `597` 全绿。本审查周期先同步远端第 77–87 轮 14 个提交（run 608 的失败已由 `776584c` 修复转绿，其余 cancelled 均为 concurrency 取代、非失败），再于其之上修复第88轮缺陷。本行随第88轮文档提交单独记录，该 docs-only 提交触发的 run 不再回溯登记（代码未变）。历史失败 run `49980735759`(release) 为 `test_auto_report_once_per_run` 竞态已修复；`49970265691` 为历史前端用例失败，当前 HEAD 不复现 | 2026-12-18 |
 ---
 
 ## 二、模块审查矩阵
