@@ -278,6 +278,11 @@ def test_launcher_mode_is_opt_in():
     parser = build.build_arg_parser()
     assert parser.parse_args([]).mode == "onefile"
     assert parser.parse_args(["--onefile"]).mode == "onefile"
-    assert parser.parse_args(["--launcher"]).mode == "onefile-launcher"
+    # 第89轮起 --launcher / --native-launcher 指向原生启动器（几十 KB，无 Python 运行时）
+    assert parser.parse_args(["--launcher"]).mode == "native-launcher"
+    assert parser.parse_args(["--native-launcher"]).mode == "native-launcher"
+    assert parser.parse_args(["--mode", "native-launcher"]).mode == "native-launcher"
+    # 旧 Python 外壳仍可用（实验，体积 +8MB）
+    assert parser.parse_args(["--py-launcher"]).mode == "onefile-launcher"
     assert parser.parse_args(["--mode", "onefile-launcher"]).mode == "onefile-launcher"
     assert parser.parse_args(["--onedir"]).mode == "onedir"

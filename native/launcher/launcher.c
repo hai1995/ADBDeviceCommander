@@ -1,0 +1,658 @@
+/* launcher.c —— 原生两段式启动器（Windows x64 / MSVC，亦可在 gcc 下编译测试）
+ *
+ * 与仓库根的 launcher.py 功能等价，但**不含 Python 运行时**：它只是一个几十 KB
+ * 的小 exe，追在「运行时载荷 zip + footer」之前，构成用户看到的单个 exe。
+ *
+ * 每次启动做三件事（第 61 轮设计，第 89 轮用原生壳替换 PyInstaller 外壳）：
+ *   1. 读 exe 尾部 72 字节 footer（魔数 / 版本 / 载荷偏移 / 载荷长度 / sha256），
+ *      自检「偏移 + 长度 + footer == 文件大小」，不完整就直接报错退出；
+ *   2. 比对本地缓存目录的 .payload.json（版本 + 指纹 + 主程序是否存在）：
+ *      命中则**直接拉起缓存里的内层程序**（只读两个小文件，不碰 14MB 载荷）；
+ *      未命中才把 exe 尾部的载荷解压到 staging、写标记、原子改名为缓存目录；
+ *   3. 注入 ADCDC_PROGRAM_DIR（分发目录，用户数据落这里而非缓存），拉起内层
+ *      程序并原样透传 argv 与退出码。
+ *
+ * 为什么换成原生壳：PyInstaller onefile 外壳自身约 7.9MB（Python 运行时），
+ * 使分发 exe 从 14.6MB 涨到 22.5MB；原生壳只有几十 KB，体积基本回到载荷大小。
+ * 且原生 exe 不释放 _MEI 临时目录，行为更接近普通程序，降低带 EDR 机器误判风险。
+ *
+ * 第三方：miniz v114（public domain）静态内嵌，仅用其 zip reader 解压载荷；
+ * 不产生任何额外 DLL 依赖。
+ */
+#define _CRT_SECURE_NO_WARNINGS
+#define _LARGEFILE64_SOURCE 1
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <time.h>
+#include <errno.h>
+#include <sys/stat.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#include <direct.h>
+#define PATH_SEP '\\'
+#define DIR_SEP_STR "\\"
+#else
+#include <unistd.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/wait.h>
+#define PATH_SEP '/'
+#define DIR_SEP_STR "/"
+#endif
+
+#define MINIZ_NO_ARCHIVE_WRITING_APIS
+#include "miniz.c"
+
+/* 与 launcher.py 保持一致的协议常量 */
+#define FOOTER_MAGIC "ADCDCPL1"
+#define FOOTER_SIZE 72
+#define FOOTER_VERSION_FIELD 16
+#define MANIFEST_NAME "payload.json"
+#define MARKER_NAME ".payload.json"
+#define APP_DIRNAME "ADBDeviceCommander"
+#define ENV_PROGRAM_DIR "ADCDC_PROGRAM_DIR"
+/* 测试 / 企业重定位用的缓存根覆盖（生产环境不设置；等价于 launcher.ensure_runtime 的 root 参数） */
+#define ENV_CACHE_ROOT "ADCDC_CACHE_ROOT"
+#define MAX_LOG_BYTES (256 * 1024)
+#define MAX_STAGING_AGE 86400
+
+typedef struct {
+    char version[FOOTER_VERSION_FIELD + 1];
+    uint64_t offset;
+    uint64_t size;
+    unsigned char sha[32];
+    char sha_hex[65];
+} Footer;
+
+static char g_program_dir[1024] = "";
+
+/* ------------------------------------------------------------------ */
+/* 小工具                                                              */
+/* ------------------------------------------------------------------ */
+static uint64_t rd_u64_le(const unsigned char *p) {
+    uint64_t v = 0;
+    for (int i = 7; i >= 0; --i) v = (v << 8) | p[i];
+    return v;
+}
+
+static void log_line(const char *msg) {
+    char path[1024];
+    if (g_program_dir[0]) {
+        snprintf(path, sizeof(path), "%s%clauncher.log", g_program_dir, PATH_SEP);
+    } else {
+        snprintf(path, sizeof(path), "launcher.log");
+    }
+    FILE *f = fopen(path, "rb+");
+    if (f) {
+        fseek(f, 0, SEEK_END);
+        long n = ftell(f);
+        if (n > MAX_LOG_BYTES) {
+            fclose(f);
+            f = fopen(path, "wb");
+        } else {
+            fseek(f, 0, SEEK_END);
+        }
+    } else {
+        f = fopen(path, "wb");
+    }
+    if (!f) return;                       /* 写日志失败绝不能影响启动 */
+    time_t t = time(NULL);
+    struct tm tm_buf;
+#ifdef _WIN32
+    localtime_s(&tm_buf, &t);
+#else
+    localtime_r(&t, &tm_buf);
+#endif
+    char ts[32];
+    strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tm_buf);
+    fprintf(f, "[%s] %s\n", ts, msg);
+    fclose(f);
+}
+
+static void fail_dialog(const char *msg) {
+    log_line(msg);
+#ifdef _WIN32
+    MessageBoxA(NULL, msg, "ADB 设备指令台", MB_ICONERROR);
+#else
+    fprintf(stderr, "[启动失败] %s\n", msg);
+#endif
+}
+
+static int file_exists(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static int dir_exists(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+/* mkdir -p 的跨平台实现 */
+static int make_dirs(const char *path) {
+    if (!path || !*path) return 0;
+    char tmp[2048];
+    size_t n = strlen(path);
+    if (n >= sizeof(tmp)) return -1;
+    memcpy(tmp, path, n + 1);
+    for (size_t i = 1; i < n; ++i) {
+        if (tmp[i] == PATH_SEP || tmp[i] == '/' || tmp[i] == '\\') {
+            char save = tmp[i];
+            tmp[i] = '\0';
+#ifdef _WIN32
+            _mkdir(tmp);
+#else
+            mkdir(tmp, 0777);
+#endif
+            tmp[i] = save;
+        }
+    }
+#ifdef _WIN32
+    if (_mkdir(path) != 0 && errno != EEXIST) return -1;
+#else
+    if (mkdir(path, 0777) != 0 && errno != EEXIST) return -1;
+#endif
+    return 0;
+}
+
+/* 递归删除目录（清旧缓存 / staging）。失败静默跳过：删不掉多半是被运行中的实例占用。 */
+static void remove_tree(const char *path) {
+#ifdef _WIN32
+    char pattern[2048];
+    snprintf(pattern, sizeof(pattern), "%s\\*", path);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
+            char child[2048];
+            snprintf(child, sizeof(child), "%s\\%s", path, fd.cFileName);
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                remove_tree(child);
+            } else {
+                SetFileAttributesA(child, FILE_ATTRIBUTE_NORMAL);
+                DeleteFileA(child);
+            }
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    RemoveDirectoryA(path);
+#else
+    DIR *d = opendir(path);
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            char child[2048];
+            snprintf(child, sizeof(child), "%s/%s", path, e->d_name);
+            struct stat st;
+            if (lstat(child, &st) == 0 && S_ISDIR(st.st_mode)) {
+                remove_tree(child);
+            } else {
+                unlink(child);
+            }
+        }
+        closedir(d);
+    }
+    rmdir(path);
+#endif
+}
+
+/* 极简 JSON 字符串取值：从文本里找 "key" : "value"，只支持我们标记文件的简单格式 */
+static int json_get_str(const char *text, const char *key, char *out, size_t cap) {
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(text, pat);
+    if (!p) return 0;
+    p += strlen(pat);
+    while (*p && (*p == ' ' || *p == '\t' || *p == ':' || *p == '\r' || *p == '\n')) ++p;
+    if (*p != '"') return 0;
+    ++p;
+    size_t k = 0;
+    while (*p && *p != '"' && k + 1 < cap) {
+        /* 标记里的值都是版本 / 十六进制指纹 / 文件名，没有需要反转义的内容 */
+        out[k++] = *p++;
+    }
+    out[k] = '\0';
+    return *p == '"';
+}
+
+/* ------------------------------------------------------------------ */
+/* footer                                                             */
+/* ------------------------------------------------------------------ */
+static int read_footer(const char *exe_path, Footer *out) {
+    FILE *f = fopen(exe_path, "rb");
+    if (!f) return 0;
+    if (fseek(f, -FOOTER_SIZE, SEEK_END) != 0) { fclose(f); return 0; }
+    unsigned char raw[FOOTER_SIZE];
+    size_t got = fread(raw, 1, FOOTER_SIZE, f);
+    fclose(f);
+    if (got != FOOTER_SIZE) return 0;
+    if (memcmp(raw, FOOTER_MAGIC, 8) != 0) return 0;
+
+    long total = 0;
+    struct stat st;
+    if (stat(exe_path, &st) == 0) total = (long)st.st_size;
+    uint64_t offset = rd_u64_le(raw + 24);
+    uint64_t size = rd_u64_le(raw + 32);
+    if (offset == 0 || size == 0 || offset + size + FOOTER_SIZE != (uint64_t)total) return 0;
+
+    memset(out, 0, sizeof(*out));
+    memcpy(out->version, raw + 8, FOOTER_VERSION_FIELD);
+    out->version[FOOTER_VERSION_FIELD] = '\0';
+    /* 去掉 NUL 补齐 */
+    for (int i = FOOTER_VERSION_FIELD - 1; i >= 0; --i) {
+        if (out->version[i] == '\0') out->version[i] = '\0';
+        else break;
+    }
+    out->offset = offset;
+    out->size = size;
+    memcpy(out->sha, raw + 40, 32);
+    static const char hex[] = "0123456789abcdef";
+    for (int i = 0; i < 32; ++i) {
+        out->sha_hex[i * 2] = hex[(out->sha[i] >> 4) & 0xF];
+        out->sha_hex[i * 2 + 1] = hex[out->sha[i] & 0xF];
+    }
+    out->sha_hex[64] = '\0';
+    return 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* 缓存目录 / 标记                                                     */
+/* ------------------------------------------------------------------ */
+static void cache_root(char *out, size_t cap) {
+    const char *override = getenv(ENV_CACHE_ROOT);
+    if (override && *override) {
+        snprintf(out, cap, "%s", override);
+        return;
+    }
+#ifdef _WIN32
+    const char *base = getenv("LOCALAPPDATA");
+    if (!base || !*base) base = getenv("USERPROFILE");
+    if (!base || !*base) base = ".";
+    snprintf(out, cap, "%s" DIR_SEP_STR APP_DIRNAME DIR_SEP_STR "runtime", base);
+#else
+    const char *base = getenv("XDG_CACHE_HOME");
+    if (!base || !*base) {
+        const char *home = getenv("HOME");
+        char buf[1024];
+        if (home && *home) snprintf(buf, sizeof(buf), "%s/.cache", home);
+        else snprintf(buf, sizeof(buf), ".cache");
+        snprintf(out, cap, "%s/" APP_DIRNAME "/runtime", buf);
+    } else {
+        snprintf(out, cap, "%s/" APP_DIRNAME "/runtime", base);
+    }
+#endif
+}
+
+static void runtime_dir(char *out, size_t cap, const char *root, const Footer *foot) {
+    char prefix[9] = {0};
+    strncpy(prefix, foot->sha_hex, 8);
+    snprintf(out, cap, "%s" DIR_SEP_STR "%s-%s", root, foot->version, prefix);
+}
+
+/* 缓存可用则返回内层 exe 路径写入 inner_out，否则返回 0 */
+static int cache_ready(const char *dir, const Footer *foot, char *inner_out, size_t cap) {
+    char marker[2048];
+    snprintf(marker, sizeof(marker), "%s" DIR_SEP_STR MARKER_NAME, dir);
+    FILE *f = fopen(marker, "rb");
+    if (!f) return 0;
+    char buf[4096];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    char v[FOOTER_VERSION_FIELD + 8] = "", sha[80] = "", exe[512] = "";
+    if (!json_get_str(buf, "version", v, sizeof(v))) return 0;
+    if (!json_get_str(buf, "sha256", sha, sizeof(sha))) return 0;
+    if (!json_get_str(buf, "exe", exe, sizeof(exe)) || !exe[0]) return 0;
+    if (strcmp(v, foot->version) != 0 || strcmp(sha, foot->sha_hex) != 0) return 0;
+    snprintf(inner_out, cap, "%s" DIR_SEP_STR "%s", dir, exe);
+    return file_exists(inner_out);
+}
+
+/* ------------------------------------------------------------------ */
+/* 载荷解压                                                            */
+/* ------------------------------------------------------------------ */
+static unsigned char *read_payload(const char *exe_path, const Footer *foot, size_t *out_n) {
+    FILE *f = fopen(exe_path, "rb");
+    if (!f) return NULL;
+    if (fseek(f, (long)foot->offset, SEEK_SET) != 0) { fclose(f); return NULL; }
+    unsigned char *buf = (unsigned char *)malloc((size_t)foot->size);
+    if (!buf) { fclose(f); return NULL; }
+    size_t got = fread(buf, 1, (size_t)foot->size, f);
+    fclose(f);
+    if (got != foot->size) { free(buf); return NULL; }
+    *out_n = got;
+    return buf;
+}
+
+/* 校验 zip 条目名，拒绝 zip slip / 绝对路径 / 盘符 */
+static int safe_entry_name(const char *name) {
+    if (!name || !*name) return 0;
+    if (name[0] == '/' || name[0] == '\\') return 0;
+    if (name[1] == ':') return 0;                       /* C: 盘符 */
+    const char *p = name;
+    while (*p) {
+        if (p[0] == '.' && p[1] == '.' &&
+            (p[2] == '/' || p[2] == '\\' || p[2] == '\0')) return 0;
+        ++p;
+    }
+    return 1;
+}
+
+static int extract_one(mz_zip_archive *zip, mz_uint i, const char *dest) {
+    char raw_name[2048] = "";
+    mz_zip_reader_get_filename(zip, i, raw_name, (mz_uint)sizeof(raw_name));
+    if (!safe_entry_name(raw_name)) {
+        /* 载荷由 build.py 生成，正常情况下没有这种条目；万一被篡改，
+           跳过这一条而不是让整个程序起不来（越界文件绝不能写出缓存目录）。 */
+        char msg[512];
+        snprintf(msg, sizeof(msg), "载荷含不安全路径，已跳过：%s", raw_name);
+        log_line(msg);
+        return 0;
+    }
+    /* 把 zip 内的 / 统一成本机分隔符 */
+    char rel[2048];
+    size_t k = 0;
+    for (const char *p = raw_name; *p && k + 1 < sizeof(rel); ++p) {
+        rel[k++] = (*p == '/' || *p == '\\') ? PATH_SEP : *p;
+    }
+    rel[k] = '\0';
+    if (rel[0] == '\0') return 0;
+
+    char full[4096];
+    snprintf(full, sizeof(full), "%s" DIR_SEP_STR "%s", dest, rel);
+    /* 建父目录 */
+    char parent[4096];
+    snprintf(parent, sizeof(parent), "%s", full);
+    for (size_t j = strlen(parent); j > 0; --j) {
+        if (parent[j - 1] == PATH_SEP) { parent[j - 1] = '\0'; break; }
+    }
+    if (parent[0] && make_dirs(parent) != 0) return -1;
+
+    /* 目录条目（名字以分隔符结尾）*/
+    size_t rl = strlen(rel);
+    if (rl && rel[rl - 1] == PATH_SEP) return make_dirs(full);
+
+    if (!mz_zip_reader_extract_to_file(zip, i, full, 0)) return -1;
+#ifndef _WIN32
+    /* zip 不保留可执行位：Linux 开发态跑缓存里的内层程序需要 */
+    struct stat st;
+    if (stat(full, &st) == 0 && (st.st_mode & 0111) == 0) chmod(full, st.st_mode | 0700);
+#endif
+    return 0;
+}
+
+/* 把载荷解到空目录 staging，返回 0 成功；manifest 里记的主程序名写入 exe_name_out */
+static int extract_into(const char *exe_path, const Footer *foot, const char *staging,
+                        char *exe_name_out, size_t exe_cap) {
+    size_t payload_n = 0;
+    unsigned char *payload = read_payload(exe_path, foot, &payload_n);
+    if (!payload) return -1;
+
+    mz_zip_archive zip;
+    memset(&zip, 0, sizeof(zip));
+    if (!mz_zip_reader_init_mem(&zip, payload, payload_n, 0)) {
+        free(payload);
+        return -1;
+    }
+
+    int rc = -1;
+    /* 先读清单（payload.json）拿主程序名 */
+    int mi = mz_zip_reader_locate_file(&zip, MANIFEST_NAME, NULL, 0);
+    if (mi < 0) goto done;
+    size_t manifest_n = 0;
+    char *manifest = (char *)mz_zip_reader_extract_to_heap(&zip, (mz_uint)mi, &manifest_n, 0);
+    if (!manifest) goto done;
+    char v[64] = "", ex[512] = "";
+    json_get_str(manifest, "exe", ex, sizeof(ex));
+    json_get_str(manifest, "version", v, sizeof(v));
+    mz_free(manifest);
+    if (!ex[0]) goto done;
+    snprintf(exe_name_out, exe_cap, "%s", ex);
+
+    /* 逐条解压 */
+    mz_uint count = mz_zip_reader_get_num_files(&zip);
+    for (mz_uint i = 0; i < count; ++i) {
+        if (extract_one(&zip, i, staging) != 0) goto done;
+    }
+
+    char inner[4096];
+    snprintf(inner, sizeof(inner), "%s" DIR_SEP_STR "%s", staging, exe_name_out);
+    if (!file_exists(inner)) goto done;
+    rc = 0;
+
+done:
+    mz_zip_reader_end(&zip);
+    free(payload);
+    return rc;
+}
+
+static int write_marker(const char *dir, const Footer *foot, const char *exe_name) {
+    char path[2048], line[2048];
+    snprintf(path, sizeof(path), "%s" DIR_SEP_STR MARKER_NAME, dir);
+    snprintf(line, sizeof(line),
+             "{\"version\": \"%s\", \"sha256\": \"%s\", \"exe\": \"%s\", \"extracted_at\": %ld}",
+             foot->version, foot->sha_hex, exe_name, (long)time(NULL));
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    fputs(line, f);
+    fclose(f);
+    return 0;
+}
+
+/* 确保缓存就绪：命中直接返回内层 exe；否则解压到 staging 再原子改名 */
+static int ensure_runtime(const char *exe_path, const Footer *foot, const char *root,
+                          char *inner_out, size_t cap) {
+    char target[2048];
+    runtime_dir(target, sizeof(target), root, foot);
+    if (cache_ready(target, foot, inner_out, cap)) return 0;
+
+    log_line("首次运行（或版本已更新），正在解压运行环境…");
+
+    make_dirs(root);
+    char staging[2048];
+    snprintf(staging, sizeof(staging), "%s" DIR_SEP_STR ".staging-%ld-%ld",
+             root, (long)getpid(), (long)time(NULL));
+    remove_tree(staging);
+    if (make_dirs(staging) != 0) return -1;
+
+    char exe_name[512] = "";
+    int rc = extract_into(exe_path, foot, staging, exe_name, sizeof(exe_name));
+    if (rc == 0) rc = write_marker(staging, foot, exe_name);
+
+    if (rc == 0) {
+        /* 原子改名：目标不存在时 os.replace 等价；存在则先删再改 */
+        if (dir_exists(target)) remove_tree(target);
+#ifdef _WIN32
+        if (MoveFileA(staging, target) == 0) rc = -1;
+#else
+        if (rename(staging, target) != 0) rc = -1;
+#endif
+    }
+    if (rc != 0) { remove_tree(staging); return -1; }
+
+    if (!cache_ready(target, foot, inner_out, cap)) return -1;
+    return 0;
+}
+
+/* 清理其它版本缓存与过期 staging；keep 目录跳过 */
+static void cleanup_old(const char *root, const char *keep) {
+#ifdef _WIN32
+    char pattern[2048];
+    snprintf(pattern, sizeof(pattern), "%s\\*", root);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        char child[2048];
+        snprintf(child, sizeof(child), "%s\\%s", root, fd.cFileName);
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        if (strcmp(child, keep) == 0) continue;
+        if (strncmp(fd.cFileName, ".staging-", 9) == 0) {
+            /* 别的实例可能正在解压：只删明显过期的 */
+            FILETIME ft = fd.ftLastWriteTime;
+            uint64_t t = ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+            uint64_t now = ((uint64_t)time(NULL) + 11644473600ULL) * 10000000ULL;
+            if (t && now > t && (now - t) / 10000000ULL < MAX_STAGING_AGE) continue;
+        }
+        remove_tree(child);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#else
+    DIR *d = opendir(root);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        /* readdir 会返回 "." 与 ".."：绝不能把它们当子目录删掉，
+           否则 remove_tree("cache/..") 会把整个父目录（分发目录）清空。 */
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char child[4096];
+        snprintf(child, sizeof(child), "%s/%s", root, e->d_name);
+        if (!dir_exists(child)) continue;
+        if (strcmp(child, keep) == 0) continue;
+        if (strncmp(e->d_name, ".staging-", 9) == 0) {
+            struct stat st;
+            if (stat(child, &st) == 0 && time(NULL) - st.st_mtime < MAX_STAGING_AGE) continue;
+        }
+        remove_tree(child);
+    }
+    closedir(d);
+#endif
+}
+
+/* ------------------------------------------------------------------ */
+/* 拉起内层程序                                                        */
+/* ------------------------------------------------------------------ */
+static int launch_child(const char *inner, const char *program_dir, char **child_argv, int child_argc) {
+    /* 把分发目录注入子进程；数数据落这里，不落缓存 */
+#ifdef _WIN32
+    SetEnvironmentVariableA(ENV_PROGRAM_DIR, program_dir);
+    /* 拼命令行（每个含空格的参数加引号） */
+    char cmdline[8192] = "\"";
+    strncat(cmdline, inner, sizeof(cmdline) - strlen(cmdline) - 1);
+    strncat(cmdline, "\"", sizeof(cmdline) - strlen(cmdline) - 1);
+    for (int i = 0; i < child_argc; ++i) {
+        int needs_q = strchr(child_argv[i], ' ') != NULL;
+        if (needs_q) strncat(cmdline, " \"", sizeof(cmdline) - strlen(cmdline) - 1);
+        else strncat(cmdline, " ", sizeof(cmdline) - strlen(cmdline) - 1);
+        strncat(cmdline, child_argv[i], sizeof(cmdline) - strlen(cmdline) - 1);
+        if (needs_q) strncat(cmdline, "\"", sizeof(cmdline) - strlen(cmdline) - 1);
+    }
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    memset(&pi, 0, sizeof(pi));
+    si.cb = sizeof(si);
+    BOOL ok = CreateProcessA(inner, cmdline, NULL, NULL, FALSE, 0, NULL,
+                             program_dir, &si, &pi);
+    if (!ok) return 1;
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 0;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return (int)code;
+#else
+    setenv(ENV_PROGRAM_DIR, program_dir, 1);
+    pid_t pid = fork();
+    if (pid < 0) return 1;
+    if (pid == 0) {
+        if (chdir(program_dir) != 0) { _exit(127); }
+        char **argv = (char **)malloc((size_t)(child_argc + 2) * sizeof(char *));
+        argv[0] = (char *)inner;
+        for (int i = 0; i < child_argc; ++i) argv[i + 1] = child_argv[i];
+        argv[child_argc + 1] = NULL;
+        execv(inner, argv);
+        _exit(127);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+#endif
+}
+
+/* 取当前 exe 的完整路径 */
+static int self_path(char *out, size_t cap) {
+#ifdef _WIN32
+    DWORD n = GetModuleFileNameA(NULL, out, (DWORD)cap);
+    return n > 0 && n < cap;
+#else
+    ssize_t n = readlink("/proc/self/exe", out, cap - 1);
+    if (n > 0) { out[n] = '\0'; return 1; }
+    return 0;
+#endif
+}
+
+int main(int argc, char **argv) {
+    char exe[1024] = "";
+    if (!self_path(exe, sizeof(exe))) {
+        if (argc > 0 && argv[0]) snprintf(exe, sizeof(exe), "%s", argv[0]);
+    }
+    /* program_dir = exe 所在目录 */
+    snprintf(g_program_dir, sizeof(g_program_dir), "%s", exe);
+    for (size_t i = strlen(g_program_dir); i > 0; --i) {
+        if (g_program_dir[i - 1] == PATH_SEP || g_program_dir[i - 1] == '/') {
+            if (i > 1) g_program_dir[i - 1] = '\0';
+            break;
+        }
+    }
+
+    char msg[1024];
+    snprintf(msg, sizeof(msg), "启动器启动：exe=%s", exe);
+    log_line(msg);
+
+    Footer foot;
+    if (!read_footer(exe, &foot)) {
+        fail_dialog("程序文件不完整：未找到内置运行环境。\n请重新下载完整的 exe（拷贝中断 / 被截断都会这样）。");
+        return 1;
+    }
+    snprintf(msg, sizeof(msg), "footer 正常：version=%s payload=%.1fMB",
+             foot.version, foot.size / 1024.0 / 1024.0);
+    log_line(msg);
+
+    char root[2048];
+    cache_root(root, sizeof(root));
+    char inner[4096] = "";
+    if (ensure_runtime(exe, &foot, root, inner, sizeof(inner)) != 0) {
+        /* 缓存目录不可写（企业策略）→ 退回系统临时目录 */
+        char temp_root[2048];
+#ifdef _WIN32
+        const char *tmp = getenv("TEMP");
+        if (!tmp || !*tmp) tmp = getenv("TMP");
+        if (!tmp || !*tmp) tmp = ".";
+        snprintf(temp_root, sizeof(temp_root), "%s" DIR_SEP_STR APP_DIRNAME DIR_SEP_STR "runtime", tmp);
+#else
+        const char *tmp = getenv("TMPDIR");
+        snprintf(temp_root, sizeof(temp_root), "%s/" APP_DIRNAME "/runtime", tmp && *tmp ? tmp : "/tmp");
+#endif
+        log_line("缓存目录不可写，退回临时目录");
+        if (ensure_runtime(exe, &foot, temp_root, inner, sizeof(inner)) != 0) {
+            fail_dialog("启动失败：运行环境解压失败，缓存目录不可用。");
+            return 1;
+        }
+        snprintf(root, sizeof(root), "%s", temp_root);
+    }
+
+    snprintf(msg, sizeof(msg), "运行环境就绪：%s", inner);
+    log_line(msg);
+
+    char parent[4096];
+    snprintf(parent, sizeof(parent), "%s", inner);
+    for (size_t i = strlen(parent); i > 0; --i) {
+        if (parent[i - 1] == PATH_SEP) { parent[i - 1] = '\0'; break; }
+    }
+    cleanup_old(root, parent);
+
+    snprintf(msg, sizeof(msg), "拉起内层程序，program_dir=%s", g_program_dir);
+    log_line(msg);
+
+    int code = launch_child(inner, g_program_dir, argv + 1, argc - 1);
+    snprintf(msg, sizeof(msg), "内层程序退出，code=%d", code);
+    log_line(msg);
+    return code;
+}

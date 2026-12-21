@@ -1,0 +1,205 @@
+# -*- coding: utf-8 -*-
+"""原生启动器测试（第 89 轮）。
+
+`native/launcher/` 用几十 KB 的 C 外壳替代原先 7.9MB 的 PyInstaller onefile
+启动器，功能与 launcher.py 等价（footer 校验 / 缓存复用 / 解压 / 拉起内层）。
+
+这里分两层覆盖：
+
+1. **构建约定**（不依赖编译器）：CMakeLists 的关键开关、build.py 的原生模式
+   参数解析与工具链自检 —— 保证 CI 上 MSVC 路径与本机 gcc 路径都不会退化。
+2. **端到端**（本机有 gcc 时）：真编译原生启动器 → 把载荷追到 exe 尾部 →
+   跑起来验证首次解压 / 缓存命中（抹掉载荷仍能启动）/ 参数与退出码透传 /
+   ADCDC_PROGRAM_DIR 注入 / zip-slip 防护 / 缓存目录设置。
+
+本机无 gcc 时端到端用例自动跳过，CI 的 Windows job 会覆盖真实 MSVC 产物。
+"""
+import json
+import os
+import shutil
+import subprocess
+import zipfile
+from pathlib import Path
+
+import pytest
+
+import build
+import launcher as pylauncher
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "native" / "launcher"
+HAS_GCC = shutil.which("gcc") is not None
+gcc_required = pytest.mark.skipif(not HAS_GCC, reason="本机无 gcc，跳过原生启动器端到端")
+
+
+# ---------------------------------------------------------------------------
+# 1) 构建约定（静态，不需要编译器）
+# ---------------------------------------------------------------------------
+def test_native_launcher_sources_present():
+    assert (SRC / "launcher.c").is_file()
+    assert (SRC / "miniz.c").is_file()
+    assert (SRC / "CMakeLists.txt").is_file()
+    # miniz 必须是 public-domain 的单文件 amalgamation（含完整实现）
+    c = (SRC / "miniz.c").read_text(encoding="utf-8", errors="replace")
+    assert "tinfl_decompress" in c and "mz_zip_reader_init_mem" in c
+
+
+def test_cmake_sets_msvc_static_crt_and_utf8():
+    """MSVC 下必须 /MT（免 vcredist）+ /utf-8（中文字符串）+ windowed 子系统。"""
+    txt = (SRC / "CMakeLists.txt").read_text(encoding="utf-8")
+    assert "/utf-8" in txt
+    assert "/MD" in txt and "/MT" in txt          # 把默认 /MD 换成 /MT
+    assert "WIN32_EXECUTABLE TRUE" in txt
+    assert "x64" in txt
+    # 只编译 launcher.c（miniz.c 由它 #include，重复编译会 mz_error 重定义）
+    assert "add_executable(native_launcher launcher.c)" in txt
+
+
+def test_launcher_c_protocol_constants_match_python():
+    """C 与 Python 启动器的 on-disk 协议必须一致，否则互相读不懂对方缓存。"""
+    c = (SRC / "launcher.c").read_text(encoding="utf-8")
+    assert 'FOOTER_MAGIC "ADCDCPL1"' in c
+    assert "#define FOOTER_SIZE 72" in c
+    assert 'MANIFEST_NAME "payload.json"' in c
+    assert 'MARKER_NAME ".payload.json"' in c
+    assert 'ENV_PROGRAM_DIR "ADCDC_PROGRAM_DIR"' in c
+    # 防 zip slip：必须拒绝 .. / 绝对路径 / 盘符
+    assert 'safe_entry_name' in c and '..' in c
+
+
+def test_build_parser_native_modes():
+    p = build.build_arg_parser()
+    assert p.parse_args([]).mode == "onefile"          # 默认仍是单文件
+    assert p.parse_args(["--launcher"]).mode == "native-launcher"
+    assert p.parse_args(["--native-launcher"]).mode == "native-launcher"
+    assert p.parse_args(["--py-launcher"]).mode == "onefile-launcher"
+    assert p.parse_args(["--mode", "native-launcher"]).mode == "native-launcher"
+
+
+def test_check_native_launcher_toolchain(monkeypatch):
+    # 本机（CI）有 cmake，应返回 None
+    assert build.check_native_launcher_toolchain() is None
+    # 模拟 cmake 缺失 → 返回中文原因
+    monkeypatch.setattr(build.shutil, "which", lambda name: None)
+    why = build.check_native_launcher_toolchain()
+    assert why and "cmake" in why
+
+
+def test_native_launcher_cmake_dir_is_under_workdir(tmp_path):
+    d = build.native_launcher_cmake_dir(tmp_path)
+    assert d.parent == tmp_path.resolve()
+    assert d.name == "native_launcher_build"
+
+
+# ---------------------------------------------------------------------------
+# 2) 端到端（gcc）
+# ---------------------------------------------------------------------------
+def _compile_native(tmp_path):
+    exe = tmp_path / "native_launcher"
+    subprocess.run(
+        ["gcc", "-O1", "-std=gnu99", "-D_LARGEFILE64_SOURCE",
+         str(SRC / "launcher.c"), "-o", str(exe), "-lm"],
+        check=True, capture_output=True, text=True,
+    )
+    return exe
+
+
+def _make_packaged_exe(tmp_path, launcher_bin, inner_name="app.sh",
+                       inner_body=None, version="2026.1218.1000"):
+    Path(tmp_path).mkdir(parents=True, exist_ok=True)
+    inner_body = inner_body or (
+        b'#!/bin/sh\necho "PD=$ADCDC_PROGRAM_DIR"\necho "ARGS=$*"\nexit 7\n')
+    payload = tmp_path / "payload.zip"
+    with zipfile.ZipFile(payload, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(pylauncher.MANIFEST_NAME,
+                    json.dumps({"version": version, "exe": inner_name}))
+        zf.writestr(inner_name, inner_body)
+        zf.writestr("_internal/data.bin", b"PAYLOAD" * 300)
+    exe = tmp_path / "APP"
+    shutil.copy2(launcher_bin, exe)
+    foot = pylauncher.append_payload(exe, payload, version)
+    return exe, foot, payload
+
+
+def _run(exe, cache, *args):
+    env = os.environ.copy()
+    env["ADCDC_CACHE_ROOT"] = str(cache)
+    return subprocess.run([str(exe), *args], env=env, capture_output=True, text=True)
+
+
+@gcc_required
+def test_native_first_run_extracts_and_launches(tmp_path):
+    launcher_bin = _compile_native(tmp_path)
+    exe, foot, _payload = _make_packaged_exe(tmp_path, launcher_bin)
+    cache = tmp_path / "cache"
+    r = _run(exe, cache, "arg1", "arg2")
+
+    assert r.returncode == 7, r.stderr                 # 退出码透传
+    assert "PD=" + str(tmp_path) in r.stdout           # 分发目录注入
+    assert "ARGS=arg1 arg2" in r.stdout                # argv 透传
+    # 缓存里真的解出了内层程序与嵌套资源
+    inners = list(cache.rglob("app.sh"))
+    assert len(inners) == 1
+    assert inners[0].read_bytes().startswith(b"#!/bin/sh")
+    assert (inners[0].parent / "_internal" / "data.bin").read_bytes() == b"PAYLOAD" * 300
+    # marker 版本 / 指纹与 footer 一致
+    marker = json.loads((inners[0].parent / pylauncher.MARKER_NAME).read_text())
+    assert marker["version"] == foot["version"]
+    assert marker["sha256"] == foot["sha256"]
+
+
+@gcc_required
+def test_native_cache_hit_survives_corrupted_payload(tmp_path):
+    """抹掉 exe 尾部载荷仍能启动 —— 证明二次运行只读缓存、不碰载荷。"""
+    launcher_bin = _compile_native(tmp_path)
+    exe, foot, _payload = _make_packaged_exe(tmp_path, launcher_bin)
+    cache = tmp_path / "cache"
+    assert _run(exe, cache).returncode == 7            # 先填好缓存
+
+    data = bytearray(exe.read_bytes())
+    for i in range(foot["offset"], foot["offset"] + 64):
+        data[i] = 0
+    exe.write_bytes(bytes(data))
+
+    r = _run(exe, cache, "again")
+    assert r.returncode == 7
+    assert "ARGS=again" in r.stdout
+
+
+@gcc_required
+def test_native_version_change_reextracts(tmp_path):
+    launcher_bin = _compile_native(tmp_path)
+    exe1, _f1, _p1 = _make_packaged_exe(tmp_path / "v1", launcher_bin, version="2026.1201.0100")
+    cache = tmp_path / "cache"
+    first = _run(exe1, cache)
+    assert first.returncode == 7
+    exe2, _f2, _p2 = _make_packaged_exe(tmp_path / "v2", launcher_bin, version="2026.1202.0200")
+    second = _run(exe2, cache)
+    assert second.returncode == 7
+    # 新版本目录存在；旧版本按设计被 cleanup_old 清掉（只保留当前版本）
+    dirs = [p.name for p in cache.iterdir() if p.is_dir()]
+    assert any("2026.1202.0200" in d for d in dirs)
+    assert not any("2026.1201.0100" in d for d in dirs)
+
+
+@gcc_required
+def test_native_rejects_zip_slip(tmp_path):
+    """载荷里带 ../ 越界路径时拒绝解压（防 zip slip 写穿缓存目录）。"""
+    launcher_bin = _compile_native(tmp_path)
+    payload = tmp_path / "payload.zip"
+    with zipfile.ZipFile(payload, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(pylauncher.MANIFEST_NAME,
+                    json.dumps({"version": "2026.1218.1000", "exe": "app.sh"}))
+        zf.writestr("app.sh", b"#!/bin/sh\nexit 7\n")
+        zf.writestr("../escaped.txt", b"SHOULD NOT ESCAPE")
+    exe = tmp_path / "APP"
+    shutil.copy2(launcher_bin, exe)
+    pylauncher.append_payload(exe, payload, "2026.1218.1000")
+    cache = tmp_path / "cache"
+    r = _run(exe, cache)
+
+    # 越界文件绝不能写到缓存根之外
+    assert not (tmp_path / "escaped.txt").exists()
+    assert not (cache.parent / "escaped.txt").exists()
+    # 内层程序仍可用（跳过坏条目，不因此整体失败）
+    assert r.returncode == 7

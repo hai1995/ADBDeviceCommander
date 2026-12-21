@@ -30,12 +30,12 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 88（编号口径：第 1–88 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-18 |
-| 累计修复缺陷 | 72 项 = 第 1–56 轮 44 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18）+ 第 74 轮安全复审 14 项 + 第 77 轮用户反馈 3 项 + 第 78 轮单设备侧栏 1 项 + 第 79 轮无线连接 1 项 + 第 80 轮元素审查自动刷新 1 项 + 第 81 轮单设备隐藏冗余设备选择 1 项 + 第 82 轮设备掉线根因修复 1 项 + 第 83 轮启动优化 1 项 + 第 84 轮 Monkey 设置持久化与列表自动加载 1 项 + 第 85 轮设备卡指标定时刷新与目录模块精简 1 项 + 第 86 轮顶部胶囊移除与日志条固定单行 1 项 + 第 87 轮设备卡指标采样 subprocess 属性修复 1 项 + 第 88 轮手动刷新指标被 worker 去重吞请求修复 1 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-18 |
+| 累计审查轮次 | 89（编号口径：第 1–89 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-18 |
+| 累计修复缺陷 | 73 项 = 第 1–56 轮 44 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18）+ 第 74 轮安全复审 14 项 + 第 77 轮用户反馈 3 项 + 第 78 轮单设备侧栏 1 项 + 第 79 轮无线连接 1 项 + 第 80 轮元素审查自动刷新 1 项 + 第 81 轮单设备隐藏冗余设备选择 1 项 + 第 82 轮设备掉线根因修复 1 项 + 第 83 轮启动优化 1 项 + 第 84 轮 Monkey 设置持久化与列表自动加载 1 项 + 第 85 轮设备卡指标定时刷新与目录模块精简 1 项 + 第 86 轮顶部胶囊移除与日志条固定单行 1 项 + 第 87 轮设备卡指标采样 subprocess 属性修复 1 项 + 第 88 轮手动刷新指标被 worker 去重吞请求修复 1 项 + 第 89 轮启动器换成 C 原生程序（启动加载优化推进）1 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-18 |
 | 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`、`999449b`、`bc6a115`、`90778a6`、`0dfbfc9`、`00752a6`、`c8d7282`、`a86c1d7`（详见 git log；其中 `e3cc5ce`/`a5aed26` 为 CI 自动发版提交） | 2026-12-18 |
 | 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已逐文件覆盖**；第6/7轮新增性能维度） | — |
 | 待审查 / 部分审查模块 | 无 | — |
-| 最近一次全量测试 | Python `2234 passed / 1 skipped`（第88轮新增 2 项回归：`test_force_refresh_not_swallowed_when_worker_busy` / `test_cold_kick_not_swallowed_when_worker_busy`，钉死 worker 忙时 `next_at=0` 不被去重吞请求；第87轮 1 项、第86轮仅前端改动）；前端 133 个文件通过（`status_ticker_modal` 31 断言；4 个并跑时序受扰用例单独复跑均 0 失败）；`pyflakes` / `ruff` 全绿 | 2026-12-18 |
+| 最近一次全量测试 | Python `2244 passed / 1 skipped`（第89轮新增 `tests/test_native_launcher.py` 11 项：gcc 端到端覆盖原生启动器首次解压 / 缓存命中抹载荷仍能启动 / 版本切换 / 参数与退出码透传 / 防 zip slip / 缓存设置；另更新 `test_launcher.py` / `test_build.py` 相关断言；1 个并跑时序受扰用例 `test_device_info_returns_busy_when_adb_io_lock_held` 单独复跑与整文件复跑均 0 失败）；前端 133 个文件通过（本轮未改前端）；`pyflakes` / `ruff` 全绿 | 2026-12-21 |
 | 最近一次静态检查 | `pyflakes backend core tools tests` 退出码 0；`ruff check .` 全绿；build/release 两份 YAML 可正常解析 | 2026-12-18 |
 | CI 状态 | ✅ 无遗留异常：第88轮提交 `27642fc` 触发 build run `615`（`50707634438`）全绿——「测试（Python 3.11 + 前端 jsdom）」「打包（Windows x64）」两个 job 均 success、无失败步骤；此前 `1b2f56a`→run `614`、`fbe55b4`→run `600`/release `120`、`fa7778b`→run `599`、`d00443a`→run `598`、`a86c1d7`→run `597` 全绿。本审查周期先同步远端第 77–87 轮 14 个提交（run 608 的失败已由 `776584c` 修复转绿，其余 cancelled 均为 concurrency 取代、非失败），再于其之上修复第88轮缺陷。本行随第88轮文档提交单独记录，该 docs-only 提交触发的 run 不再回溯登记（代码未变）。历史失败 run `49980735759`(release) 为 `test_auto_report_once_per_run` 竞态已修复；`49970265691` 为历史前端用例失败，当前 HEAD 不复现 | 2026-12-18 |
 ---
@@ -131,6 +131,7 @@
 | 第86轮 移除顶部状态胶囊 + 日志条固定单行收窄（UX-086） | 1 | 下表 |
 | 第87轮 设备卡指标采样 subprocess 属性修复（RUNTIME-087） | 1 | 下表 |
 | 第88轮 手动刷新指标被 worker 去重吞请求修复（RUNTIME-088） | 1 | 下表 |
+| 第89轮 启动器换成 C 原生程序（PERF-089，启动加载优化推进） | 1 | 下表 |
 
 ### 第74轮 安全复审（AUD-074）
 
@@ -210,6 +211,12 @@
 |----|------|------|------|----------|
 | RUNTIME-088-01 | 中 | ✅ 已修复（88轮） | `backend/controllers/devmetrics.py`、`tests/test_backend_devmetrics.py` | 第 85 轮「概览刷新联动小卡」的 `refresh_device_metrics()` → `_kick_dev_metrics(force=True)` 与自动采样共用命名 worker `dev_metrics`。当自动 worker 仍在运行时，`Workers.spawn` 按设计去重、本次手动请求只落进 pending 不被执行；而 `_kick_dev_metrics` 又把目标 `next_at` 无条件写成 `now+60s` 冷却占位，下一轮 5s 轮询被挡住——用户点刷新后指标最长 60s 不更新。修复：写占位前探测 `workers.is_running("dev_metrics")`，worker 忙则保持 `next_at=0`，让下轮重新 kick 补采 pending。新增 2 项回归用例（带 `is_running` 替身复现真实去重路径，修复前均失败）。与第 87 轮 subprocess 属性缺陷并存、互不相同 |
 
+### 第89轮 启动加载优化推进：两段式启动器换成 C 原生程序（PERF-089）
+
+| ID | 级别 | 状态 | 位置 | 问题摘要 |
+|----|------|------|------|----------|
+| PERF-089-01 | 中 | ✅ 已优化（89轮） | `native/launcher/`（launcher.c / miniz.c / CMakeLists.txt）、`build.py`、`.github/workflows/*.yml`、`tests/test_native_launcher.py` | 承接第61轮「拉取已解压缓存」方案、第63轮因 PyInstaller 外壳自身约 8MB + 疑似 EDR 拦截而回退为可选实验的遗留。把启动器换成 C99 原生程序（静态内嵌 public-domain miniz v114 解压，零 DLL 依赖）：读 footer 自检 → 比对 `.payload.json` 缓存 → 命中直接拉起内层程序 → 未命中才解压到 staging 再原子改名；保留防 zip slip / 缓存自愈 / 临时目录回退 / 退出码透传 / `ADCDC_PROGRAM_DIR` 注入 / launcher.log。产物从约 8MB 降到几十 KB（实测 gcc 110KB），分发体积基本等于载荷，原生 exe 不释放 `_MEI` 临时目录、降低 EDR 误判风险。`build.py` 新增 `--mode native-launcher`（`--launcher` 指向它，旧外壳改 `--py-launcher`）；CMake 用 /MT+/utf-8+windowed；CI 两份 workflow 加 MSVC 编译步骤。默认仍保持 single-file onefile（现场 EDR 未复验）。新增 11 项 gcc 端到端测试。与第83轮 boot 链减负、第61/63轮同属启动优化主线但改动层面不同 |
+
 ---
 
 ## 四、待办清单（下一轮目标）
@@ -272,6 +279,7 @@
 | 2026-12-18 | 86（移除顶部「已就绪」胶囊 + 日志跑马灯改固定单行最近一条并收窄）| ①删除 `#pill`、`.pill` 样式与 `setPill` 调用，启动反馈统一走 `pushStatus`；②`#status-ticker` 删除复制轨道/滚动动画/多条拼接，固定显示 #status 最后一行，超长省略号；③宽度 `clamp(180px,30vw,420px)`→`clamp(120px,18vw,260px)`，窄窗 `clamp(96px,16vw,180px)`；同步更新启动等待用例与 `status_ticker_modal` 31 断言。 | 本轮提交 |
 | 2026-12-18 | 87（设备卡 CPU / 内存 / 温度始终为 `--` 的根因修复）| 根因：`DeviceMetricsMixin._read_dev_snapshot()` 用 `self.subprocess.run(...)`，但 `WebApi` 无 `subprocess` 实例属性，每次采样抛 `AttributeError` 被 `except Exception` 静默吞成 `None`，`device_metrics` 永不广播；单测假件手写了 `api.subprocess` 掩盖问题。改为调用模块级 `subprocess.run`；测试改用模块级替身并新增无实例属性回归用例。 | 本轮提交 |
 | 2026-12-18 | 88（主动审查：手动刷新指标被 worker 去重吞请求修复）| 定位 `refresh_device_metrics()` 与自动采样共用命名 worker `dev_metrics`：自动 worker 未结束时 `spawn` 被去重，手动请求只进 pending 不执行，且 `next_at` 被写成 60s 冷却挡住下一轮轮询——指标最长 60s 不更新。`_kick_dev_metrics` 写占位前探测 `is_running("dev_metrics")`，worker 忙则保持 `next_at=0` 让下轮补采；新增 2 项回归用例复现真实去重路径（修复前均失败）。全量 Python 2234 passed / 1 skipped | 本轮提交 |
+| 2026-12-21 | 89（启动加载优化推进：两段式启动器换成 C 原生程序）| 承接第61/63轮「拉取已解压缓存」遗留，把 8MB 的 PyInstaller 启动器外壳换成几十 KB 的 C 原生程序（`native/launcher/`，静态内嵌 miniz 解压，零 DLL 依赖）：footer 自检 / 缓存比对 / staging 原子解压 / 防 zip slip / 退出码透传 / ADCDC_PROGRAM_DIR 注入 / launcher.log 全部保留；`build.py` 新增 `--mode native-launcher`（`--launcher` 指向它，旧外壳 `--py-launcher`），CMake 用 /MT+/utf-8+windowed，CI 加 MSVC 编译步骤；默认仍是单文件 onefile。新增 `tests/test_native_launcher.py` 11 项 gcc 端到端 | 本轮提交 |
 
 > 第 1–55 轮的更新日志已归档到 `docs/archive/AUDIT_CHECKLIST-rounds-01-56.md` §二。
 

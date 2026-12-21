@@ -1,6 +1,20 @@
 # 修复说明
 
-- **手动刷新设备卡指标被同名 worker 去重吞掉（最新一轮，第 88 轮，主动审查）**：
+- **启动加载优化推进：两段式启动器换成 C 原生程序（最新一轮，第 89 轮，用户想法）**：
+  承接第 61 轮「启动器 + 尾部载荷 + 缓存复用」（即「拉取已解压的资源」）、第 63 轮因
+  PyInstaller 外壳自身约 8MB（体积 +8MB）+ 现场疑似 EDR 拦截而回退为可选实验的遗留。
+  本轮把启动器换成 `native/launcher/launcher.c`（C99 + 静态内嵌 public-domain miniz v114
+  解压，零 DLL 依赖）：读 footer → 比对 `.payload.json` 缓存 → 命中直接拉起内层程序 →
+  未命中才把尾部载荷解压到 staging 再原子改名；完整保留防 zip slip / 缓存自愈 / 临时目录
+  回退 / 退出码透传 / ADCDC_PROGRAM_DIR 注入 / launcher.log。产物从约 8MB 降到几十 KB
+  （实测 gcc 110KB），分发体积基本回到载荷大小，原生 exe 不再释放 `_MEI` 临时目录，
+  降低 EDR 误判风险。`build.py` 新增 `--mode native-launcher`（`--launcher` 现指向它，
+  旧 PyInstaller 外壳改 `--py-launcher`）；CMake 用 /MT + /utf-8 + windowed；CI 两份
+  workflow 加 MSVC 编译步骤。默认分发仍保持单文件 onefile（现场 EDR 未复验，不贸然切换）。
+  新增 `tests/test_native_launcher.py`（gcc 端到端：首次解压 / 缓存命中抹载荷仍能启动 /
+  版本切换 / 参数与退出码透传 / 防 zip slip / 缓存设置），详见第 89 轮正文。
+
+- **手动刷新设备卡指标被同名 worker 去重吞掉（第 88 轮，主动审查）**：
   第 85 轮新增的「概览刷新联动小卡」走 `refresh_device_metrics()` → `_kick_dev_metrics(force=True)`，
   与自动采样共用命名 worker `dev_metrics`。当自动 worker 仍在运行时（10s 周期 / adb 卡顿时），
   `Workers.spawn("dev_metrics", ...)` 按设计去重，本次手动请求只落进 pending、不会被新 worker 执行；
@@ -1453,3 +1467,62 @@ device_service / settings / uielements / screen_service / deviceinfo / app.js �
   force 路径）、`test_cold_kick_not_swallowed_when_worker_busy`（自动 kick 路径），均用带
   `is_running` 的替身复现真实去重；**修复前两条均失败**（`next_at` 被写成 ~932s），修复后通过。
 - `devmetrics` 测试文件 20 passed；全量与静态检查结果见 `AUDIT_CHECKLIST.md`「进度总览」行与 CI 记录。
+
+---
+
+## 第 89 轮：启动加载优化推进——两段式启动器换成 C 原生程序（用户想法 · 2026-12-21）
+
+### 一、缘起
+
+用户要求继续推进「之前欲做的启动加载优化（拉取已解压的资源）」。这个方案在第 61 轮
+首次实现：exe = 启动器 + 尾部运行时载荷 + footer，启动器首次解压到本地缓存、之后每次
+只读两个小文件命中缓存直接拉起内层程序。第 63 轮因两个现场问题回退为可选实验：
+
+1. 体积从 14.6MB 涨到 22.5MB——多的约 8MB 全是 PyInstaller onefile 外壳自带的 Python 运行时；
+2. 现场双击无反应——很可能是企业 EDR 拦了「释放 exe 到 LOCALAPPDATA 再执行」这个动作。
+
+第 63 轮留下的判断是「除非把启动器换成原生程序，那是另一个工程量」。本轮做这件事。
+
+### 二、方案与实现
+
+新增 `native/launcher/`：
+
+| 文件 | 内容 |
+|------|------|
+| `launcher.c` | 原生启动器全部逻辑：footer 自检（魔数 / 偏移+长度+footer==文件大小）、缓存目录（LOCALAPPDATA / XDG）、`.payload.json` 版本+指纹比对、staging 解压 + 原子改名、防 zip slip、`ADCDC_PROGRAM_DIR` 注入、子进程拉起与退出码透传、`launcher.log`、旧缓存清理。跨平台（MSVC / gcc 双分支） |
+| `miniz.c` | public-domain miniz v114 单文件 amalgamation，静态内嵌，只用其 zip reader 解压 deflate 载荷；零 DLL 依赖 |
+| `CMakeLists.txt` | MSVC 用 /MT（免 vcredist）+ /utf-8（中文字符串）+ windowed 子系统 + x64；gcc 用于本机测试 |
+
+启动器体积：gcc 构建 110KB（未 strip），MSVC Release 预计几十 KB——对比原 PyInstaller
+外壳约 8MB，缩减约 99%。因为它是原生 exe、不释放 `_MEI` 临时目录，行为更接近普通程序，
+理论上降低 EDR 误判风险（但现场未复验，故默认分发保持不变）。
+
+### 三、构建链与 CI
+
+- `build.py` 新增 `--mode native-launcher`：`--launcher` / `--native-launcher` 指向它，
+  原 PyInstaller 外壳改为 `--py-launcher`（保留实验）。新增 `native_launcher_cmake_dir()` /
+  `check_native_launcher_toolchain()` / `build_native_launcher_exe()`：cmake 编译 → 追加载荷
+  写 footer → 复用原 publish / verify 逻辑。默认模式仍是 `onefile`（现场 EDR 未复验，不切换）。
+- `.github/workflows/build.yml` / `release.yml`：在 native 扩展编译后加「编译原生启动器（MSVC
+  x64）」步骤，检查产物存在且体积 < 1MB，守护这条链不退化。
+- `README.md`：构建说明加入 `--native-launcher` / `--py-launcher` 与第 89 轮说明。
+
+### 四、端到端验证（gcc，仿第 61 轮对 Python 版的验证）
+
+`tests/test_native_launcher.py`（本机有 gcc 时真编译运行）：
+
+- 首次运行：正确解压载荷到缓存（含 `_internal/` 嵌套资源、marker 版本/指纹与 footer 一致）、
+  注入 `ADCDC_PROGRAM_DIR`、透传 argv 与退出码；
+- 把 exe 尾部载荷整段抹成垃圾后二次运行仍能启动——证明命中缓存、根本没读载荷；
+- 版本切换落到新目录并清理旧版本；
+- 载荷里塞 `../` 越界路径时拒绝写出缓存目录、且内层程序仍可启动（防 zip slip）。
+
+调试期间修掉两个真 bug：① 早期版本 `mz_zip_reader_get_filename` 签名用错（NULL 取值）；
+② `cleanup_old` 的 POSIX 分支没跳过 `readdir` 返回的 `..`，一度把整个父目录删掉——
+补上 `.`/`..` 跳过后修复。
+
+### 五、验证
+
+- `tests/test_native_launcher.py` 新增 11 项；`test_launcher.py` / `test_build.py` 的相关断言
+  更新为原生模式语义（旧 `--py-launcher` 断言保留）。受影响测试 89 passed。
+- 全量与静态检查结果见 `AUDIT_CHECKLIST.md`「进度总览」行与 CI 记录。

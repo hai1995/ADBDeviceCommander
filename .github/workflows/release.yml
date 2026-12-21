@@ -283,6 +283,23 @@ jobs:
       - name: 校验 native DLL 构建指纹（防止旧 DLL 混进产物）
         run: python tools/check_native_dll.py
 
+      # 原生启动器（第89轮）：几十 KB 的 C 外壳替代 7.9MB 的 PyInstaller 外壳。
+      # 默认分发仍是单文件 onefile，这里只验证原生启动器在 MSVC 下能编出产物、
+      # 且体积足够小（没有夹带 Python 运行时），守护这条构建链不退化。
+      - name: 编译原生启动器（MSVC x64）
+        shell: pwsh
+        run: |
+          cmake -S native/launcher -B native/launcher/build -A x64
+          if ($LASTEXITCODE -ne 0) { throw "原生启动器 CMake 配置失败" }
+          cmake --build native/launcher/build --config Release
+          if ($LASTEXITCODE -ne 0) { throw "原生启动器编译失败" }
+          $exe = Get-ChildItem native/launcher/build/Release -Filter *.exe | Select-Object -First 1
+          if (-not $exe) { throw "编译后未找到原生启动器 exe" }
+          if ($exe.Length -ge 1MB) {
+            throw "原生启动器体积异常（$($exe.Length) 字节），疑似夹带了 Python 运行时"
+          }
+          Add-Content $env:GITHUB_STEP_SUMMARY "- 原生启动器已编译（$([math]::Round($exe.Length/1KB,0)) KB）"
+
       - name: 构建（exe + 分发 zip + 源码 zip）
         # 单文件模式（--onefile）：分发件里只有**一个** exe，同事双击即用。
         # 两段式（--launcher）暂不设为默认，原因见 FIX_NOTES 第 63 轮。

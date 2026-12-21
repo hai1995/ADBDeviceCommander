@@ -437,6 +437,69 @@ def launcher_pyinstaller_args(args) -> list:
     return out
 
 
+# ---------------------------------------------------------------------------
+# 原生启动器（第 89 轮）：用 CMake 编译 C 外壳，替代 7.9MB 的 PyInstaller onefile
+# ---------------------------------------------------------------------------
+NATIVE_LAUNCHER_SRC = ROOT / "native" / "launcher"
+NATIVE_LAUNCHER_EXE = APP_NAME + (".exe" if os.name == "nt" else "")
+
+
+def native_launcher_cmake_dir(work_dir) -> Path:
+    """原生启动器的 CMake 构建目录（放在 work_dir 下，随构建缓存一起清理）。"""
+    return Path(work_dir).resolve() / "native_launcher_build"
+
+
+def check_native_launcher_toolchain():
+    """校验 cmake 是否可用，返回 None 表示可用，否则返回中文原因。"""
+    if not shutil.which("cmake"):
+        return "未找到 cmake：原生启动器需要 cmake 3.20+ 来编译 C 外壳。" \
+               "请安装 cmake，或改用 --mode onefile / --mode onefile-launcher。"
+    # 编译器由 CMake 自动探测（MSVC / gcc / clang）；这里只确保 cmake 在位。
+    return None
+
+
+def build_native_launcher_exe(args, payload_zip: Path, version: str):
+    """用 CMake 编译原生启动器、追加载荷与 footer，返回暂存区里的最终 exe。"""
+    build_dir = native_launcher_cmake_dir(args.work_dir)
+    if not args.dry_run:
+        shutil.rmtree(build_dir, ignore_errors=True)
+        configure = ["cmake", "-S", str(NATIVE_LAUNCHER_SRC), "-B", str(build_dir)]
+        if os.name == "nt":
+            configure += ["-A", "x64"]
+        print("[native] 配置原生启动器：{}".format(" ".join(configure)))
+        subprocess.check_call(configure)
+        subprocess.check_call(["cmake", "--build", str(build_dir), "--config", "Release"])
+    else:
+        print("（--dry-run：跳过 cmake 编译原生启动器）")
+        return None
+
+    # CMake 产物位置：MSVC 多配置在 build/Release/，gcc 单配置在 build/ 根。
+    candidates = [
+        build_dir / "Release" / NATIVE_LAUNCHER_EXE,
+        build_dir / NATIVE_LAUNCHER_EXE,
+    ]
+    staged_exe = next((p for p in candidates if p.is_file()), None)
+    if staged_exe is None:
+        print("[错误] 未找到原生启动器产物（尝试过：{}）".format(
+            "、".join(str(p) for p in candidates)), file=sys.stderr)
+        return None
+
+    # 拷到与 Python 版一致的暂存区路径，后续追加载荷 / 发布逻辑完全复用。
+    dest_dir = stage_dir(args.work_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    staged = dest_dir / NATIVE_LAUNCHER_EXE
+    shutil.copy2(staged_exe, staged)
+
+    import launcher as launcher_mod
+    foot = launcher_mod.append_payload(staged, payload_zip, version)
+    if not foot:
+        print("[错误] 追加载荷后 footer 校验失败（exe 可能被截断）", file=sys.stderr)
+        return None
+    print("[native] 原生启动器 + 载荷：{}（{} KB，载荷 {:.1f} MB）".format(
+        staged.name, staged.stat().st_size // 1024, foot["size"] / 1024 / 1024))
+    return staged
+
+
 def make_payload_zip(app_dir: Path, dest: Path, version: str, exe_name: str) -> Path:
     """把 onedir 产物压成载荷 zip（根目录放清单 + 主程序 + _internal/）。"""
     import json
@@ -856,21 +919,30 @@ def publish_from_stage(src_dir: Path, target: Path, exe: Path, mode: str):
 def build_arg_parser() -> argparse.ArgumentParser:
     """构建命令行解析器。独立成函数，便于测试直接断言默认模式等约定。"""
     ap = argparse.ArgumentParser(description="用 PyInstaller 打包 ADB 设备指令台")
-    ap.add_argument("--mode", choices=("onefile", "onefile-launcher", "onedir"),
+    ap.add_argument("--mode", choices=("onefile", "onefile-launcher", "native-launcher", "onedir"),
                     default="onefile",
                     help="onefile=单文件 exe（默认）：整包打进 exe，从结构上根除"
                          "「下载解压出的 DLL 带 Zone.Identifier → .NET 拒绝加载」，"
                          "代价是每次启动都要解压整包；"
-                         "onefile-launcher=两段式（实验）：启动器 + 尾部载荷，首次运行"
-                         "解压到本地缓存、之后直接复用，启动快但体积 +约 8MB，"
-                         "且在带 EDR 的机器上可能被拦（详见 FIX_NOTES 第 63 轮）；"
+                         "native-launcher=两段式（原生启动器，第89轮）：几十 KB 的 C 启动器"
+                         " + 尾部载荷，首次运行解压到本地缓存、之后直接复用，启动快且体积"
+                         "基本等于载荷（不再 +8MB Python 运行时），原生 exe 行为也更不易"
+                         "被 EDR 误判；"
+                         "onefile-launcher=两段式（旧 Python 外壳，实验）：启动器体积 +约 8MB，"
+                         "在带 EDR 的机器上可能被拦（详见 FIX_NOTES 第 63/89 轮）；"
                          "onedir=目录模式（仅供本机排查：启动快，但分发要整目录）")
     # 文档（本文件头部说明与 README）一直写着 `--onedir` / `--onefile`，但实际只存在
     # `--mode`：照文档执行会直接 `error: unrecognized arguments: --onedir` 退出码 2。
     # 这里补成同义开关，两条路都能走。
     ap.add_argument("--launcher", dest="mode", action="store_const",
+                    const="native-launcher",
+                    help="两段式单文件（原生启动器，推荐）：启动器 + 尾部载荷，首次解压后直接复用缓存")
+    ap.add_argument("--native-launcher", dest="mode", action="store_const",
+                    const="native-launcher",
+                    help="等价于 --mode native-launcher：C 原生启动器（几十 KB，无 Python 运行时）")
+    ap.add_argument("--py-launcher", dest="mode", action="store_const",
                     const="onefile-launcher",
-                    help="两段式单文件（实验）：启动器 + 尾部载荷，首次解压后直接复用缓存")
+                    help="等价于 --mode onefile-launcher：旧 PyInstaller 外壳（体积 +8MB，实验）")
     ap.add_argument("--onedir", dest="mode", action="store_const", const="onedir",
                     help="等价于 --mode onedir（目录模式：仅供本机排查）")
     ap.add_argument("--onefile", dest="mode", action="store_const", const="onefile",
@@ -999,19 +1071,34 @@ def main(argv=None) -> int:
         return 5
 
     # 5) 打包（输出到 build/ 下的暂存区，随后再拷进 dist/）
-    if args.mode == "onefile-launcher":
+    if args.mode in ("onefile-launcher", "native-launcher"):
         # 两段式：先把应用打成 onedir 载荷 → 再打启动器 → 把载荷追到 exe 尾部。
-        why = check_launcher_pyinstaller()
-        if why:
-            print("[错误] " + why, file=sys.stderr)
-            return 9
+        # native-launcher 用 CMake 编译几十 KB 的 C 外壳（第 89 轮），
+        # onefile-launcher 用旧的 PyInstaller onefile 外壳（体积 +8MB，实验）。
+        if args.mode == "native-launcher":
+            why = check_native_launcher_toolchain()
+            if why:
+                print("[错误] " + why, file=sys.stderr)
+                return 9
+        else:
+            why = check_launcher_pyinstaller()
+            if why:
+                print("[错误] " + why, file=sys.stderr)
+                return 9
         payload, payload_version = build_payload(args)
         if args.dry_run:
-            build_launcher_exe(args, payload, payload_version)   # 只打印命令
+            if args.mode == "native-launcher":
+                print("（--dry-run：载荷已构建，跳过 cmake 编译原生启动器）")
+            else:
+                build_launcher_exe(args, payload, payload_version)   # 只打印命令
             return 0
         if payload is None:
             return 8
-        if build_launcher_exe(args, payload, payload_version) is None:
+        if args.mode == "native-launcher":
+            built = build_native_launcher_exe(args, payload, payload_version)
+        else:
+            built = build_launcher_exe(args, payload, payload_version)
+        if built is None:
             return 8
     else:
         rc, log = run_pyinstaller(pyinstaller_args(args), args.dry_run)
@@ -1048,7 +1135,7 @@ def main(argv=None) -> int:
     # 用户下载解压后根本打不开，且全程无人报错。自检失败的代价是构建变红，
     # 远好过把不能运行的包发到用户手里。
     problems = verify_dist(target, args.mode, exe)
-    if args.mode == "onefile-launcher":
+    if args.mode in ("onefile-launcher", "native-launcher"):
         # 两段式还要多一道：单文件 exe 尾部必须真的带着可解析的载荷 footer。
         # 少了它，用户双击后启动器只会弹「程序文件不完整」，而构建却是绿的。
         problems += verify_launcher_exe(exe)
@@ -1067,10 +1154,12 @@ def main(argv=None) -> int:
     print(f"\n打包完成：{exe}（{exe.stat().st_size / 1024 / 1024:.1f} MB）")
     if args.mode == "onedir":
         print(f"把整个 {target} 目录一起拷给同事（exe 只是启动器，_internal/ 缺一不可）。")
-    elif args.mode == "onefile-launcher":
+    elif args.mode in ("onefile-launcher", "native-launcher"):
         print("把 exe 单独拷给同事即可：首次运行解压一次运行环境到 "
               "%LOCALAPPDATA%\\ADBDeviceCommander\\runtime，之后启动直接复用；"
               "config.json / commands.json / logs 仍落在 exe 同目录。")
+        if args.mode == "native-launcher":
+            print("本次使用原生启动器（几十 KB，无 Python 运行时），exe 体积基本等于运行时载荷。")
     else:
         print(f"把整个 {target} 目录一起拷给同事（dist 仅含 exe 本体；使用说明见程序内「关于 → 使用说明」）。")
     print("提示：同事机器若报「WebView2 Runtime 未安装 / 过旧」，到 "

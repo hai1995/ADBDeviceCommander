@@ -408,14 +408,29 @@ def test_default_mode_is_onefile(monkeypatch):
 
 
 def test_launcher_flag_builds_two_stage(monkeypatch):
-    """`--launcher`：先 onedir 载荷，再 onefile 启动器（两次 PyInstaller）。"""
+    """`--launcher`：先 onedir 载荷，再**原生启动器**（第89轮，cmake 而非 PyInstaller）。"""
+    seen = []
+    monkeypatch.setattr(build, "check_sources", lambda: [])
+    monkeypatch.setattr(build, "clean_junk", lambda root: [])
+    monkeypatch.setattr(build, "check_native_launcher_toolchain", lambda: None)
+    monkeypatch.setattr(build, "run_pyinstaller",
+                        lambda args, dry: seen.append(args) or (0, ""))
+    # --dry-run 下原生启动器不真正调 cmake，载荷仍走一次 PyInstaller
+    assert build.main(["--launcher", "--dry-run", "--no-deps"]) == 0
+    assert len(seen) == 1, seen                    # 只有载荷这一次 onedir 打包
+    payload_args = seen[0]
+    assert "--onedir" in payload_args and "--add-data" in payload_args
+
+
+def test_py_launcher_flag_is_old_python_shell(monkeypatch):
+    """`--py-launcher` 保留旧的 PyInstaller 两段式（体积小但 +8MB，实验）。"""
     seen = []
     monkeypatch.setattr(build, "check_sources", lambda: [])
     monkeypatch.setattr(build, "clean_junk", lambda root: [])
     monkeypatch.setattr(build, "check_launcher_pyinstaller", lambda: None)
     monkeypatch.setattr(build, "run_pyinstaller",
                         lambda args, dry: seen.append(args) or (0, ""))
-    assert build.main(["--launcher", "--dry-run", "--no-deps"]) == 0
+    assert build.main(["--py-launcher", "--dry-run", "--no-deps"]) == 0
     assert len(seen) == 2, seen
     payload_args, launcher_args = seen
     assert "--onedir" in payload_args and "--add-data" in payload_args

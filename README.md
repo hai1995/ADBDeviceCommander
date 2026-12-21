@@ -223,7 +223,9 @@ python main.py --debug    # 附加 WebView2 开发者工具（调前端用）
 ```bat
 python build.py                # 单文件 exe（默认）：分发件就是**一个 exe**
 python build.py --onefile      # 同上（写出来更明确）
-python build.py --launcher     # 两段式（实验）：启动器 + 尾部载荷，首次解压后复用缓存
+python build.py --native-launcher  # 两段式（推荐）：C 原生启动器 + 尾部载荷，首次解压后复用缓存
+python build.py --launcher     # 同上（--launcher 默认指向原生启动器）
+python build.py --py-launcher  # 旧 PyInstaller 外壳（体积 +8MB，实验，见 FIX_NOTES 第63轮）
 python build.py --onedir       # 目录模式（仅供本机排查：启动快，但分发要整目录）
 python build.py --console      # 保留控制台窗口（排查「闪一下就没」）
 python build.py --bump         # 打包前先用 tools/bump_version.py 递增版本号
@@ -248,11 +250,16 @@ python build.py --with-numpy   # 把 numpy 也打进包（默认不打，见下�
 > 启动器每次只比对缓存、命中就直接拉起缓存里的程序，只有首次运行 / 版本或指纹变了
 > 才解压一次到 `%LOCALAPPDATA%\ADBDeviceCommander\runtime\<版本>-<指纹>\`。
 >
-> **暂未设为默认**，原因是现场反馈：① 体积从 14.6MB 涨到 22.5MB（启动器自身约
-> 8MB）；② 在装了企业 EDR 的机器上双击无反应（很可能是拦了「释放 exe 到
-> LOCALAPPDATA 再执行」这个动作）。需要时用 `python build.py --launcher` 自行打包，
-> 启动器会把每一步写进 exe 同目录的 `launcher.log`（不可写则退回 `%TEMP%\ADBDeviceCommander_launcher.log`），
-> 便于确认卡在哪一步。详见 FIX_NOTES 第 61 / 63 轮。
+> **第 89 轮起启动器换成 C 原生程序**（`native/launcher/`，miniz 静态解压，零 DLL 依赖）：
+> 外壳从约 8MB 的 PyInstaller onefile 变成几十 KB 的原生 exe，分发体积基本等于运行时
+> 载荷（不再 +8MB），且原生 exe 不释放 `_MEI` 临时目录，行为更接近普通程序，降低被 EDR
+> 误判的风险。用 `python build.py --native-launcher`（或 `--launcher`）打包，需本机有
+> cmake（CI 的 Windows job 自带）。旧外壳仍可用 `--py-launcher`。
+>
+> **默认仍是单文件 exe**（未设为默认）：第 63 轮现场出现过 EDR 拦「释放 exe 到
+> LOCALAPPDATA 再执行」，换成原生壳后风险已降低但未在现场复验，故不贸然切换默认。
+> 启动器把每一步写进 exe 同目录的 `launcher.log`（不可写退回 `%TEMP%\ADBDeviceCommander_launcher.log`），
+> 便于确认卡在哪一步。详见 FIX_NOTES 第 61 / 63 / 89 轮。
 > 用户数据（`config.json` / `commands.json` / `logs`）在两种模式下都落在**分发目录**
 > （exe 所在处），升级换版本不会丢配置。
 
