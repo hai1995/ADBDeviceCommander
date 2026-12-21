@@ -29,7 +29,8 @@ PyInstaller 的 onefile 是把「整个运行时」压进 exe 尾部，**每次�
 程序据此把可写数据落在分发目录（也就是用户放 exe 的地方），升级/换版本不会
 因为缓存目录被清掉而丢配置。
 
-失败兜底：缓存目录不可写时退回系统临时目录；载荷缺失/损坏时弹窗说明。
+失败兜底：解压位置依次尝试 %LOCALAPPDATA% 缓存 → 系统临时目录 → 程序所在目录
+（第 91 轮三级自救，绝不把「缓存目录不可用」抛给用户）；载荷缺失/损坏时弹窗说明。
 """
 from __future__ import annotations
 
@@ -325,7 +326,7 @@ def ensure_runtime(exe_path, foot, root: Path | None = None, log=None) -> Path:
 
     inner = cache_ready(target, version, digest)
     if inner is None:
-        raise RuntimeError("运行环境解压失败（缓存目录不可用）：{}".format(target))
+        raise RuntimeError("运行环境解压后缓存校验未通过：{}".format(target))
     return inner
 
 
@@ -427,17 +428,27 @@ def main(argv=None) -> int:
                          "请重新下载完整的 exe（拷贝中断 / 被截断都会这样）。")
         _log("footer 正常：version={} payload={:.1f}MB".format(
             foot["version"], foot["size"] / 1024 / 1024), program_dir)
+        root_used = cache_root()
         try:
             inner = ensure_runtime(exe_path, foot)
-        except PermissionError:
-            # 缓存目录不可写（企业策略 / 漫游配置异常）→ 退回临时目录，
-            # 这次启动会慢一些，但至少能用。
-            temp_root = Path(os.environ.get("TEMP") or os.environ.get("TMP")
+        except Exception as exc:                # noqa: BLE001  可用性优先：能落盘就要自救
+            # 默认缓存位置不可用（企业策略 / 安全软件拦截）→ 依次退回：
+            # 系统临时目录 → 程序所在目录。这次启动会慢一些，但绝不能把
+            # 错误直接抛给用户。
+            _log("默认缓存位置不可用（{}），退回临时目录".format(exc), program_dir)
+            root_used = Path(os.environ.get("TEMP") or os.environ.get("TMP")
                              or "/tmp") / APP_DIRNAME / "runtime"
-            _log("缓存目录不可写，退回临时目录：{}".format(temp_root), program_dir)
-            inner = ensure_runtime(exe_path, foot, root=temp_root)
+            try:
+                inner = ensure_runtime(exe_path, foot, root=root_used)
+            except Exception as exc2:           # noqa: BLE001
+                # 临时目录也被拦（部分 EDR 连 %TEMP% 里写 exe 都拦）→ 退回
+                # 程序所在目录：launcher.log 能写在这里，可写性已被证明。
+                _log("临时目录也不可用（{}），退回程序所在目录".format(exc2), program_dir)
+                root_used = program_dir / "runtime"
+                inner = ensure_runtime(exe_path, foot, root=root_used)
         _log("运行环境就绪：{}".format(inner), program_dir)
-        cleanup_old(keep=inner.parent)
+        # 清理必须作用于实际使用的根：降级后默认根目录里不该被误清/漏清
+        cleanup_old(root=root_used, keep=inner.parent)
         _log("拉起内层程序，program_dir={}".format(program_dir), program_dir)
         code = launch(inner, program_dir, argv)
         _log("内层程序退出，code={}".format(code), program_dir)

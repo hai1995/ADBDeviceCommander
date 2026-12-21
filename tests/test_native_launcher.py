@@ -128,6 +128,37 @@ def _run(exe, cache, *args):
 
 
 @gcc_required
+def test_native_falls_back_to_program_dir_when_cache_and_temp_blocked(tmp_path):
+    """第 91 轮现场：EDR 把默认缓存目录和 %TEMP% 全拦了 → 启动器必须自救。
+
+    两个「不可用」位置用一个普通文件充当根：mkdir 到文件路径下必然
+    ENOTDIR，连 root 权限都绕不过，比 chmod 只读目录更适合当闸门。
+    预期：前两级失败落日志，最终解压到程序所在目录的 runtime/ 并成功拉起。
+    """
+    dist = tmp_path / "dist"
+    launcher_bin = _compile_native(tmp_path)
+    exe, _foot, _payload = _make_packaged_exe(dist, launcher_bin)
+
+    blocked_cache = tmp_path / "blocked-cache"
+    blocked_cache.write_text("not a dir")
+    blocked_temp = tmp_path / "blocked-temp"
+    blocked_temp.write_text("not a dir")
+
+    env = os.environ.copy()
+    env["ADCDC_CACHE_ROOT"] = str(blocked_cache)
+    env["TMPDIR"] = str(blocked_temp)          # Linux 端临时目录降级走 TMPDIR
+    env.pop("TEMP", None)
+    env.pop("TMP", None)
+    r = subprocess.run([str(exe)], env=env, capture_output=True, text=True)
+
+    assert r.returncode == 7, r.stderr         # 程序目录自救成功，正常退出
+    inners = list((dist / "runtime").rglob("app.sh"))
+    assert len(inners) == 1                    # 运行环境落在程序所在目录
+    log = (dist / "launcher.log").read_text(encoding="utf-8", errors="replace")
+    assert "退回程序所在目录" in log            # 降级过程留下了取证日志
+
+
+@gcc_required
 def test_native_first_run_extracts_and_launches(tmp_path):
     launcher_bin = _compile_native(tmp_path)
     exe, foot, _payload = _make_packaged_exe(tmp_path, launcher_bin)

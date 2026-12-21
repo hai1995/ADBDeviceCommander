@@ -140,6 +140,16 @@ static void fail_dialog(const char *msg) {
 #endif
 }
 
+/* 失败取证用：Windows 取 GetLastError，POSIX 取 errno。
+ * 必须紧跟失败的调用之后取 —— 中间的 fopen / log_line 会把它重置。 */
+static long last_err(void) {
+#ifdef _WIN32
+    return (long)GetLastError();
+#else
+    return (long)errno;
+#endif
+}
+
 static int file_exists(const char *path) {
     struct stat st;
     return stat(path, &st) == 0 && S_ISREG(st.st_mode);
@@ -390,13 +400,25 @@ static int extract_one(mz_zip_archive *zip, mz_uint i, const char *dest) {
     for (size_t j = strlen(parent); j > 0; --j) {
         if (parent[j - 1] == PATH_SEP) { parent[j - 1] = '\0'; break; }
     }
-    if (parent[0] && make_dirs(parent) != 0) return -1;
+    if (parent[0] && make_dirs(parent) != 0) {
+        char m[2400];
+        snprintf(m, sizeof(m), "创建目录失败（err=%ld）：%s", last_err(), parent);
+        log_line(m);
+        return -1;
+    }
 
     /* 目录条目（名字以分隔符结尾）*/
     size_t rl = strlen(rel);
     if (rl && rel[rl - 1] == PATH_SEP) return make_dirs(full);
 
-    if (!mz_zip_reader_extract_to_file(zip, i, full, 0)) return -1;
+    if (!mz_zip_reader_extract_to_file(zip, i, full, 0)) {
+        char m[2400];
+        /* 现场高发：安全软件拦「往用户目录写可执行文件」，这里必须留下
+           条目路径 + 系统错误码，否则 launcher.log 无法定位卡点。 */
+        snprintf(m, sizeof(m), "解压文件失败（err=%ld）：%s", last_err(), full);
+        log_line(m);
+        return -1;
+    }
 #ifndef _WIN32
     /* zip 不保留可执行位：Linux 开发态跑缓存里的内层程序需要 */
     struct stat st;
@@ -410,11 +432,15 @@ static int extract_into(const char *exe_path, const Footer *foot, const char *st
                         char *exe_name_out, size_t exe_cap) {
     size_t payload_n = 0;
     unsigned char *payload = read_payload(exe_path, foot, &payload_n);
-    if (!payload) return -1;
+    if (!payload) {
+        log_line("读取内置载荷失败（exe 尾部读不出完整 zip）");
+        return -1;
+    }
 
     mz_zip_archive zip;
     memset(&zip, 0, sizeof(zip));
     if (!mz_zip_reader_init_mem(&zip, payload, payload_n, 0)) {
+        log_line("内置载荷不是合法 zip（被改写 / 损坏）");
         free(payload);
         return -1;
     }
@@ -422,15 +448,24 @@ static int extract_into(const char *exe_path, const Footer *foot, const char *st
     int rc = -1;
     /* 先读清单（payload.json）拿主程序名 */
     int mi = mz_zip_reader_locate_file(&zip, MANIFEST_NAME, NULL, 0);
-    if (mi < 0) goto done;
+    if (mi < 0) {
+        log_line("载荷缺少清单 payload.json");
+        goto done;
+    }
     size_t manifest_n = 0;
     char *manifest = (char *)mz_zip_reader_extract_to_heap(&zip, (mz_uint)mi, &manifest_n, 0);
-    if (!manifest) goto done;
+    if (!manifest) {
+        log_line("清单读取失败");
+        goto done;
+    }
     char v[64] = "", ex[512] = "";
     json_get_str(manifest, "exe", ex, sizeof(ex));
     json_get_str(manifest, "version", v, sizeof(v));
     mz_free(manifest);
-    if (!ex[0]) goto done;
+    if (!ex[0]) {
+        log_line("清单缺少主程序名（exe 字段）");
+        goto done;
+    }
     snprintf(exe_name_out, exe_cap, "%s", ex);
 
     /* 逐条解压 */
@@ -441,7 +476,12 @@ static int extract_into(const char *exe_path, const Footer *foot, const char *st
 
     char inner[4096];
     snprintf(inner, sizeof(inner), "%s" DIR_SEP_STR "%s", staging, exe_name_out);
-    if (!file_exists(inner)) goto done;
+    if (!file_exists(inner)) {
+        char m[600];
+        snprintf(m, sizeof(m), "解压完成但主程序缺失：%s", exe_name_out);
+        log_line(m);
+        goto done;
+    }
     rc = 0;
 
 done:
@@ -463,7 +503,9 @@ static int write_marker(const char *dir, const Footer *foot, const char *exe_nam
     return 0;
 }
 
-/* 确保缓存就绪：命中直接返回内层 exe；否则解压到 staging 再原子改名 */
+/* 确保缓存就绪：命中直接返回内层 exe；否则解压到 staging 再原子改名。
+ * 每一步失败都落日志（含系统错误码）：现场被安全软件拦截时，launcher.log
+ * 必须能说清卡在哪一步，而不是只给一句「解压失败」。 */
 static int ensure_runtime(const char *exe_path, const Footer *foot, const char *root,
                           char *inner_out, size_t cap) {
     char target[2048];
@@ -472,29 +514,69 @@ static int ensure_runtime(const char *exe_path, const Footer *foot, const char *
 
     log_line("首次运行（或版本已更新），正在解压运行环境…");
 
-    make_dirs(root);
+    if (make_dirs(root) != 0) {
+        char m[2200];
+        snprintf(m, sizeof(m), "缓存根目录不可创建（err=%ld）：%s", last_err(), root);
+        log_line(m);
+        return -1;
+    }
     char staging[2048];
     snprintf(staging, sizeof(staging), "%s" DIR_SEP_STR ".staging-%ld-%ld",
              root, (long)getpid(), (long)time(NULL));
     remove_tree(staging);
-    if (make_dirs(staging) != 0) return -1;
+    if (make_dirs(staging) != 0) {
+        char m[2200];
+        snprintf(m, sizeof(m), "暂存目录不可创建（err=%ld）：%s", last_err(), staging);
+        log_line(m);
+        return -1;
+    }
 
     char exe_name[512] = "";
     int rc = extract_into(exe_path, foot, staging, exe_name, sizeof(exe_name));
-    if (rc == 0) rc = write_marker(staging, foot, exe_name);
+    if (rc == 0 && write_marker(staging, foot, exe_name) != 0) {
+        log_line("写缓存标记失败");
+        rc = -1;
+    }
 
     if (rc == 0) {
-        /* 原子改名：目标不存在时 os.replace 等价；存在则先删再改 */
+        /* 原子改名：目标不存在时等价于普通改名；存在则先删再改。
+           改名被拒（部分安全软件专拦「先写 exe 再改名目录」这一特征）时，
+           降级为**直接解压到目标目录**——慢一点、失去原子性（失败最多留下
+           半个目录，cache_ready 校验会兜住），但可用性优先。 */
         if (dir_exists(target)) remove_tree(target);
+        int moved = 0;
 #ifdef _WIN32
-        if (MoveFileA(staging, target) == 0) rc = -1;
+        if (MoveFileA(staging, target) != 0) {
+            moved = 1;
+        } else {
+            char m[600];
+            snprintf(m, sizeof(m),
+                     "staging 改名失败（err=%ld），改为直接解压到目标目录", last_err());
+            log_line(m);
+        }
 #else
-        if (rename(staging, target) != 0) rc = -1;
+        if (rename(staging, target) == 0) {
+            moved = 1;
+        } else {
+            log_line("staging 改名失败，改为直接解压到目标目录");
+        }
 #endif
+        if (!moved) {
+            rc = extract_into(exe_path, foot, target, exe_name, sizeof(exe_name));
+            if (rc == 0 && write_marker(target, foot, exe_name) != 0) {
+                log_line("写缓存标记失败");
+                rc = -1;
+            }
+        }
     }
-    if (rc != 0) { remove_tree(staging); return -1; }
+    /* 改名成功后 staging 路径已不存在，删除是幂等空操作；直接解压路径则清掉残骸。 */
+    remove_tree(staging);
+    if (rc != 0) return -1;
 
-    if (!cache_ready(target, foot, inner_out, cap)) return -1;
+    if (!cache_ready(target, foot, inner_out, cap)) {
+        log_line("解压完成但缓存校验未通过");
+        return -1;
+    }
     return 0;
 }
 
@@ -637,23 +719,34 @@ int main(int argc, char **argv) {
     cache_root(root, sizeof(root));
     char inner[4096] = "";
     if (ensure_runtime(exe, &foot, root, inner, sizeof(inner)) != 0) {
-        /* 缓存目录不可写（企业策略）→ 退回系统临时目录 */
-        char temp_root[2048];
+        /* 默认缓存位置不可用（企业策略 / 安全软件拦截）→ 依次退回：
+           系统临时目录 → 程序所在目录。这次启动会慢一些，但绝不能把
+           错误直接抛给用户 —— 只要本机还有一处能落盘，就自己解压自救。 */
+        char alt[2048];
 #ifdef _WIN32
         const char *tmp = getenv("TEMP");
         if (!tmp || !*tmp) tmp = getenv("TMP");
         if (!tmp || !*tmp) tmp = ".";
-        snprintf(temp_root, sizeof(temp_root), "%s" DIR_SEP_STR APP_DIRNAME DIR_SEP_STR "runtime", tmp);
+        snprintf(alt, sizeof(alt), "%s" DIR_SEP_STR APP_DIRNAME DIR_SEP_STR "runtime", tmp);
 #else
         const char *tmp = getenv("TMPDIR");
-        snprintf(temp_root, sizeof(temp_root), "%s/" APP_DIRNAME "/runtime", tmp && *tmp ? tmp : "/tmp");
+        snprintf(alt, sizeof(alt), "%s/" APP_DIRNAME "/runtime", tmp && *tmp ? tmp : "/tmp");
 #endif
-        log_line("缓存目录不可写，退回临时目录");
-        if (ensure_runtime(exe, &foot, temp_root, inner, sizeof(inner)) != 0) {
-            fail_dialog("启动失败：运行环境解压失败，缓存目录不可用。");
-            return 1;
+        log_line("默认缓存位置不可用，退回系统临时目录");
+        if (ensure_runtime(exe, &foot, alt, inner, sizeof(inner)) != 0) {
+            /* 临时目录也被拦（部分 EDR 连 %TEMP% 里写 exe 都拦）→ 退回
+               程序所在目录：launcher.log 能写在这里，可写性已被证明。 */
+            snprintf(alt, sizeof(alt), "%s" DIR_SEP_STR "runtime", g_program_dir);
+            log_line("临时目录也不可用，退回程序所在目录");
+            if (ensure_runtime(exe, &foot, alt, inner, sizeof(inner)) != 0) {
+                fail_dialog("启动失败：运行环境解压失败。\n"
+                            "已依次尝试：用户缓存目录、系统临时目录、程序所在目录，"
+                            "均被系统或安全软件拒绝。\n"
+                            "详情见程序目录下的 launcher.log。");
+                return 1;
+            }
         }
-        snprintf(root, sizeof(root), "%s", temp_root);
+        snprintf(root, sizeof(root), "%s", alt);
     }
 
     snprintf(msg, sizeof(msg), "运行环境就绪：%s", inner);

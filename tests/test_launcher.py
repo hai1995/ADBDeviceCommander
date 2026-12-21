@@ -10,6 +10,8 @@
 （config.json / commands.json 不能落到运行时缓存里被版本切换清掉）。
 """
 import json
+import shutil
+import sys
 import zipfile
 from pathlib import Path
 
@@ -286,3 +288,41 @@ def test_launcher_mode_is_opt_in():
     assert parser.parse_args(["--py-launcher"]).mode == "onefile-launcher"
     assert parser.parse_args(["--mode", "onefile-launcher"]).mode == "onefile-launcher"
     assert parser.parse_args(["--onedir"]).mode == "onedir"
+
+
+def test_main_self_heals_to_program_dir_when_cache_and_temp_blocked(tmp_path, monkeypatch):
+    """第 91 轮现场（EDR 把默认缓存目录与 %TEMP% 全拦）：main 必须逐级退让到
+    程序所在目录完成解压并拉起内层程序，而不是把错误直接抛给用户。"""
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    exe, _foot, _payload = _exe_with_payload(tmp_path)
+    dist_exe = dist / "app.bin"
+    shutil.copy2(exe, dist_exe)
+
+    # 两个「不可用」位置用普通文件充当根：mkdir 到文件路径下必然失败，
+    # 连 root 权限都绕不过，比 chmod 只读目录更适合当闸门。
+    blocked_cache = tmp_path / "blocked-cache"
+    blocked_cache.write_text("not a dir")
+    blocked_temp = tmp_path / "blocked-temp"
+    blocked_temp.write_text("not a dir")
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(dist_exe))
+    monkeypatch.setattr(launcher, "cache_root", lambda: blocked_cache)
+    monkeypatch.setenv("TEMP", str(blocked_temp))
+    monkeypatch.setenv("TMP", str(blocked_temp))
+
+    launched = {}
+
+    def fake_launch(inner, program_dir, argv=None):
+        launched["inner"] = Path(inner)
+        return 0
+
+    monkeypatch.setattr(launcher, "launch", fake_launch)
+
+    code = launcher.main(["--x"])
+    assert code == 0
+    inner = launched["inner"]
+    assert inner.parent.parent == dist / "runtime"      # 自救落点：程序所在目录
+    log = (dist / "launcher.log").read_text(encoding="utf-8")
+    assert "退回程序所在目录" in log                     # 降级过程留下取证日志

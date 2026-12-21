@@ -258,9 +258,13 @@ python build.py --dist-suffix _fallback  # zip 名加后缀（CI 用它同时打
 > **同一次发版仍附一个 onefile 回退包**（文件名带 `_win64_fallback.zip`）：第 63 轮曾在
 > 带联软 EDR 的机器上出现「双击无反应」，原生壳虽降低了风险但未现场复验——若主包在某台
 > 机器打不开，直接换回退包即可（回退包即旧式单文件，行为与第 89 轮前一致）。回退包不参与
-> 自动更新（名字不含 `_win64.zip` 精确后缀，`latest.json` 也只指向主包）。启动器把每一步
-> 写进 exe 同目录的 `launcher.log`（不可写退回 `%TEMP%\ADBDeviceCommander_launcher.log`），
-> 便于确认卡在哪一步。详见 FIX_NOTES 第 61 / 63 / 89 / 90 轮。
+> 自动更新（名字不含 `_win64.zip` 精确后缀，`latest.json` 也只指向主包）。
+>
+> **缓存位置三级自救（第 91 轮）**：解压位置依次尝试 `%LOCALAPPDATA%` 缓存 → 系统临时
+> 目录 → **程序所在目录**（exe 旁边），任何一级成功就直接用，绝不把「缓存目录不可用」
+> 抛给用户；每一步失败（含系统错误码）都写进 exe 同目录的 `launcher.log`
+> （不可写退回 `%TEMP%\ADBDeviceCommander_launcher.log`），现场被安全软件拦截时能定位
+> 卡在哪一步。详见 FIX_NOTES 第 61 / 63 / 89 / 90 / 91 轮。
 > 用户数据（`config.json` / `commands.json` / `logs`）在两种模式下都落在**分发目录**
 > （exe 所在处），升级换版本不会丢配置。
 
