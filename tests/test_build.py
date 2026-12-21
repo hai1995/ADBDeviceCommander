@@ -815,6 +815,25 @@ def test_win_package_name_matches_update_asset_suffix():
     assert build.win_package_name().startswith("ADBDeviceCommander_v")
 
 
+def test_win_package_fallback_suffix_not_selected_by_updater():
+    """第 90 轮：onefile 回退包带 _fallback 后缀，绝不能被自动更新误选。
+
+    回退包与主包同一次发版产出。若它的名字也命中 ASSET_SUFFIX，latest.json
+    哪怕只列主包，程序走 GitHub releases/latest 兜底时也可能下到回退包，
+    把 EDR 上打不开的形态推给所有人。这里锁死：回退包不命中精确后缀。
+    """
+    from core import update
+    fallback = build.win_package_name(suffix="_fallback")
+    assert fallback.endswith("_win64_fallback.zip")
+    assert not fallback.endswith(update.ASSET_SUFFIX)
+    # pick_asset 面对「主包 + 回退包」时仍挑主包，不受回退包干扰
+    got = update.pick_asset([
+        {"name": fallback, "browser_download_url": "u-fallback"},
+        {"name": build.win_package_name(), "browser_download_url": "u-main"},
+    ])
+    assert got["url"] == "u-main"
+
+
 def test_main_aborts_when_integrity_check_fails(monkeypatch, tmp_path, capsys):
     """产物完整性自检不通过必须以失败码中止，绝不打包发布残包。
 

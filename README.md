@@ -222,9 +222,9 @@ python main.py --debug    # 附加 WebView2 开发者工具（调前端用）
 
 ```bat
 python build.py                # 单文件 exe（默认）：分发件就是**一个 exe**
-python build.py --onefile      # 同上（写出来更明确）
-python build.py --native-launcher  # 两段式（推荐）：C 原生启动器 + 尾部载荷，首次解压后复用缓存
-python build.py --launcher     # 同上（--launcher 默认指向原生启动器）
+python build.py --onefile      # 旧式单文件：每次启动都解压整包（现作 EDR 回退包）
+python build.py --native-launcher  # 原生启动器（第 90 轮起 CI 主包）：首次解压后复用缓存
+python build.py --launcher     # 同上（--launcher 指向原生启动器）
 python build.py --py-launcher  # 旧 PyInstaller 外壳（体积 +8MB，实验，见 FIX_NOTES 第63轮）
 python build.py --onedir       # 目录模式（仅供本机排查：启动快，但分发要整目录）
 python build.py --console      # 保留控制台窗口（排查「闪一下就没」）
@@ -232,6 +232,7 @@ python build.py --bump         # 打包前先用 tools/bump_version.py 递增版
 python build.py --dry-run      # 只打印将要执行的 PyInstaller 命令
 python build.py --no-deps      # 跳过依赖检查与自动安装
 python build.py --with-numpy   # 把 numpy 也打进包（默认不打，见下）
+python build.py --dist-suffix _fallback  # zip 名加后缀（CI 用它同时打回退包）
 ```
 
 产物为 `dist\ADB设备指令台.exe`，**拷一个文件**给同事即可，双击运行、无需 Python，
@@ -244,22 +245,22 @@ python build.py --with-numpy   # 把 numpy 也打进包（默认不打，见下�
 > `0x80131515`）。单文件分发时，运行时文件全部由程序**当场创建**，不带此标记
 > —— **从结构上根除**「下载即崩」这一整类问题。
 
-> **启动速度（可选实验：`--launcher`）**：默认的单文件 exe 每次启动都要把整包解到
-> `%TEMP%\_MEIxxxx\`（50MB+ / 2000+ 个文件），这是「双击 → 窗口出现」的主要成本。
-> 另有一条实验路线：exe = 启动器 + 尾部运行时载荷 + footer（版本号 + 载荷指纹），
+> **启动速度**：单文件 exe 每次启动都要把整包解到 `%TEMP%\_MEIxxxx\`（50MB+ /
+> 2000+ 个文件），这是「双击 → 窗口出现」的主要成本（现场日志 `process_age` 约 1.6s）。
+> 原生启动器路线：exe = C 启动器 + 尾部运行时载荷 + footer（版本号 + 载荷指纹），
 > 启动器每次只比对缓存、命中就直接拉起缓存里的程序，只有首次运行 / 版本或指纹变了
 > 才解压一次到 `%LOCALAPPDATA%\ADBDeviceCommander\runtime\<版本>-<指纹>\`。
 >
-> **第 89 轮起启动器换成 C 原生程序**（`native/launcher/`，miniz 静态解压，零 DLL 依赖）：
-> 外壳从约 8MB 的 PyInstaller onefile 变成几十 KB 的原生 exe，分发体积基本等于运行时
-> 载荷（不再 +8MB），且原生 exe 不释放 `_MEI` 临时目录，行为更接近普通程序，降低被 EDR
-> 误判的风险。用 `python build.py --native-launcher`（或 `--launcher`）打包，需本机有
-> cmake（CI 的 Windows job 自带）。旧外壳仍可用 `--py-launcher`。
+> **第 90 轮起 CI 主包改用原生启动器**（`native/launcher/`，miniz 静态解压，零 DLL 依赖）：
+> 外壳几十 KB，分发体积基本等于运行时载荷（不再多带 8MB Python 运行时），且原生 exe
+> 不释放 `_MEI` 临时目录，行为更接近普通程序。二次启动跳过整包解压，实测省约 1.6s。
 >
-> **默认仍是单文件 exe**（未设为默认）：第 63 轮现场出现过 EDR 拦「释放 exe 到
-> LOCALAPPDATA 再执行」，换成原生壳后风险已降低但未在现场复验，故不贸然切换默认。
-> 启动器把每一步写进 exe 同目录的 `launcher.log`（不可写退回 `%TEMP%\ADBDeviceCommander_launcher.log`），
-> 便于确认卡在哪一步。详见 FIX_NOTES 第 61 / 63 / 89 轮。
+> **同一次发版仍附一个 onefile 回退包**（文件名带 `_win64_fallback.zip`）：第 63 轮曾在
+> 带联软 EDR 的机器上出现「双击无反应」，原生壳虽降低了风险但未现场复验——若主包在某台
+> 机器打不开，直接换回退包即可（回退包即旧式单文件，行为与第 89 轮前一致）。回退包不参与
+> 自动更新（名字不含 `_win64.zip` 精确后缀，`latest.json` 也只指向主包）。启动器把每一步
+> 写进 exe 同目录的 `launcher.log`（不可写退回 `%TEMP%\ADBDeviceCommander_launcher.log`），
+> 便于确认卡在哪一步。详见 FIX_NOTES 第 61 / 63 / 89 / 90 轮。
 > 用户数据（`config.json` / `commands.json` / `logs`）在两种模式下都落在**分发目录**
 > （exe 所在处），升级换版本不会丢配置。
 

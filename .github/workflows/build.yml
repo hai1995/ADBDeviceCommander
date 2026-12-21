@@ -216,17 +216,20 @@ jobs:
           }
           Add-Content $env:GITHUB_STEP_SUMMARY "- 版本号：``$ver``"
 
-      - name: 构建（exe + 分发 zip + 源码 zip）
-        # --package 产出发给同事的 ADBDeviceCommander_v<版本>_win64.zip
-        # --zip     同时产出源码分发包（给要看代码的人）
+      - name: 构建（主包=原生启动器 + 回退包=onefile + 源码 zip）
+        # 第 90 轮：主包改用原生启动器（--mode native-launcher）——产物仍是单个 exe、
+        # 双击即用，但首次运行解压一次到 %LOCALAPPDATA% 缓存、之后直接复用，
+        # 二次启动省掉 onefile 的整包解压（现场日志约 1.6s）。体积基本等于载荷，
+        # 不再多带 8MB Python 运行时；原生 exe 行为也比 onefile 更不易被 EDR 误判。
         #
-        # 单文件模式（--onefile）：分发件里只有**一个** exe，同事双击即用。
-        # 运行时文件由程序当场创建，不带 Zone.Identifier ——「从网上下载解压后
-        # DLL 被 .NET 拒绝加载 → 启动即崩」的老问题从结构上消失。
-        # 两段式（--launcher，首次解压后复用缓存、启动更快）先不设为默认：
-        # 现场反馈「体积 +8MB、在带 EDR 的机器上双击无反应」，见 FIX_NOTES 第 63 轮。
+        # 但第 63 轮曾在带联软 EDR 的机器上出现「双击无反应」，现场未复验，故同一
+        # 次发版额外打一个 onefile 回退包（--dist-suffix _fallback）。EDR 机器上若
+        # 主包打不开，同事可直接换回退包。回退包名不带 _win64.zip 精确后缀，
+        # 不会被自动更新误选；latest.json 仍只指向主包。
         # --require-native：缺 dll 时 build.py 直接失败，绝不静默打出无扩展残包。
-        run: python build.py --onefile --package --zip --require-native
+        run: |
+          python build.py --mode native-launcher --package --zip --require-native
+          python build.py --mode onefile --package --dist-suffix _fallback --require-native
 
       - name: 生成 SHA256 校验和
         shell: pwsh

@@ -300,11 +300,17 @@ jobs:
           }
           Add-Content $env:GITHUB_STEP_SUMMARY "- 原生启动器已编译（$([math]::Round($exe.Length/1KB,0)) KB）"
 
-      - name: 构建（exe + 分发 zip + 源码 zip）
-        # 单文件模式（--onefile）：分发件里只有**一个** exe，同事双击即用。
-        # 两段式（--launcher）暂不设为默认，原因见 FIX_NOTES 第 63 轮。
+      - name: 构建（主包=原生启动器 + 回退包=onefile + 源码 zip）
+        # 第 90 轮：主包改用原生启动器（--mode native-launcher）——产物仍是单个 exe、
+        # 双击即用，首次解压一次到 %LOCALAPPDATA% 缓存后复用，二次启动省约 1.6s；
+        # 体积基本等于载荷，不再多带 8MB Python 运行时。
+        # 第 63 轮 EDR 现场未复验，故同时打一个 onefile 回退包（_fallback 后缀）：
+        # 主包在某台机器双击无反应时，同事可直接换回退包。回退包名不带 _win64.zip
+        # 精确后缀，不会被自动更新误选；latest.json 仍只指向主包。
         # --require-native：缺 dll 时 build.py 直接失败，绝不静默打出无扩展残包。
-        run: python build.py --onefile --package --zip --require-native
+        run: |
+          python build.py --mode native-launcher --package --zip --require-native
+          python build.py --mode onefile --package --dist-suffix _fallback --require-native
 
       - name: 生成 SHA256 校验和
         shell: pwsh
@@ -332,6 +338,7 @@ jobs:
           $tag = $env:TAG
           $assets = @(
             "dist/ADBDeviceCommander_v${ver}_win64.zip",
+            "dist/ADBDeviceCommander_v${ver}_win64_fallback.zip",
             "dist/ADBDeviceCommander_v${ver}.zip",
             "dist/sha256sums.txt"
           )

@@ -684,18 +684,23 @@ def make_source_zip(root: Path = ROOT, dest_dir: Path = None) -> Path:
     return zip_path
 
 
-def win_package_name(root: Path = ROOT) -> str:
+def win_package_name(root: Path = ROOT, suffix: str = "") -> str:
     """分发给同事的 Windows 包名。
 
     `_win64` 后缀不是装饰：core.update.ASSET_SUFFIX 靠它从 Release 资产里挑
     出「该给 Windows 用户下哪一个」，改名会让更新检查退化成「随便挑一个 zip」。
     tests/test_build.py 有断言盯着这两个常量一致。
+
+    `suffix` 只用于「同一次发版打多个形态包」的场景（第 90 轮：默认原生启动器
+    包 + onefile 回退包）。默认空串时名字完全不变，更新器仍只认主包；回退包带
+    `_fallback` 之类后缀，不会命中 ASSET_SUFFIX，故不会被自动更新误选。
     """
-    return f"ADBDeviceCommander_v{app_version(root)}_win64.zip"
+    return f"ADBDeviceCommander_v{app_version(root)}_win64{suffix}.zip"
 
 
 def make_win_package(target: Path, dist_dir: Path = None,
-                     root: Path = ROOT, mode: str = "onefile") -> Path:
+                     root: Path = ROOT, mode: str = "onefile",
+                     suffix: str = "") -> Path:
     """把产物目录里「双击即用」的那一套打成 zip，返回产物路径。
 
     与 make_source_zip 的分工：
@@ -712,7 +717,7 @@ def make_win_package(target: Path, dist_dir: Path = None,
     """
     dist_dir = Path(dist_dir or root / "dist")
     dist_dir.mkdir(parents=True, exist_ok=True)
-    zip_path = dist_dir / win_package_name(root)
+    zip_path = dist_dir / win_package_name(root, suffix)
     top = zip_path.stem
     exe_name = APP_NAME + (".exe" if os.name == "nt" else "")
     count = 0
@@ -973,6 +978,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--package", action="store_true",
                     help="exe 打完后，额外产出「双击即用」的 Windows 分发 zip"
                          "（ADBDeviceCommander_v<版本>_win64.zip）")
+    ap.add_argument("--dist-suffix", default="",
+                    help="分发 zip 名的附加后缀（如 _fallback）：同一次发版打第二个包"
+                         "时用，避免覆盖主包；主包不带此参数，更新检查仍只认主包")
     ap.add_argument("--require-native", action="store_true",
                     help="要求 backend/adc_mf_sink.dll 必须存在（CI 发版闸门）："
                          "缺失即中止打包，绝不静默产出「无同源录制扩展」的包。"
@@ -1149,7 +1157,8 @@ def main(argv=None) -> int:
     if args.zip:
         make_source_zip(ROOT, args.dist_dir)
     if args.package:
-        make_win_package(target, args.dist_dir, mode=args.mode)
+        make_win_package(target, args.dist_dir, mode=args.mode,
+                         suffix=args.dist_suffix)
 
     print(f"\n打包完成：{exe}（{exe.stat().st_size / 1024 / 1024:.1f} MB）")
     if args.mode == "onedir":

@@ -30,13 +30,13 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 89（编号口径：第 1–89 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-18 |
-| 累计修复缺陷 | 73 项 = 第 1–56 轮 44 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18）+ 第 74 轮安全复审 14 项 + 第 77 轮用户反馈 3 项 + 第 78 轮单设备侧栏 1 项 + 第 79 轮无线连接 1 项 + 第 80 轮元素审查自动刷新 1 项 + 第 81 轮单设备隐藏冗余设备选择 1 项 + 第 82 轮设备掉线根因修复 1 项 + 第 83 轮启动优化 1 项 + 第 84 轮 Monkey 设置持久化与列表自动加载 1 项 + 第 85 轮设备卡指标定时刷新与目录模块精简 1 项 + 第 86 轮顶部胶囊移除与日志条固定单行 1 项 + 第 87 轮设备卡指标采样 subprocess 属性修复 1 项 + 第 88 轮手动刷新指标被 worker 去重吞请求修复 1 项 + 第 89 轮启动器换成 C 原生程序（启动加载优化推进）1 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-18 |
+| 累计审查轮次 | 90（编号口径：第 1–90 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-21 |
+| 累计修复缺陷 | 74 项 = 第 1–56 轮 44 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18）+ 第 74 轮安全复审 14 项 + 第 77 轮用户反馈 3 项 + 第 78 轮单设备侧栏 1 项 + 第 79 轮无线连接 1 项 + 第 80 轮元素审查自动刷新 1 项 + 第 81 轮单设备隐藏冗余设备选择 1 项 + 第 82 轮设备掉线根因修复 1 项 + 第 83 轮启动优化 1 项 + 第 84 轮 Monkey 设置持久化与列表自动加载 1 项 + 第 85 轮设备卡指标定时刷新与目录模块精简 1 项 + 第 86 轮顶部胶囊移除与日志条固定单行 1 项 + 第 87 轮设备卡指标采样 subprocess 属性修复 1 项 + 第 88 轮手动刷新指标被 worker 去重吞请求修复 1 项 + 第 89 轮启动器换成 C 原生程序（启动加载优化推进）1 项 + 第 90 轮 CI 主包改用原生启动器 + onefile 回退包（二次启动提速）1 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-21 |
 | 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`、`999449b`、`bc6a115`、`90778a6`、`0dfbfc9`、`00752a6`、`c8d7282`、`a86c1d7`（详见 git log；其中 `e3cc5ce`/`a5aed26` 为 CI 自动发版提交） | 2026-12-18 |
 | 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已逐文件覆盖**；第6/7轮新增性能维度） | — |
 | 待审查 / 部分审查模块 | 无 | — |
-| 最近一次全量测试 | Python `2244 passed / 1 skipped`（第89轮新增 `tests/test_native_launcher.py` 11 项：gcc 端到端覆盖原生启动器首次解压 / 缓存命中抹载荷仍能启动 / 版本切换 / 参数与退出码透传 / 防 zip slip / 缓存设置；另更新 `test_launcher.py` / `test_build.py` 相关断言；1 个并跑时序受扰用例 `test_device_info_returns_busy_when_adb_io_lock_held` 单独复跑与整文件复跑均 0 失败）；前端 133 个文件通过（本轮未改前端）；`pyflakes` / `ruff` 全绿 | 2026-12-21 |
-| 最近一次静态检查 | `pyflakes backend core tools tests` 退出码 0；`ruff check .` 全绿；build/release 两份 YAML 可正常解析 | 2026-12-18 |
+| 最近一次全量测试 | Python `2246 passed / 1 skipped`（第90轮新增 2 项：`test_win_package_fallback_suffix_not_selected_by_updater` 回退包不被更新器误选、CI 双包闸门断言适配；第89轮 `tests/test_native_launcher.py` 11 项 gcc 端到端仍在）；前端 133 个文件、0 失败（本轮未改前端）；`pyflakes` 改动文件全绿 | 2026-12-21 |
+| 最近一次静态检查 | `pyflakes build.py tests/test_build.py tests/test_ci_native_gate.py` 全绿；`ruff check build.py tests/test_ci_native_gate.py` 全绿、新增测试代码全绿（`tests/test_build.py` 23 处 UP031 为基线遗留，本轮未扩大改动范围）；build/release 两份 YAML 已更新并通过 CI 闸门测试 | 2026-12-21 |
 | CI 状态 | ✅ 无遗留异常：第89轮「启动器换成 C 原生程序」——提交 `dfabf77` 的 build run `617` 首次失败（Windows job「编译原生启动器（MSVC x64）」链接缺 4 个符号：`S_ISREG`/`S_ISDIR`、MSVC 用 `_getpid`、`/SUBSYSTEM:WINDOWS` 需 WinMain 入口、中文弹窗需 MessageBoxW——gcc 环境测不出）；修复提交 `30a541a` 补齐 MSVC 兼容性后，build run `618` 全绿——「测试（Python 3.11 + 前端 jsdom）」「打包（Windows x64）」两个 job 均 success、无失败步骤。此前 `f7b3bc4`→run `616`/release `123`、`27642fc`→run `615`、`1b2f56a`→run `614` 全绿。本行随文档提交单独记录，其触发的 run 不再回溯登记（代码未变）。历史失败 run 中：`49980735759`(release) 为 `test_auto_report_once_per_run` 竞态已修复；`49970265691` 为历史前端用例失败当前不复现；`617` 为本轮 MSVC 兼容问题已修复；更早 cancelled 均为 concurrency 取代（非失败） | 2026-12-21 |
 ---
 
@@ -132,6 +132,7 @@
 | 第87轮 设备卡指标采样 subprocess 属性修复（RUNTIME-087） | 1 | 下表 |
 | 第88轮 手动刷新指标被 worker 去重吞请求修复（RUNTIME-088） | 1 | 下表 |
 | 第89轮 启动器换成 C 原生程序（PERF-089，启动加载优化推进） | 1 | 下表 |
+| 第90轮 CI 主包改用原生启动器 + onefile 回退包（PERF-090，二次启动提速） | 1 | 下表 |
 
 ### 第74轮 安全复审（AUD-074）
 
@@ -217,6 +218,12 @@
 |----|------|------|------|----------|
 | PERF-089-01 | 中 | ✅ 已优化（89轮） | `native/launcher/`（launcher.c / miniz.c / CMakeLists.txt）、`build.py`、`.github/workflows/*.yml`、`tests/test_native_launcher.py` | 承接第61轮「拉取已解压缓存」方案、第63轮因 PyInstaller 外壳自身约 8MB + 疑似 EDR 拦截而回退为可选实验的遗留。把启动器换成 C99 原生程序（静态内嵌 public-domain miniz v114 解压，零 DLL 依赖）：读 footer 自检 → 比对 `.payload.json` 缓存 → 命中直接拉起内层程序 → 未命中才解压到 staging 再原子改名；保留防 zip slip / 缓存自愈 / 临时目录回退 / 退出码透传 / `ADCDC_PROGRAM_DIR` 注入 / launcher.log。产物从约 8MB 降到几十 KB（实测 gcc 110KB），分发体积基本等于载荷，原生 exe 不释放 `_MEI` 临时目录、降低 EDR 误判风险。`build.py` 新增 `--mode native-launcher`（`--launcher` 指向它，旧外壳改 `--py-launcher`）；CMake 用 /MT+/utf-8+windowed；CI 两份 workflow 加 MSVC 编译步骤。默认仍保持 single-file onefile（现场 EDR 未复验）。新增 11 项 gcc 端到端测试。与第83轮 boot 链减负、第61/63轮同属启动优化主线但改动层面不同 |
 
+### 第90轮 二次启动提速：CI 主包改用原生启动器 + onefile 回退包（PERF-090）
+
+| ID | 级别 | 状态 | 位置 | 问题摘要 |
+|----|------|------|------|----------|
+| PERF-090-01 | 中 | ✅ 已修复（90轮） | `.github/workflows/build.yml`、`release.yml`、`build.py`、`README.md`、`tests/test_build.py`、`tests/test_ci_native_gate.py` | 用户实测二次启动约 10 秒并上传日志。逐段对上代码后确认唯一可安全撬动的是 `process_age` 1.75~1.93s（onefile 每次整包解压）——第89轮做好的原生启动器（缓存命中省 ~1.6s）此前没进发布包，CI 仍 `--onefile`。本轮把两份 workflow 主包构建改为 `--mode native-launcher`（单 exe 形态不变），同发版额外打 `--onefile` 回退包（`--dist-suffix _fallback`），应对第63轮联软 EDR 现场未复验的风险。回退包名 `..._win64_fallback.zip` 不命中 `ASSET_SUFFIX`，`pick_asset` / `latest.json` 仍只选主包，自动更新不受影响。`build.py` 加 `suffix` 参数与 `--dist-suffix`；README 同步。新增回退包不被更新器误选测试 + CI 双包闸门断言适配。评估后未改投屏探测（异步、不挡界面，收益不抵回归风险）。全量 2246 passed / 1 skipped，前端 133 文件 0 失败。待推送复核 CI |
+
 ---
 
 ## 四、待办清单（下一轮目标）
@@ -280,6 +287,7 @@
 | 2026-12-18 | 87（设备卡 CPU / 内存 / 温度始终为 `--` 的根因修复）| 根因：`DeviceMetricsMixin._read_dev_snapshot()` 用 `self.subprocess.run(...)`，但 `WebApi` 无 `subprocess` 实例属性，每次采样抛 `AttributeError` 被 `except Exception` 静默吞成 `None`，`device_metrics` 永不广播；单测假件手写了 `api.subprocess` 掩盖问题。改为调用模块级 `subprocess.run`；测试改用模块级替身并新增无实例属性回归用例。 | 本轮提交 |
 | 2026-12-18 | 88（主动审查：手动刷新指标被 worker 去重吞请求修复）| 定位 `refresh_device_metrics()` 与自动采样共用命名 worker `dev_metrics`：自动 worker 未结束时 `spawn` 被去重，手动请求只进 pending 不执行，且 `next_at` 被写成 60s 冷却挡住下一轮轮询——指标最长 60s 不更新。`_kick_dev_metrics` 写占位前探测 `is_running("dev_metrics")`，worker 忙则保持 `next_at=0` 让下轮补采；新增 2 项回归用例复现真实去重路径（修复前均失败）。全量 Python 2234 passed / 1 skipped | 本轮提交 |
 | 2026-12-21 | 89（启动加载优化推进：两段式启动器换成 C 原生程序）| 承接第61/63轮「拉取已解压缓存」遗留，把 8MB 的 PyInstaller 启动器外壳换成几十 KB 的 C 原生程序（`native/launcher/`，静态内嵌 miniz 解压，零 DLL 依赖）：footer 自检 / 缓存比对 / staging 原子解压 / 防 zip slip / 退出码透传 / ADCDC_PROGRAM_DIR 注入 / launcher.log 全部保留；`build.py` 新增 `--mode native-launcher`（`--launcher` 指向它，旧外壳 `--py-launcher`），CMake 用 /MT+/utf-8+windowed，CI 加 MSVC 编译步骤；默认仍是单文件 onefile。新增 `tests/test_native_launcher.py` 11 项 gcc 端到端 | 本轮提交 |
+| 2026-12-21 | 90（二次启动提速：CI 主包改用原生启动器 + onefile 回退包）| 用户实测二次启动约 10 秒并上传日志。逐段对上代码后锁定唯一可安全撬动的一段：`process_age` 1.75~1.93s 是 onefile 每次整包解压，第89轮做好的原生启动器（缓存命中省 ~1.6s）此前没进发布包。两份 workflow 主包构建改为 `--mode native-launcher`（单 exe 形态不变），同发版额外打 `--onefile` 回退包（`--dist-suffix _fallback`）应对第63轮 EDR 未复验风险；回退包名不命中 `ASSET_SUFFIX`，更新器/`latest.json` 仍只选主包。`build.py` 加 `suffix` 参数与 `--dist-suffix`，README 同步。新增回退包不被更新器误选测试 + CI 双包闸门断言适配。评估后未改投屏探测（异步、不挡界面、收益不抵回归风险）。全量 2246 passed / 1 skipped，前端 133 文件 0 失败 | 本轮提交 |
 
 > 第 1–55 轮的更新日志已归档到 `docs/archive/AUDIT_CHECKLIST-rounds-01-56.md` §二。
 

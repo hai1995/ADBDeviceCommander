@@ -1,6 +1,22 @@
 # 修复说明
 
-- **启动加载优化推进：两段式启动器换成 C 原生程序（最新一轮，第 89 轮，用户想法）**：
+- **二次启动提速：CI 主包改用原生启动器 + onefile 回退包（最新一轮，第 90 轮，用户反馈）**：
+  用户实测二次启动约 10 秒并上传 `runtime-2026-12-21.log`。按日志把耗时链路逐段对上代码：
+  `process_age` 1.75~1.93s（onefile 每次整包解压）/ WebView2 引擎冷启 1.56s /
+  前端加载+桥接注入 3.2s / boot+设备首刷+会话预热 2.4s。唯一能显著且安全撬动的是 onefile
+  解压——第 89 轮做好的原生启动器（缓存命中只读两个小文件、省约 1.6s）此前**没进发布包**，
+  CI 仍用 `--onefile`。本轮把 `build.yml` / `release.yml` 主包构建改为
+  `--mode native-launcher`（产物仍是单个 exe、双击即用，形态不变），同一发版额外打一个
+  onefile 回退包（`--dist-suffix _fallback`，文件名 `..._win64_fallback.zip`）：第 63 轮联软
+  EDR「双击无反应」现场未复验，主包在某台机器打不开时可立刻换回退包。回退包名不命中
+  `ASSET_SUFFIX`（`_win64.zip`），`pick_asset` 仍只选主包，`latest.json` 也只列主包，自动更新
+  不受影响。`build.py` 的 `win_package_name` / `make_win_package` 加 `suffix` 参数、argparse 加
+  `--dist-suffix`；README 同步发布形态。新增 2 项测试（回退包不被更新器误选 + CI 双包闸门
+  适配）。**评估后未改投屏探测**：scrcpy_probe / mirror_probe 均为 booted 之后的异步调用，
+  不挡界面出现，合并需改前端假后端契约与多个测试，收益（约 0.4s API 线程）不抵回归风险。
+  详见第 90 轮正文。
+
+- **启动加载优化推进：两段式启动器换成 C 原生程序（第 89 轮，用户想法）**：
   承接第 61 轮「启动器 + 尾部载荷 + 缓存复用」（即「拉取已解压的资源」）、第 63 轮因
   PyInstaller 外壳自身约 8MB（体积 +8MB）+ 现场疑似 EDR 拦截而回退为可选实验的遗留。
   本轮把启动器换成 `native/launcher/launcher.c`（C99 + 静态内嵌 public-domain miniz v114
@@ -1536,3 +1552,73 @@ run 617 的 Windows job 在「编译原生启动器（MSVC x64）」步骤链接
 补 WinMain 桥接转调 main（用 MSVC 的全局 `__argc` / `__argv` 取参数）；④ 顺带把错误弹窗
 从 `MessageBoxA` 改为 `MessageBoxW` + UTF-8→UTF-16 转换，避免中文乱码。CMake 配置与
 miniz.c 编译本身都成功，只是链接阶段缺这 4 个符号。修复提交 `30a541a`，build run `618` 两个 job 均 success、无失败步骤，已复核全绿。
+
+---
+
+## 第 90 轮：二次启动提速——CI 主包改用原生启动器 + onefile 回退包（用户反馈 · 2026-12-21）
+
+### 一、缘起与日志读数
+
+用户实测「二次启动 10 秒左右」并上传 `runtime-2026-12-21.log`（三次独立启动，session
+`fe223196` / `ed4bbd78` / `9ebded5c`，均 `win32 frozen=True`）。把各打点逐段对上代码，
+耗时链路（以 `ed4bbd78` 的 `elapsed_s` 为准，再加 `process_age` 之前的部分）：
+
+| 段 | 耗时 | 对应代码 | 能否优化 |
+| --- | --- | --- | --- |
+| `process_age` | 1.75~1.93s | onefile 每次把整包解到 `%TEMP%\_MEIxxxx`（`main.py` `_process_age_seconds`） | **能**：缓存复用省 ~1.6s |
+| `main_enter → webview_start` | ~0.36s | preflight / WebApi / `import webview` | 已很快 |
+| `webview_start → window_shown` | 1.56~1.9s | WebView2 引擎冷启 | 结构性 |
+| `window_shown → dom_loaded` | ~3.2s | 前端加载 + 桥接注入（`api=1126ms` 相对页面导航），页面自身 perf load ~0.9s | 引擎固有，空间有限 |
+| `booted → session_ok` | ~2.4s | 会话预热（`session_ok ms=2380 reason=boot_warm`）+ 设备首刷；其中 `scrcpy_probe` 0.37~0.58s（`ok=False`）、`mirror_probe` 1.8~2.1s | 异步、不挡界面 |
+
+**关键发现**：日志 `process_age` 仍标注「含 onefile 解压」——第 89 轮做好的原生启动器
+（缓存命中只读两个小文件、跳过解压）**根本没进发布包**，`build.yml` / `release.yml` 仍用
+`--onefile`。这是唯一能显著且安全撬动的一段。
+
+### 二、方案与权衡
+
+用户明确：保持「单个 exe、下载即双击」的分发形态；提速方案由开发侧定；EDR 由用户自行测试。
+据此定方案：
+
+1. **主包改用原生启动器**（`--mode native-launcher`）：产物仍是单个 exe（C 启动器 + 尾部
+   载荷 + footer），首次运行解压一次到 `%LOCALAPPDATA%`，之后命中缓存直接拉起内层程序，
+   二次启动省掉整包解压 ~1.6s；体积基本等于载荷，不再多带 8MB Python 运行时。
+2. **同一次发版附 onefile 回退包**：第 63 轮曾在带联软 EDR 的机器上出现「双击无反应、无日志」，
+   换成 C 原生壳虽降低风险但现场未复验。故额外打一个 `--onefile` 包（`_fallback` 后缀），
+   主包在某台机器打不开时同事可立刻换回退包，不必回退版本。
+3. **回退包不能被自动更新误选**：`core.update.pick_asset` 优先级是 `_win64.zip` > 任意
+   `.zip` > 任意 `.exe`。回退包名 `..._win64_fallback.zip` 不以 `_win64.zip` 结尾，
+   `latest.json` 也只列主包，故程序内更新仍只拿主包。
+
+### 三、改动
+
+| 文件 | 改动 |
+| --- | --- |
+| `build.py` | `win_package_name(root, suffix="")` / `make_win_package(..., suffix="")` 支持分发包名后缀；argparse 加 `--dist-suffix`（默认空串，主包行为完全不变）；`main` 透传。 |
+| `.github/workflows/build.yml` | 构建步骤改为两条命令：主包 `--mode native-launcher --package --zip --require-native`，回退包 `--mode onefile --package --dist-suffix _fallback --require-native`。 |
+| `.github/workflows/release.yml` | 同上；发布 assets 数组加入 `..._win64_fallback.zip`；`latest.json` 仍只列主包。 |
+| `README.md` | 打包命令与「启动速度」段同步：主包=原生启动器、附 onefile 回退包、EDR 回退说明。 |
+| `tests/test_build.py` | 新增 `test_win_package_fallback_suffix_not_selected_by_updater`：回退包不命中 `ASSET_SUFFIX`，且 `pick_asset` 面对「主包+回退包」仍选主包。 |
+| `tests/test_ci_native_gate.py` | CI 闸门断言从单条 `--onefile` 命令更新为「主包原生启动器 + 回退包 onefile 都带 `--require-native`」，保留防退化意图。 |
+
+两段构建共用 `dist/`：主包 zip 在第一次构建后立即生成（内含原生启动器 exe），第二次
+onefile 构建覆盖 `dist/` 里的 exe 不影响已生成的 zip；源码 zip 只在第一次打；SHA256 对
+`dist/*.zip` 全量生成，覆盖两个分发包。
+
+### 四、评估后未做的优化（如实记录）
+
+- **投屏探测合并**：日志里 `scrcpy_probe` / `mirror_probe` 合计约 2.4s，但都是 `onBooted`
+  之后由前端异步发起（`Thread-19/20/21`），不挡 `booted` 与界面显示。把两次合并为一次需改
+  `probeMirror` 与假后端契约、动 `tools_rec_collapse_scrcpy.test.cjs` 等多个测试，收益
+  （约 0.4s API 线程占用）远不抵回归风险，故本轮不改。
+- **WebView2 / 前端桥接 3.2s**：引擎与 pywebview 在 NavigationCompleted 后注入桥接的固有
+  行为，非本仓库可控范围。
+
+### 五、验证
+
+- 全量 `pytest`：`2246 passed / 1 skipped`（较上轮 +2，为新增用例）。
+- 前端 `node run-all.cjs`：133 个测试文件、0 失败。
+- `pyflakes`：改动文件全绿；`ruff check`：`build.py` / `test_ci_native_gate.py` /
+  新增测试代码全绿（`test_build.py` 的 23 处 UP031 为基线遗留，本轮未扩大改动范围去清理）。
+- 实测 `make_win_package(suffix="_fallback")` 产出 `..._win64_fallback.zip`，与主包名互不覆盖。
+- CI 结果待推送后复核，记入 `AUDIT_CHECKLIST.md`。
