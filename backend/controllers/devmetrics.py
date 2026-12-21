@@ -136,11 +136,29 @@ class DeviceMetricsMixin:
             due.append(serial)
         if not due:
             return
+        # 同名 worker 仍在运行时，下面的 spawn 会被 Workers 去重：本次 due 只会
+        # 落进 pending，等正在跑的 worker 结束后由下一轮轮询补采（worker 开头才
+        # 读 pending，早已读过的这轮不会带上新目标）。此时若照常写 60s 冷却占位，
+        # next_at 被推远，下一轮 kick 被 it 挡住——手动刷新就被静默吞掉，指标最长
+        # 60s 不更新。故 worker 忙时保持 next_at=0，让下轮 5s 轮询能重新 kick。
+        # 真实 Workers 有 is_running；测试替身可能没有，缺失时按不忙处理，保持
+        # 原占位语义（这些替身会同步执行 worker，不存在去重窗口）。
+        worker_busy = False
+        is_running = getattr(self.workers, "is_running", None)
+        if callable(is_running):
+            try:
+                worker_busy = bool(is_running("dev_metrics"))
+            except Exception:  # noqa: BLE001  探测失败按不忙处理，不拖累采样
+                worker_busy = False
         for serial in due:
             sched[serial]["last_try"] = now
-            # 先占位到冷却时间，防止 worker 未完成时下轮 5s 又把它当到点重复 kick；
-            # 成功后 worker 会改写为 now + _REFRESH_INTERVAL_S。
-            sched[serial]["next_at"] = now + _RETRY_COOLDOWN_S
+            if worker_busy:
+                # spawn 将被去重：保持到点状态，下一轮轮询重新 kick 补采 pending。
+                sched[serial]["next_at"] = 0.0
+            else:
+                # 先占位到冷却时间，防止 worker 未完成时下轮 5s 又把它当到点重复
+                # kick；成功后 worker 会改写为 now + _REFRESH_INTERVAL_S。
+                sched[serial]["next_at"] = now + _RETRY_COOLDOWN_S
 
         pend = getattr(self, "_dev_metrics_pending", None)
         if not isinstance(pend, set):

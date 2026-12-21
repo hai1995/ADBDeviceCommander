@@ -333,6 +333,58 @@ def test_refresh_device_metrics_forces_target_and_skips_offline():
     assert api.refresh_device_metrics("")["ok"] is False
 
 
+def test_force_refresh_not_swallowed_when_worker_busy():
+    """手动刷新遇到仍在运行的采样 worker：spawn 被去重时不能被 60s 冷却吞掉。
+
+    真实 Workers.spawn 对同名 key 去重：自动采样 worker 未结束时，手动刷新的
+    spawn 会合并到旧 worker —— 而旧 worker 早已读过 pending、不会处理新加入
+    的目标。此时若照常写 60s 冷却占位，用户点刷新后指标要等整整 60s 才更新。
+    修复：检测到同名 worker 在跑时不写冷却（next_at 保持 0），让下一轮 5s
+    轮询补采 pending 中残留的目标。现有假 workers 没有 is_running，正好掩盖
+    了这个真实路径，故这里用带 is_running 的替身复现。
+    """
+    api = _make_api([{"serial": "S1", "ok": True}], {"S1": RAW})
+    kicked = []
+
+    class _BusyWorkers:
+        def spawn(self, key, fn, *a, **kw):
+            kicked.append(key)
+
+        def is_running(self, key=None):
+            return True                    # 模拟自动采样 worker 仍在运行
+
+    api.workers = _BusyWorkers()
+    api._dev_metrics_sched = {
+        "S1": {"since": 0.0, "sampled": True, "last_try": 0.0, "next_at": 0.0},
+    }
+    res = api.refresh_device_metrics("S1")
+    assert res["ok"] is True
+    assert kicked == ["dev_metrics"]
+    assert api._dev_metrics_pending == {"S1"}, "手动目标仍进 pending 等待补采"
+    assert api._dev_metrics_sched["S1"]["next_at"] == 0.0, (
+        "worker 忙导致 spawn 被去重时不能写 60s 冷却，"
+        "否则这次手动刷新被吞掉、60s 内不再补采")
+
+
+def test_cold_kick_not_swallowed_when_worker_busy():
+    """非 force 的自动 kick 若恰逢 worker 未结束（冷却已过），同样不能写冷却。"""
+    api = _make_api([{"serial": "S1", "ok": True}], {"S1": RAW})
+
+    class _BusyWorkers:
+        def spawn(self, key, fn, *a, **kw):
+            pass
+
+        def is_running(self, key=None):
+            return True
+
+    api.workers = _BusyWorkers()
+    api._dev_metrics_sched = {
+        "S1": {"since": 0.0, "sampled": True, "last_try": 0.0, "next_at": 0.0},
+    }
+    api._kick_dev_metrics()
+    assert api._dev_metrics_sched["S1"]["next_at"] == 0.0
+
+
 def test_worker_schedules_periodic_refresh_after_success():
     """worker 成功后写 sampled=True 并排下一次周期刷新；未到点不采，到点继续采。"""
     api = _make_api([{"serial": "S1", "ok": True}], {"S1": RAW})

@@ -1,6 +1,18 @@
 # 修复说明
 
-- **设备卡 CPU / 内存 / 温度一直为空：采样误用不存在的 `self.subprocess`（最新一轮，第 87 轮，用户反馈）**：
+- **手动刷新设备卡指标被同名 worker 去重吞掉（最新一轮，第 88 轮，主动审查）**：
+  第 85 轮新增的「概览刷新联动小卡」走 `refresh_device_metrics()` → `_kick_dev_metrics(force=True)`，
+  与自动采样共用命名 worker `dev_metrics`。当自动 worker 仍在运行时（10s 周期 / adb 卡顿时），
+  `Workers.spawn("dev_metrics", ...)` 按设计去重，本次手动请求只落进 pending、不会被新 worker 执行；
+  而 `_kick_dev_metrics` 又把该设备的 `next_at` 无条件写成 `now + 60s` 冷却占位，导致下一轮 5s 轮询
+  被冷却挡住，手动刷新的指标最长 60s 不更新（用户感知为「点了刷新没反应」）。根因是「spawn 被去重」
+  与「写冷却占位」两个动作没有联动。修复：`_kick_dev_metrics` 在写占位前探测 `workers.is_running("dev_metrics")`，
+  若 worker 忙则保持 `next_at=0`，让下一轮轮询能重新 kick 补采 pending 中的目标（缺失 `is_running`
+  的测试替身按不忙处理，保持原语义）。新增 2 项回归用例，用带 `is_running` 的替身复现真实去重路径
+  （修复前两条均失败）。
+  详见第 88 轮。
+
+- **设备卡 CPU / 内存 / 温度一直为空：采样误用不存在的 `self.subprocess`（第 87 轮，用户反馈）**：
   第 85 轮恢复周期采样后，用户反馈左侧设备小卡的 CPU / 内存仍显示 `--`（概览区正常）。
   根因：`DeviceMetricsMixin._read_dev_snapshot()` 使用了 `self.subprocess.run(...)`，
   但 `WebApi` 实例上从未注入 `subprocess` 属性（其它控制器都是 `from backend.controller
@@ -1392,3 +1404,52 @@ Python 注释在编译期就丢弃、不进字节码；JS 注释在解析期丢�
   `test_build.py::test_source_zip_excludes_archived_docs`、`test_version_tools.py` 的
   package 排除断言补 `docs/archive/`。
 - 全量与静态检查结果见 `AUDIT_CHECKLIST.md`「进度总览」行与 CI 记录。
+
+---
+
+## 第 88 轮：手动刷新设备卡指标被同名 worker 去重吞掉（主动审查 · 2026-12-18）
+
+### 一、缘起
+
+新一轮主动审查（用户「继续审查修复」）。先与远端同步 14 个新提交（第 77–87 轮），确认基线
+Python `2232 passed / 1 skipped`、前端 133 文件 0 失败、CI 无遗留异常（run 608 的失败已由后续
+`776584c` 修复转绿，其余 cancelled 均为并发取代）。逐模块审查 devmetrics / wireless / shell /
+device_service / settings / uielements / screen_service / deviceinfo / app.js 后，定位到一个真实缺陷。
+
+### 二、缺陷：手动刷新被 spawn 去重 + 冷却占位吞掉
+
+第 85 轮「概览刷新联动小卡」的链路是：前端点刷新 → `device_overview` 结束后调
+`refresh_device_metrics(serial)` → `_kick_dev_metrics(force=True, only=s)` →
+`_workers.spawn("dev_metrics", _sample_dev_metrics)`。它与自动采样共用命名 worker `dev_metrics`：
+
+1. 自动采样按 10s 周期触发 worker，adb 卡顿时单轮可达数秒；此时用户点刷新，`spawn` 命中
+   `Workers.spawn` 的同名去重逻辑（`dev_metrics` 线程仍 alive），**直接返回旧线程、不启动新 worker**。
+2. 本次手动请求只落进 `_dev_metrics_pending`；而正在运行的 worker 在开头就已读过并清空 pending，
+   不会带上这个新目标。
+3. `_kick_dev_metrics` 又把目标的 `next_at` 无条件写成 `now + _RETRY_COOLDOWN_S`（60s）占位。
+   下一轮 5s 轮询因此被冷却挡住，不会再 kick。
+
+三者叠加的表现：用户点刷新后，指标最长 60s 不更新（`no-metrics`/`--` 不消失），界面上没有任何反馈。
+第 87 轮刚修的是 `self.subprocess` 属性不存在导致指标全空，本缺陷是**并存的另一条**：即使采样函数修好了，
+手动刷新这条路径仍会被吞。
+
+### 三、为什么测试没发现
+
+现有 `test_refresh_device_metrics_forces_target_and_skips_offline` 等用例的假 workers 是
+`types.SimpleNamespace(spawn=lambda key, fn: kicked.append((key, fn)))` —— spawn 每次都「新建」，
+没有真实 `Workers` 的去重语义，因此 `next_at` 被写 60s 也不会暴露「请求被吞」。
+
+### 四、修复
+
+`backend/controllers/devmetrics.py::_kick_dev_metrics`：写冷却占位前先探测
+`self.workers.is_running("dev_metrics")`；若同名 worker 在跑（本次 spawn 必被去重），则把 `next_at`
+保持为 0，让下一轮 5s 轮询能重新 kick 并补采 pending 中残留的目标。探测异常 / 替身无
+`is_running` 时按「不忙」处理，维持原占位语义（这类替身同步执行 worker，不存在去重窗口）。
+`last_try` 仍照常记录，不影响调度（调度只看 `next_at`）。
+
+### 五、验证
+
+- 新增 `tests/test_backend_devmetrics.py`：`test_force_refresh_not_swallowed_when_worker_busy`（手动
+  force 路径）、`test_cold_kick_not_swallowed_when_worker_busy`（自动 kick 路径），均用带
+  `is_running` 的替身复现真实去重；**修复前两条均失败**（`next_at` 被写成 ~932s），修复后通过。
+- `devmetrics` 测试文件 20 passed；全量与静态检查结果见 `AUDIT_CHECKLIST.md`「进度总览」行与 CI 记录。

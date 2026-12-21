@@ -30,12 +30,12 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 87（编号口径：第 1–87 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-18 |
-| 累计修复缺陷 | 71 项 = 第 1–56 轮 44 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18）+ 第 74 轮安全复审 14 项 + 第 77 轮用户反馈 3 项 + 第 78 轮单设备侧栏 1 项 + 第 79 轮无线连接 1 项 + 第 80 轮元素审查自动刷新 1 项 + 第 81 轮单设备隐藏冗余设备选择 1 项 + 第 82 轮设备掉线根因修复 1 项 + 第 83 轮启动优化 1 项 + 第 84 轮 Monkey 设置持久化与列表自动加载 1 项 + 第 85 轮设备卡指标定时刷新与目录模块精简 1 项 + 第 86 轮顶部胶囊移除与日志条固定单行 1 项 + 第 87 轮设备卡指标采样 subprocess 属性修复 1 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-18 |
+| 累计审查轮次 | 88（编号口径：第 1–88 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-18 |
+| 累计修复缺陷 | 72 项 = 第 1–56 轮 44 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18）+ 第 74 轮安全复审 14 项 + 第 77 轮用户反馈 3 项 + 第 78 轮单设备侧栏 1 项 + 第 79 轮无线连接 1 项 + 第 80 轮元素审查自动刷新 1 项 + 第 81 轮单设备隐藏冗余设备选择 1 项 + 第 82 轮设备掉线根因修复 1 项 + 第 83 轮启动优化 1 项 + 第 84 轮 Monkey 设置持久化与列表自动加载 1 项 + 第 85 轮设备卡指标定时刷新与目录模块精简 1 项 + 第 86 轮顶部胶囊移除与日志条固定单行 1 项 + 第 87 轮设备卡指标采样 subprocess 属性修复 1 项 + 第 88 轮手动刷新指标被 worker 去重吞请求修复 1 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-18 |
 | 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`、`999449b`、`bc6a115`、`90778a6`、`0dfbfc9`、`00752a6`、`c8d7282`、`a86c1d7`（详见 git log；其中 `e3cc5ce`/`a5aed26` 为 CI 自动发版提交） | 2026-12-18 |
 | 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已逐文件覆盖**；第6/7轮新增性能维度） | — |
 | 待审查 / 部分审查模块 | 无 | — |
-| 最近一次全量测试 | Python `2232 passed / 1 skipped`（第87轮新增 1 项回归：无 `subprocess` 实例属性时仍能读取设备指标快照；第86轮仅前端改动）；前端 133 个文件通过（`status_ticker_modal` 31 断言；4 个并跑时序受扰用例单独复跑均 0 失败） | 2026-12-18 |
+| 最近一次全量测试 | Python `2234 passed / 1 skipped`（第88轮新增 2 项回归：`test_force_refresh_not_swallowed_when_worker_busy` / `test_cold_kick_not_swallowed_when_worker_busy`，钉死 worker 忙时 `next_at=0` 不被去重吞请求；第87轮 1 项、第86轮仅前端改动）；前端 133 个文件通过（`status_ticker_modal` 31 断言；4 个并跑时序受扰用例单独复跑均 0 失败）；`pyflakes` / `ruff` 全绿 | 2026-12-18 |
 | 最近一次静态检查 | `pyflakes backend core tools tests` 退出码 0；`ruff check .` 全绿；build/release 两份 YAML 可正常解析 | 2026-12-18 |
 | CI 状态 | ✅ 无遗留异常：第76轮提交 `577702c` 触发 build run `601`（`50220356499`）全绿——「测试（Python 3.11 + 前端 jsdom）」「打包（Windows x64）」两个 job 均 success；此前 `fbe55b4`→run `600`/release `120`、`fa7778b`→run `599`、`d00443a`→run `598`、`a86c1d7`→run `597` 全绿。本行随第76轮文档提交单独记录，该 docs-only 提交触发的 run 不再回溯登记（代码未变）。历史失败 run `49980735759`(release) 为 `test_auto_report_once_per_run` 竞态已修复；`49970265691` 为历史前端用例失败，当前 HEAD 不复现；更早的 cancelled 均为 concurrency 取代（非失败） | 2026-12-18 |
 ---
@@ -130,6 +130,7 @@
 | 第85轮 设备卡指标定时刷新 + 概览联动 + 目录模块精简（UX-085） | 1 | 下表 |
 | 第86轮 移除顶部状态胶囊 + 日志条固定单行收窄（UX-086） | 1 | 下表 |
 | 第87轮 设备卡指标采样 subprocess 属性修复（RUNTIME-087） | 1 | 下表 |
+| 第88轮 手动刷新指标被 worker 去重吞请求修复（RUNTIME-088） | 1 | 下表 |
 
 ### 第74轮 安全复审（AUD-074）
 
@@ -203,6 +204,12 @@
 |----|------|------|------|----------|
 | RUNTIME-087-01 | 高 | ✅ 已修复（87轮） | `backend/controllers/devmetrics.py`、`tests/test_backend_devmetrics.py` | 用户反馈第 85 轮后左侧设备小卡 CPU / 内存仍一直显示 `--`。根因：`_read_dev_snapshot()` 误用 `self.subprocess.run(...)`，但 `WebApi` 实例没有 `subprocess` 属性，每次采样抛 `AttributeError` 后被外层 `except Exception` 当超时静默吞掉返回 `None`，`device_metrics` 事件永不发出；此前单测因假件手写 `api.subprocess` 掩盖了该问题。修复：改为导入并调用模块级 `subprocess.run`（与 `deviceinfo.py` 等控制器一致）；测试改用模块级替身，并新增回归用例断言无实例属性时 `_read_dev_snapshot` 仍返回有效快照 |
 
+### 第88轮 手动刷新设备卡指标被同名 worker 去重吞请求（RUNTIME-088）
+
+| ID | 级别 | 状态 | 位置 | 问题摘要 |
+|----|------|------|------|----------|
+| RUNTIME-088-01 | 中 | ✅ 已修复（88轮） | `backend/controllers/devmetrics.py`、`tests/test_backend_devmetrics.py` | 第 85 轮「概览刷新联动小卡」的 `refresh_device_metrics()` → `_kick_dev_metrics(force=True)` 与自动采样共用命名 worker `dev_metrics`。当自动 worker 仍在运行时，`Workers.spawn` 按设计去重、本次手动请求只落进 pending 不被执行；而 `_kick_dev_metrics` 又把目标 `next_at` 无条件写成 `now+60s` 冷却占位，下一轮 5s 轮询被挡住——用户点刷新后指标最长 60s 不更新。修复：写占位前探测 `workers.is_running("dev_metrics")`，worker 忙则保持 `next_at=0`，让下轮重新 kick 补采 pending。新增 2 项回归用例（带 `is_running` 替身复现真实去重路径，修复前均失败）。与第 87 轮 subprocess 属性缺陷并存、互不相同 |
+
 ---
 
 ## 四、待办清单（下一轮目标）
@@ -264,6 +271,7 @@
 | 2026-12-18 | 85（设备卡指标定时刷新 + 概览联动 + 移除文件/Logcat 保存目录模块）| ①`DeviceMetricsMixin` 恢复低频周期：稳定 20s 首采、成功后每 10s 刷新、失败 60s 退避重试、重连重置，保持 `adb_io_lock` 与命名 worker；②新增 `refresh_device_metrics(serial)` 强制单台采样（离线拒绝，前端检查 ok 提示），概览刷新按钮先等 `device_overview` 释放锁再触发，通过 `device_metrics` 事件同步更新上方设备卡；③文件页与 Logcat 页移除重复「保存目录」模块，保留工具 / 设置-配置两入口镜像与 Logcat 缓冲区行；相关用例同步更新。新增 3 后端用例 + 2 条概览联动断言。 | 本轮提交 |
 | 2026-12-18 | 86（移除顶部「已就绪」胶囊 + 日志跑马灯改固定单行最近一条并收窄）| ①删除 `#pill`、`.pill` 样式与 `setPill` 调用，启动反馈统一走 `pushStatus`；②`#status-ticker` 删除复制轨道/滚动动画/多条拼接，固定显示 #status 最后一行，超长省略号；③宽度 `clamp(180px,30vw,420px)`→`clamp(120px,18vw,260px)`，窄窗 `clamp(96px,16vw,180px)`；同步更新启动等待用例与 `status_ticker_modal` 31 断言。 | 本轮提交 |
 | 2026-12-18 | 87（设备卡 CPU / 内存 / 温度始终为 `--` 的根因修复）| 根因：`DeviceMetricsMixin._read_dev_snapshot()` 用 `self.subprocess.run(...)`，但 `WebApi` 无 `subprocess` 实例属性，每次采样抛 `AttributeError` 被 `except Exception` 静默吞成 `None`，`device_metrics` 永不广播；单测假件手写了 `api.subprocess` 掩盖问题。改为调用模块级 `subprocess.run`；测试改用模块级替身并新增无实例属性回归用例。 | 本轮提交 |
+| 2026-12-18 | 88（主动审查：手动刷新指标被 worker 去重吞请求修复）| 定位 `refresh_device_metrics()` 与自动采样共用命名 worker `dev_metrics`：自动 worker 未结束时 `spawn` 被去重，手动请求只进 pending 不执行，且 `next_at` 被写成 60s 冷却挡住下一轮轮询——指标最长 60s 不更新。`_kick_dev_metrics` 写占位前探测 `is_running("dev_metrics")`，worker 忙则保持 `next_at=0` 让下轮补采；新增 2 项回归用例复现真实去重路径（修复前均失败）。全量 Python 2234 passed / 1 skipped | 本轮提交 |
 
 > 第 1–55 轮的更新日志已归档到 `docs/archive/AUDIT_CHECKLIST-rounds-01-56.md` §二。
 
