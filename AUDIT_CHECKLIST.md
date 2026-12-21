@@ -305,7 +305,7 @@
 
 | 2026-12-21 | 91（启动器三级自救：缓存不可用绝不抛错给用户）| 用户在带联软 EDR 的机器运行原生启动器主包，`%LOCALAPPDATA%` 与 `%TEMP%` 两级缓存全被拦，弹窗「缓存目录不可用」且无任何失败原因日志。修复：解压位置扩为三级自救链（默认缓存 → 临时目录 → 程序所在目录，任何一级成功即用）；C 启动器原子改名被拒时降级为直接解压到目标目录；每步失败带系统错误码落 `launcher.log`；弹窗文案指明已尝试位置并指向日志；Python 侧同步三级链并修复降级后 `cleanup_old` 仍清默认根的不一致。新增 2 项端到端回归。全量 2248 passed / 1 skipped | 本轮提交；CI 复核 build run 50754795147 两 job 全绿无失败步骤：主包 `v2026.1221.0714_win64.zip`（14.7 MB）与回退包 `_win64_fallback.zip`（14.6 MB）均按预期产出 |
 
-| 2026-12-21 | 92（启动失败根因闭环：载荷条目全部 ASCII 化）| 第 91 轮日志暴露真根因：三处缓存位置全在同一文件同一错误码上失败——中文文件名以 UTF-8 传给 ANSI 代码页文件 API，Win32 1113（ERROR_NO_UNICODE_TRANSLATION），**不是 EDR 拦截**。修复分三步：①`build.py` 加 `PAYLOAD_EXE_NAME`，内层主程序条目改写为 ASCII 名、清单同步（对外 exe 名不变）；②发布包实物解析验证逮到第二个中文名条目 `_internal/使用说明.txt`，源文件重命名 `USER_MANUAL.txt` 并同步读取路径；③其余非 ASCII 条目升级为构建期硬失败。新增 2 项回归用例。全量 2251 passed / 1 skipped | 本轮提交；发布包实物验证：v2026.1221.0857 载荷主程序已 ASCII 化但仍有 `_internal/使用说明.txt`（触发②），修复后此条目消失 |
+| 2026-12-21 | 92（启动失败根因闭环：载荷条目全部 ASCII 化）| 第 91 轮日志暴露真根因：三处缓存位置全在同一文件同一错误码上失败——中文文件名以 UTF-8 传给 ANSI 代码页文件 API，Win32 1113（ERROR_NO_UNICODE_TRANSLATION），**不是 EDR 拦截**。修复分三步：①`build.py` 加 `PAYLOAD_EXE_NAME`，内层主程序条目改写为 ASCII 名、清单同步（对外 exe 名不变）；②发布包实物解析验证逮到第二个中文名条目 `_internal/使用说明.txt`，源文件重命名 `USER_MANUAL.txt` 并同步读取路径；③其余非 ASCII 条目升级为构建期硬失败。新增 2 项回归用例。全量 2251 passed / 1 skipped | 本轮提交（含第92轮补 `2f4cd5d`）；CI 全绿，发布包实物验证：`v2026.1221.0923_win64.zip` 载荷 116 条目全部 ASCII、内层主程序 `ADBDeviceCommander.exe`、说明文件 `_internal/USER_MANUAL.txt`，无任何非 ASCII 条目 |
 
 > 第 1–55 轮的更新日志已归档到
 > 第 1–55 轮的更新日志已归档到 `docs/archive/AUDIT_CHECKLIST-rounds-01-56.md` §二。
