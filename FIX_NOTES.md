@@ -1526,3 +1526,13 @@ device_service / settings / uielements / screen_service / deviceinfo / app.js �
 - `tests/test_native_launcher.py` 新增 11 项；`test_launcher.py` / `test_build.py` 的相关断言
   更新为原生模式语义（旧 `--py-launcher` 断言保留）。受影响测试 89 passed。
 - 全量与静态检查结果见 `AUDIT_CHECKLIST.md`「进度总览」行与 CI 记录。
+
+### 六、CI 首次失败与修复（MSVC 兼容性）
+
+run 617 的 Windows job 在「编译原生启动器（MSVC x64）」步骤链接失败，暴露 4 个 gcc 环境
+测不出的 MSVC 兼容问题：① `S_ISREG` / `S_ISDIR` —— MSVC CRT 不提供这两个 POSIX 宏，
+按其 `_stat` 常量补定义；② `getpid` —— MSVC 用 `_getpid`（`<process.h>`），宏映射；
+③ `WinMain` —— windowed 子系统（`/SUBSYSTEM:WINDOWS`）入口是 WinMain 而非 main，
+补 WinMain 桥接转调 main（用 MSVC 的全局 `__argc` / `__argv` 取参数）；④ 顺带把错误弹窗
+从 `MessageBoxA` 改为 `MessageBoxW` + UTF-8→UTF-16 转换，避免中文乱码。CMake 配置与
+miniz.c 编译本身都成功，只是链接阶段缺这 4 个符号。修复提交 `30a541a`，build run `618` 两个 job 均 success、无失败步骤，已复核全绿。

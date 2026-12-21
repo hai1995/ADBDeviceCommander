@@ -37,7 +37,7 @@
 | 待审查 / 部分审查模块 | 无 | — |
 | 最近一次全量测试 | Python `2244 passed / 1 skipped`（第89轮新增 `tests/test_native_launcher.py` 11 项：gcc 端到端覆盖原生启动器首次解压 / 缓存命中抹载荷仍能启动 / 版本切换 / 参数与退出码透传 / 防 zip slip / 缓存设置；另更新 `test_launcher.py` / `test_build.py` 相关断言；1 个并跑时序受扰用例 `test_device_info_returns_busy_when_adb_io_lock_held` 单独复跑与整文件复跑均 0 失败）；前端 133 个文件通过（本轮未改前端）；`pyflakes` / `ruff` 全绿 | 2026-12-21 |
 | 最近一次静态检查 | `pyflakes backend core tools tests` 退出码 0；`ruff check .` 全绿；build/release 两份 YAML 可正常解析 | 2026-12-18 |
-| CI 状态 | ✅ 无遗留异常：第88轮提交 `27642fc` 触发 build run `615`（`50707634438`）全绿——「测试（Python 3.11 + 前端 jsdom）」「打包（Windows x64）」两个 job 均 success、无失败步骤；此前 `1b2f56a`→run `614`、`fbe55b4`→run `600`/release `120`、`fa7778b`→run `599`、`d00443a`→run `598`、`a86c1d7`→run `597` 全绿。本审查周期先同步远端第 77–87 轮 14 个提交（run 608 的失败已由 `776584c` 修复转绿，其余 cancelled 均为 concurrency 取代、非失败），再于其之上修复第88轮缺陷。本行随第88轮文档提交单独记录，该 docs-only 提交触发的 run 不再回溯登记（代码未变）。历史失败 run `49980735759`(release) 为 `test_auto_report_once_per_run` 竞态已修复；`49970265691` 为历史前端用例失败，当前 HEAD 不复现 | 2026-12-18 |
+| CI 状态 | ✅ 无遗留异常：第89轮「启动器换成 C 原生程序」——提交 `dfabf77` 的 build run `617` 首次失败（Windows job「编译原生启动器（MSVC x64）」链接缺 4 个符号：`S_ISREG`/`S_ISDIR`、MSVC 用 `_getpid`、`/SUBSYSTEM:WINDOWS` 需 WinMain 入口、中文弹窗需 MessageBoxW——gcc 环境测不出）；修复提交 `30a541a` 补齐 MSVC 兼容性后，build run `618` 全绿——「测试（Python 3.11 + 前端 jsdom）」「打包（Windows x64）」两个 job 均 success、无失败步骤。此前 `f7b3bc4`→run `616`/release `123`、`27642fc`→run `615`、`1b2f56a`→run `614` 全绿。本行随文档提交单独记录，其触发的 run 不再回溯登记（代码未变）。历史失败 run 中：`49980735759`(release) 为 `test_auto_report_once_per_run` 竞态已修复；`49970265691` 为历史前端用例失败当前不复现；`617` 为本轮 MSVC 兼容问题已修复；更早 cancelled 均为 concurrency 取代（非失败） | 2026-12-21 |
 ---
 
 ## 二、模块审查矩阵
