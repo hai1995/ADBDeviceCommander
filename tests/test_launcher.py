@@ -351,3 +351,18 @@ def test_make_payload_zip_renames_inner_exe_to_ascii(tmp_path):
     assert (build.APP_NAME + ".exe") not in names          # 中文名条目不复存在
     assert all(n.isascii() for n in names)                 # 整包无任何非 ASCII 名
     assert manifest["exe"] == build.PAYLOAD_EXE_NAME       # 清单指向 ASCII 名
+
+
+def test_make_payload_zip_rejects_non_ascii_entry(tmp_path):
+    """载荷里除主程序外再冒出任何非 ASCII 文件名都必须让构建失败：
+    现场已证明中文名条目在中文 Windows 上 1113 解压失败、整个程序起不来。"""
+    import build
+
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    (app_dir / (build.APP_NAME + ".exe")).write_bytes(b"MZfake")
+    (app_dir / "使用说明.txt").write_text("说明", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="非 ASCII 文件名"):
+        build.make_payload_zip(app_dir, tmp_path / "payload.zip",
+                               "2026.1221.1000", build.APP_NAME + ".exe")

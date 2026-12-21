@@ -1,10 +1,11 @@
 # 修复说明
 
-- **启动失败根因闭环：载荷内层 exe 改 ASCII 名（最新一轮，第 92 轮，用户反馈）**：
+- **启动失败根因闭环：载荷条目全部 ASCII 化（最新一轮，第 92 轮，用户反馈）**：
   第 91 轮三级自救版把真正根因暴露了出来——`launcher.log` 显示三处缓存位置全挂在
-  **同一个条目**上：中文文件名「ADB设备指令台.exe」以 UTF-8 传给 ANSI 代码页的文件
-  API，Win32 错误 1113（ERROR_NO_UNICODE_TRANSLATION）。**不是 EDR 拦截**。载荷内层
-  主程序统一改写为 ASCII 名 `ADBDeviceCommander.exe`（对外 exe 名不变），详见正文。
+  **同一个条目**上：中文文件名以 UTF-8 传给 ANSI 代码页的文件 API，Win32 错误 1113
+  （ERROR_NO_UNICODE_TRANSLATION）。**不是 EDR 拦截**。修复：载荷内层主程序改写为
+  ASCII 名、随包的「使用说明.txt」源文件重命名为 `USER_MANUAL.txt`（运行时读取同步），
+  并把「载荷含任何非 ASCII 条目」升级为构建期硬失败；对发布包实物解析验证通过，详见正文。
 
 - **启动器三级自救：缓存目录不可用时绝不抛错给用户（第 91 轮，用户反馈）**：
   用户在带联软 EDR 的机器上运行原生启动器主包，弹窗「启动失败：运行环境解压失败，缓存
@@ -1689,18 +1690,29 @@ exe 名是 UTF-8 字节；而 miniz/CRT 在中文 Windows 上用 ANSI（GBK）�
 - **EDR 从未拦截任何东西**——前两轮的「缓存目录不可写」全是这同一个 bug 的误标；
 - 原生启动器方案本身没有问题，只是被中文名绊住。
 
-### 二、修复
+### 二、修复（比初版多两步：验证逮到了漏网条目）
 
-`build.py` 新增 `PAYLOAD_EXE_NAME = "ADBDeviceCommander.exe"`：`make_payload_zip`
-把内层主程序条目一律改写为该 ASCII 名，清单 `payload.json` 的 `exe` 字段同步；
-启动器（C 与 Python）清单/标记里的 exe 名是动态读取的，零改动。**对外 exe 名仍是
-「ADB设备指令台.exe」，用户不可感知**（改的只是缓存目录里的内部名）。其余载荷条目
-若出现非 ASCII 名则打印警告暴露（PyInstaller 产物均为 ASCII，目前唯一中文名就是主程序）。
+1. `build.py` 新增 `PAYLOAD_EXE_NAME = "ADBDeviceCommander.exe"`：`make_payload_zip`
+   把内层主程序条目一律改写为该 ASCII 名，清单 `payload.json` 的 `exe` 字段同步；
+   启动器（C 与 Python）清单/标记里的 exe 名是动态读取的，零改动。**对外 exe 名仍是
+   「ADB设备指令台.exe」，用户不可感知**。
+2. **下载发布包实物解析验证**时逮到第二个中文名条目：`_internal/使用说明.txt`
+   （经 `--add-data` 打进载荷，运行时 `resource_path("使用说明.txt")` 读取）——
+   只改主程序名的话，现场仍会在这条上 1113 失败。故把源文件
+   `使用说明.txt` 重命名为 `USER_MANUAL.txt`（`git mv`），`BUNDLED_DATA` 与
+   `backend/controllers/base.py get_manual()` 的 `resource_path` 同步更新。
+3. 「载荷含其余非 ASCII 条目」从警告升级为**构建期硬失败**（RuntimeError）：
+   现场已证明 1113 会让程序彻底起不来，宁可构建报错也不发坏包。
 
 ### 三、验证
 
-- 新增 `test_make_payload_zip_renames_inner_exe_to_ascii`：载荷内层 exe 改写为
-  `ADBDeviceCommander.exe`、中文名条目消失、整包无任何非 ASCII 名、清单指向 ASCII 名。
-- 全量 `pytest`：`2249 passed / 1 skipped`（较上轮 +1）。`pyflakes` / `ruff` 改动文件全绿。
-- 现场预期：三处缓存位置任一（首选 `%LOCALAPPDATA%`）解压成功 → 二次启动走缓存，
-  省约 1.6s；`launcher.log` 如仍有失败将带错误码精确定位。
+- **发布包实物验证**：下载 CI 产物 `v2026.1221.0857_win64.zip`，解析启动器 footer 与
+  尾部载荷：内层主程序已是 `ADBDeviceCommander.exe`，但 `_internal/使用说明.txt`
+  仍为中文名（触发第 2 步修复）；修复后此条目不存在。
+- 新增 2 项回归：`test_make_payload_zip_renames_inner_exe_to_ascii`（主程序改 ASCII 名、
+  清单同步、整包无非 ASCII 名）、`test_make_payload_zip_rejects_non_ascii_entry`
+  （非 ASCII 条目让构建失败）。
+- 全量 `pytest`：`2251 passed / 1 skipped`（较第 91 轮 +3；1 个并跑时序受扰用例单独
+  复跑通过）。`pyflakes` / `ruff` 改动文件全绿（test_build.py 的 UP031 为基线遗留）。
+- 现场预期：`%LOCALAPPDATA%` 缓存解压成功 → 二次启动走缓存，省约 1.6s；
+  `launcher.log` 如仍有失败将带错误码精确定位。

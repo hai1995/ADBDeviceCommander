@@ -932,11 +932,12 @@ class WebApiBase:
         """读使用说明文本（README 风格、随 exe 内置副本，不再以独立文件随包分发）。
 
         关于页的「使用说明」子 tab 直接渲染这里返回的内容，避免再维护一份
-        与仓库 使用说明.txt 脱节的硬编码文案。路径优先 exe 同目录那份、
-        否则回退到 PyInstaller 解包副本（resource_path 统一处理）。
+        与仓库 USER_MANUAL.txt（原使用说明.txt，第 92 轮改 ASCII 名：载荷会被
+        C 启动器以 ANSI 代码页 API 解压，中文名会 1113 失败）脱节的硬编码文案。
+        路径优先 exe 同目录那份、否则回退到 PyInstaller 解包副本。
         """
         try:
-            path = resource_path("使用说明.txt")
+            path = resource_path("USER_MANUAL.txt")
             text = Path(path).read_text(encoding="utf-8", errors="replace")
         except Exception as ex:  # 兜底给前端一个可读错误，不抛异常卡住桥接  # noqa: BLE001
             return {"ok": False, "reason": f"使用说明读取失败：{ex}"}

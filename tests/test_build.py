@@ -680,7 +680,7 @@ def test_personal_data_and_assets_are_not_bundled():
 
 def test_main_publishes_only_exe(monkeypatch, tmp_path):
     """主流程：产物目录只含 exe 本体；不自带 config.json /
-    commands.json / assets / 使用说明.txt（使用说明已移入程序内关于页；前者是
+    commands.json / assets / 使用说明文本（已移入程序内关于页；前者是
     用户使用后才产生的个人数据 / 非必需资源，随版本分发会覆盖用户已有的命令库
     与设置，或白胖包体）。"""
     exe_name = build.APP_NAME + (".exe" if os.name == "nt" else "")
@@ -697,7 +697,7 @@ def test_main_publishes_only_exe(monkeypatch, tmp_path):
     assert rc == 0
     dist = tmp_path / "dist"
     assert (dist / exe_name).exists(), "exe 必须存在"
-    assert not (dist / "使用说明.txt").exists(), "使用说明已移入程序内，不再随包分发"
+    assert not (dist / "USER_MANUAL.txt").exists(), "使用说明已移入程序内，不再随包分发"
     # 刻意不随版本分发：避免覆盖用户已有的个人数据
     assert not (dist / "config.json").exists(), "config.json 不应随版本分发"
     assert not (dist / "commands.json").exists(), "commands.json 不应随版本分发"
@@ -755,12 +755,12 @@ def test_win_package_contains_only_exe(tmp_path):
     names = zipfile.ZipFile(zp).namelist()
     top = zp.stem + "/"
     assert top + (build.APP_NAME + (".exe" if os.name == "nt" else "")) in names
-    # 分发件只含 exe 本体；commands.json / config.json / assets / 使用说明.txt
+    # 分发件只含 exe 本体；commands.json / config.json / assets / 使用说明文本
     # 都不应进包（使用说明已移入程序内；其余是用户个人数据 / 非必需资源，
     # 随版本分发会覆盖同事已有的设置），逐个盯着
     for rel in build.SIDE_FILES:
         assert top + rel in names, "%s 应在分发件里" % rel
-    assert top + "使用说明.txt" not in names, "使用说明已移入程序内，不再随包分发"
+    assert top + "USER_MANUAL.txt" not in names, "使用说明已移入程序内，不再随包分发"
     assert top + "config.json" not in names, "个人配置不进分发件"
     assert top + "assets/app.ico" not in names, "assets 不再随版本分发"
 

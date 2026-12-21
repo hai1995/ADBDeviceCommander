@@ -122,8 +122,10 @@ APP_NAME = "ADB设备指令台"
 
 # 打进 exe 内部的数据文件：(源路径, 包内目标目录)，PyInstaller --add-data 语法。
 # frontend 必须进包：否则打包后 resource_path() 找不到 index.html，窗口会空白。
+# ⚠️ 源文件名必须 ASCII（第 92 轮）：载荷会被 C 启动器在中文 Windows 上以
+# ANSI 代码页 API 解压，UTF-8 中文名会以 Win32 1113 解压失败——文件名别用中文。
 BUNDLED_DATA = [
-    ("使用说明.txt", "."),
+    ("USER_MANUAL.txt", "."),
     ("frontend", "frontend"),
 ]
 
@@ -531,9 +533,11 @@ def make_payload_zip(app_dir: Path, dest: Path, version: str, exe_name: str) -> 
                 if arcname == exe_name:
                     arcname = PAYLOAD_EXE_NAME
                 elif not arcname.isascii():
-                    # 其余条目出现中文名同样会 1113：这里必须暴露出来
-                    print(f"[警告] 载荷含非 ASCII 文件名，在 ANSI 代码页机器上会解压失败：{arcname}",
-                          file=sys.stderr)
+                    # 其余条目出现中文名同样会 1113、让整个程序起不来：
+                    # 构建期直接失败（改源文件名为 ASCII），绝不发出坏包。
+                    raise RuntimeError(
+                        "载荷含非 ASCII 文件名「{}」，在中文 Windows 上会解压失败"
+                        "（Win32 1113）。请把该文件改名为 ASCII 后重试。".format(arcname))
                 zf.write(p, arcname)
                 count += 1
                 total += p.stat().st_size

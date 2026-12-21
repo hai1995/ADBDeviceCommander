@@ -749,7 +749,7 @@ def test_get_manual_returns_bundled_text():
     api = _make_api()
     res = api.get_manual()
     assert res["ok"] is True
-    # 仓库根的 使用说明.txt 被打进 exe 内部，内容应非空且含标题字样
+    # 仓库根的 USER_MANUAL.txt（原使用说明.txt，第92轮改 ASCII 名）被打进 exe 内部
     assert res["text"].strip()
     assert "使用说明" in res["text"]
 
