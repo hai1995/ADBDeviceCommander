@@ -33,6 +33,15 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <direct.h>
+#include <process.h>                       /* _getpid */
+#define getpid _getpid                     /* MSVC 没有 POSIX getpid */
+/* MSVC 的 CRT 不提供 S_ISREG / S_ISDIR 宏，按其 _stat 常量补齐（gcc 原生就有）。 */
+#ifndef S_ISREG
+#define S_ISREG(m) (((m) & _S_IFMT) == _S_IFREG)
+#endif
+#ifndef S_ISDIR
+#define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
+#endif
 #define PATH_SEP '\\'
 #define DIR_SEP_STR "\\"
 #else
@@ -116,7 +125,16 @@ static void log_line(const char *msg) {
 static void fail_dialog(const char *msg) {
     log_line(msg);
 #ifdef _WIN32
-    MessageBoxA(NULL, msg, "ADB 设备指令台", MB_ICONERROR);
+    /* 消息是 UTF-8 中文：先转 UTF-16 再走 MessageBoxW，否则 ANSI 版会显示乱码。 */
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, msg, -1, NULL, 0);
+    if (wlen > 0) {
+        wchar_t *wide = (wchar_t *)malloc((size_t)wlen * sizeof(wchar_t));
+        if (wide) {
+            MultiByteToWideChar(CP_UTF8, 0, msg, -1, wide, wlen);
+            MessageBoxW(NULL, wide, L"ADB 设备指令台", MB_ICONERROR);
+            free(wide);
+        }
+    }
 #else
     fprintf(stderr, "[启动失败] %s\n", msg);
 #endif
@@ -656,3 +674,16 @@ int main(int argc, char **argv) {
     log_line(msg);
     return code;
 }
+
+#ifdef _WIN32
+/* windowed 子系统（/SUBSYSTEM:WINDOWS）的入口是 WinMain，不是 main。
+ * 这里把 WinMain 桥接到上面的 main：用 MSVC 提供的全局 __argc / __argv 拿到
+ * 命令行（含 exe 自己），语义与 console 版的 main(int argc, char** argv) 一致。
+ * 不接收 WinMain 的 hInstance 等参数——本程序是纯启动器，用不到。 */
+#include <stdlib.h>                         /* __argc / __argv */
+int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
+                   LPSTR lpCmdLine, int nCmdShow) {
+    (void)hInstance; (void)hPrevInstance; (void)lpCmdLine; (void)nCmdShow;
+    return main(__argc, __argv);
+}
+#endif
