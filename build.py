@@ -442,6 +442,8 @@ def launcher_pyinstaller_args(args) -> list:
 # ---------------------------------------------------------------------------
 NATIVE_LAUNCHER_SRC = ROOT / "native" / "launcher"
 NATIVE_LAUNCHER_EXE = APP_NAME + (".exe" if os.name == "nt" else "")
+# 载荷内层主程序统一用 ASCII 名（对外 exe 名不变；原因见 make_payload_zip docstring）
+PAYLOAD_EXE_NAME = "ADBDeviceCommander" + (".exe" if os.name == "nt" else "")
 
 
 def native_launcher_cmake_dir(work_dir) -> Path:
@@ -501,13 +503,21 @@ def build_native_launcher_exe(args, payload_zip: Path, version: str):
 
 
 def make_payload_zip(app_dir: Path, dest: Path, version: str, exe_name: str) -> Path:
-    """把 onedir 产物压成载荷 zip（根目录放清单 + 主程序 + _internal/）。"""
+    """把 onedir 产物压成载荷 zip（根目录放清单 + 主程序 + _internal/）。
+
+    主程序条目一律改写为 ASCII 名 PAYLOAD_EXE_NAME：C 启动器在中文 Windows
+    上用 ANSI 代码页调文件 API，UTF-8 的「ADB设备指令台.exe」会以 Win32
+    错误 1113（ERROR_NO_UNICODE_TRANSLATION）解压失败——第 91 轮现场三处
+    缓存位置全挂在这一个中文名条目上。缓存内的名字用户看不见；对外 exe 名
+    仍叫「ADB设备指令台.exe」不变。启动器清单/标记里的 exe 名是动态读的，
+    不受影响。
+    """
     import json
     import time as _time
     dest.parent.mkdir(parents=True, exist_ok=True)
     count = 0
     total = 0
-    manifest = {"version": version, "exe": exe_name,
+    manifest = {"version": version, "exe": PAYLOAD_EXE_NAME,
                 "built_at": int(_time.time())}
     with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         zf.writestr("payload.json", json.dumps(manifest, ensure_ascii=False))
@@ -517,7 +527,14 @@ def make_payload_zip(app_dir: Path, dest: Path, version: str, exe_name: str) -> 
                 p = Path(dirpath) / fn
                 if not p.is_file():
                     continue
-                zf.write(p, p.relative_to(app_dir).as_posix())
+                arcname = p.relative_to(app_dir).as_posix()
+                if arcname == exe_name:
+                    arcname = PAYLOAD_EXE_NAME
+                elif not arcname.isascii():
+                    # 其余条目出现中文名同样会 1113：这里必须暴露出来
+                    print(f"[警告] 载荷含非 ASCII 文件名，在 ANSI 代码页机器上会解压失败：{arcname}",
+                          file=sys.stderr)
+                zf.write(p, arcname)
                 count += 1
                 total += p.stat().st_size
     print(f"运行时载荷：{dest}（{count:d} 个文件，原始 {total / 1024 / 1024:.1f} MB，"

@@ -326,3 +326,28 @@ def test_main_self_heals_to_program_dir_when_cache_and_temp_blocked(tmp_path, mo
     assert inner.parent.parent == dist / "runtime"      # 自救落点：程序所在目录
     log = (dist / "launcher.log").read_text(encoding="utf-8")
     assert "退回程序所在目录" in log                     # 降级过程留下取证日志
+
+
+def test_make_payload_zip_renames_inner_exe_to_ascii(tmp_path):
+    """第 92 轮：中文 Windows 的 ANSI 代码页文件 API 解压不了 UTF-8 中文名
+    （Win32 1113），载荷内层主程序必须一律改写为 ASCII 名。
+
+    现场：三处缓存位置全挂在唯一的中文名条目「ADB设备指令台.exe」上，
+    目录创建都成功、唯独这个文件解压失败。对外 exe 名不受影响。
+    """
+    import build
+
+    app_dir = tmp_path / "app"
+    (app_dir / "_internal").mkdir(parents=True)
+    (app_dir / (build.APP_NAME + ".exe")).write_bytes(b"MZfake-inner")
+    (app_dir / "_internal" / "base.zip").write_bytes(b"x" * 100)
+
+    out = build.make_payload_zip(app_dir, tmp_path / "payload.zip",
+                                 "2026.1221.1000", build.APP_NAME + ".exe")
+    with zipfile.ZipFile(out) as zf:
+        names = zf.namelist()
+        manifest = json.loads(zf.read(launcher.MANIFEST_NAME).decode("utf-8"))
+    assert build.PAYLOAD_EXE_NAME in names                 # 内层主程序已改 ASCII 名
+    assert (build.APP_NAME + ".exe") not in names          # 中文名条目不复存在
+    assert all(n.isascii() for n in names)                 # 整包无任何非 ASCII 名
+    assert manifest["exe"] == build.PAYLOAD_EXE_NAME       # 清单指向 ASCII 名

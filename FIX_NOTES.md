@@ -1,6 +1,12 @@
 # 修复说明
 
-- **启动器三级自救：缓存目录不可用时绝不抛错给用户（最新一轮，第 91 轮，用户反馈）**：
+- **启动失败根因闭环：载荷内层 exe 改 ASCII 名（最新一轮，第 92 轮，用户反馈）**：
+  第 91 轮三级自救版把真正根因暴露了出来——`launcher.log` 显示三处缓存位置全挂在
+  **同一个条目**上：中文文件名「ADB设备指令台.exe」以 UTF-8 传给 ANSI 代码页的文件
+  API，Win32 错误 1113（ERROR_NO_UNICODE_TRANSLATION）。**不是 EDR 拦截**。载荷内层
+  主程序统一改写为 ASCII 名 `ADBDeviceCommander.exe`（对外 exe 名不变），详见正文。
+
+- **启动器三级自救：缓存目录不可用时绝不抛错给用户（第 91 轮，用户反馈）**：
   用户在带联软 EDR 的机器上运行原生启动器主包，弹窗「启动失败：运行环境解压失败，缓存
   目录不可用」。`launcher.log` 显示 `%LOCALAPPDATA%` 与 `%TEMP%` 两级缓存全被拦，且失败
   无任何原因记录。本轮改为三级自救链（缓存目录 → 临时目录 → 程序所在目录）+ 每步失败落
@@ -1662,3 +1668,39 @@ onefile 构建覆盖 `dist/` 里的 exe 不影响已生成的 zip；源码 zip �
   正常拉起、`launcher.log` 留有「退回程序所在目录」取证行。
 - 全量 `pytest`：`2248 passed / 1 skipped`（较上轮 +2）。`pyflakes` 全绿；`ruff` 对改动
   文件无新增告警（既有 4 处为基线遗留）。
+
+---
+
+## 第 92 轮：启动失败根因闭环——载荷内层 exe 改 ASCII 名（用户反馈 · 2026-12-21）
+
+### 一、根因（第 91 轮三级自救版暴露）
+
+用户在联软 EDR 机器（中文 Windows）复测第 91 轮版（version=2026.1221.0812），
+`launcher.log` 三个位置在同一文件、同一错误码上失败：
+
+> 解压文件失败（err=1113）：`<缓存>\runtime\.staging-*\ADB设备指令台.exe`
+
+**Win32 1113 = ERROR_NO_UNICODE_TRANSLATION**（"No mapping for the Unicode character
+exists in the target multi-byte code page"）：C 启动器以 `/utf-8` 编译，载荷清单与内层
+exe 名是 UTF-8 字节；而 miniz/CRT 在中文 Windows 上用 ANSI（GBK）代码页调 `CreateFileA`
+/`fopen`，UTF-8 字节映射 GBK 失败。三处缓存位置的**目录都创建成功**（截图中
+`runtime\` 已出现）、唯独挂在这个**唯一的中文名条目**上。结论：
+
+- **EDR 从未拦截任何东西**——前两轮的「缓存目录不可写」全是这同一个 bug 的误标；
+- 原生启动器方案本身没有问题，只是被中文名绊住。
+
+### 二、修复
+
+`build.py` 新增 `PAYLOAD_EXE_NAME = "ADBDeviceCommander.exe"`：`make_payload_zip`
+把内层主程序条目一律改写为该 ASCII 名，清单 `payload.json` 的 `exe` 字段同步；
+启动器（C 与 Python）清单/标记里的 exe 名是动态读取的，零改动。**对外 exe 名仍是
+「ADB设备指令台.exe」，用户不可感知**（改的只是缓存目录里的内部名）。其余载荷条目
+若出现非 ASCII 名则打印警告暴露（PyInstaller 产物均为 ASCII，目前唯一中文名就是主程序）。
+
+### 三、验证
+
+- 新增 `test_make_payload_zip_renames_inner_exe_to_ascii`：载荷内层 exe 改写为
+  `ADBDeviceCommander.exe`、中文名条目消失、整包无任何非 ASCII 名、清单指向 ASCII 名。
+- 全量 `pytest`：`2249 passed / 1 skipped`（较上轮 +1）。`pyflakes` / `ruff` 改动文件全绿。
+- 现场预期：三处缓存位置任一（首选 `%LOCALAPPDATA%`）解压成功 → 二次启动走缓存，
+  省约 1.6s；`launcher.log` 如仍有失败将带错误码精确定位。
