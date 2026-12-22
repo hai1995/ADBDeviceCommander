@@ -192,6 +192,52 @@ def test_native_extracts_every_run_and_cleans_up(tmp_path):
 
 
 @gcc_required
+def test_native_never_touches_program_dir_files_or_old_versions(tmp_path):
+    """删除/写入只发生在系统临时 run 根；程序目录里的用户文件 / 旧版本原样保留。"""
+    launcher_bin = _compile_native(tmp_path)
+    exe, _foot, _payload = _make_packaged_exe(tmp_path / "dist", launcher_bin)
+    dist = tmp_path / "dist"
+    old_version = dist / "old-version"
+    old_version.mkdir()
+    (old_version / "keep.txt").write_text("old build", encoding="utf-8")
+    user_tool = dist / "user-tool.bin"
+    user_tool.write_bytes(b"USER")
+    before = sorted(p.relative_to(dist).as_posix() for p in dist.iterdir())
+
+    r = _run(exe, tmp_path / "runs", extra_env={
+        "ADCDC_TEST_DIRS": str(tmp_path / "dirs.txt"),
+        "ADCDC_TEST_OUT": str(tmp_path / "out.bin"),
+    })
+    assert r.returncode == 7
+    assert (old_version / "keep.txt").read_text(encoding="utf-8") == "old build"
+    assert user_tool.read_bytes() == b"USER"
+    assert not (dist / "runtime").exists()
+    after = sorted(p.relative_to(dist).as_posix() for p in dist.iterdir())
+    assert set(after) - set(before) <= {"launcher.log"}
+
+
+@gcc_required
+def test_native_refuses_run_root_inside_program_dir(tmp_path):
+    """即使环境变量把临时根指到程序目录内，也必须拒绝（绝不写/删用户程序目录）。"""
+    launcher_bin = _compile_native(tmp_path)
+    exe, _foot, _payload = _make_packaged_exe(tmp_path / "dist", launcher_bin)
+    dist = tmp_path / "dist"
+    old_version = dist / "old-version"
+    old_version.mkdir()
+    (old_version / "keep.txt").write_text("old build", encoding="utf-8")
+
+    r = _run(exe, dist / "runtime", extra_env={
+        "ADCDC_TEST_DIRS": str(tmp_path / "dirs.txt"),
+        "ADCDC_TEST_OUT": str(tmp_path / "out.bin"),
+    })
+    assert r.returncode == 1
+    assert not (dist / "runtime").exists()
+    assert (old_version / "keep.txt").read_text(encoding="utf-8") == "old build"
+    log = (dist / "launcher.log").read_text(encoding="utf-8", errors="replace")
+    assert "拒绝在程序所在目录内" in log
+
+
+@gcc_required
 def test_native_corrupted_payload_fails_and_cleans_partial_dir(tmp_path):
     """载荷损坏时明确失败退出 1，并清掉本次已解压的临时目录。"""
     launcher_bin = _compile_native(tmp_path)
@@ -250,7 +296,9 @@ def test_native_rejects_zip_slip(tmp_path):
                     json.dumps({"version": "2026.1218.1000", "exe": "app.sh"}))
         zf.writestr("app.sh", b"#!/bin/sh\nexit 7\n")
         zf.writestr("../escaped.txt", b"SHOULD NOT ESCAPE")
-    exe = tmp_path / "APP"
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    exe = dist / "APP"
     shutil.copy2(launcher_bin, exe)
     pylauncher.append_payload(exe, payload, "2026.1218.1000")
     run_root = tmp_path / "runs"

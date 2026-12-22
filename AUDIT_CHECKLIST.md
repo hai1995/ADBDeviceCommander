@@ -35,12 +35,12 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 97（编号口径：第 1–97 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-22 |
+| 累计审查轮次 | 98（编号口径：第 1–98 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-22 |
 | 累计修复缺陷 | 74 项 = 第 1–56 轮 44 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18）+ 第 74 轮安全复审 14 项 + 第 77 轮用户反馈 3 项 + 第 78 轮单设备侧栏 1 项 + 第 79 轮无线连接 1 项 + 第 80 轮元素审查自动刷新 1 项 + 第 81 轮单设备隐藏冗余设备选择 1 项 + 第 82 轮设备掉线根因修复 1 项 + 第 83 轮启动优化 1 项 + 第 84 轮 Monkey 设置持久化与列表自动加载 1 项 + 第 85 轮设备卡指标定时刷新与目录模块精简 1 项 + 第 86 轮顶部胶囊移除与日志条固定单行 1 项 + 第 87 轮设备卡指标采样 subprocess 属性修复 1 项 + 第 88 轮手动刷新指标被 worker 去重吞请求修复 1 项 + 第 89 轮启动器换成 C 原生程序（启动加载优化推进）1 项 + 第 90 轮 CI 主包改用原生启动器 + onefile 回退包（二次启动提速）1 项 + 第 91 轮启动器三级自救（缓存不可用绝不抛错给用户）1 项 + 第 92 轮载荷条目全部 ASCII 化（启动失败根因闭环）1 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-21 |
 | 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`、`999449b`、`bc6a115`、`90778a6`、`0dfbfc9`、`00752a6`、`c8d7282`、`a86c1d7`（详见 git log；其中 `e3cc5ce`/`a5aed26` 为 CI 自动发版提交） | 2026-12-18 |
 | 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已逐文件覆盖**；第6/7轮新增性能维度） | — |
 | 待审查 / 部分审查模块 | 无 | — |
-| 最近一次全量测试 | Python `2255 passed / 1 skipped`（第97轮原生启动器改为每次运行解压并重写 11 项端到端/静态回归；第96轮 GUI 修复与第95轮防误删回归仍在）；前端 133 个文件、0 失败（未改前端） | 2026-12-22 |
+| 最近一次全量测试 | Python `2257 passed / 1 skipped`（第98轮新增两端「程序目录用户文件/旧版本保留」「临时根重叠拒绝」回归；第97轮每次解压与第96轮 GUI 修复回归仍在）；前端 133 个文件、0 失败（未改前端） | 2026-12-22 |
 | 最近一次静态检查 | `pyflakes build.py tests/test_build.py tests/test_ci_native_gate.py` 全绿；`ruff check build.py tests/test_ci_native_gate.py` 全绿、新增测试代码全绿（`tests/test_build.py` 23 处 UP031 为基线遗留，本轮未扩大改动范围）；build/release 两份 YAML 已更新并通过 CI 闸门测试 | 2026-12-21 |
 | CI 状态 | ✅ 无遗留异常：第89轮「启动器换成 C 原生程序」——提交 `dfabf77` 的 build run `617` 首次失败（Windows job「编译原生启动器（MSVC x64）」链接缺 4 个符号：`S_ISREG`/`S_ISDIR`、MSVC 用 `_getpid`、`/SUBSYSTEM:WINDOWS` 需 WinMain 入口、中文弹窗需 MessageBoxW——gcc 环境测不出）；修复提交 `30a541a` 补齐 MSVC 兼容性后，build run `618` 全绿——「测试（Python 3.11 + 前端 jsdom）」「打包（Windows x64）」两个 job 均 success、无失败步骤。此前 `f7b3bc4`→run `616`/release `123`、`27642fc`→run `615`、`1b2f56a`→run `614` 全绿。本行随文档提交单独记录，其触发的 run 不再回溯登记（代码未变）。历史失败 run 中：`49980735759`(release) 为 `test_auto_report_once_per_run` 竞态已修复；`49970265691` 为历史前端用例失败当前不复现；`617` 为本轮 MSVC 兼容问题已修复；更早 cancelled 均为 concurrency 取代（非失败） | 2026-12-21 |
 ---
@@ -328,3 +328,5 @@
 | 2026-12-22 | 96（单文件版内层程序秒退 code=0：GUI 线程静默异常修复 + 可诊断化）| 启动器正常解压并拉起，但内层同一秒退出 code=0。根因：`webview.start(func=_theme_window)` 在建 WinForms 表单前就并发访问 `window.native.Handle`，句柄可能创建到错误线程导致 GUI 线程异常；.NET 线程异常不走 threading.excepthook 且 windowed `sys.stderr=None`，静默以 0 退出。修复：主题上色改挂 `events.shown` 且只走纯 Win32 按 pid/标题找窗；`webview.start()` 不再传 func；新增 shown 前返回的明确报错（崩溃日志+弹窗+退出 3）；windowed stderr 落盘 `logs/gui_stderr.log`。新增 3 项回归，全量 2258 passed / 1 skipped | 本轮提交 |
 
 | 2026-12-22 | 97（单文件版放弃缓存，改为每次运行解压）| 现场仍见 AppData 缓存 staging 改名失败（err=5）→ 直接解压 → 内层秒退 code=0；按用户决定移除 `native/launcher` 的缓存/marker/staging/改名/三级回退/cleanup_old，改为每次启动在 `%TEMP%\ADBDeviceCommander\run\<version>-<8hex>` 重新解压、拉起内层后退出即删本次目录；保留删除白名单护栏（run_root 直接子目录 + `<version>-<8hex>`），无关文件与用户数据不碰；CI 继续同时产出 onedir 目录版。重写原生启动器测试 11 项，全量 2255 passed / 1 skipped | 本轮提交 |
+
+| 2026-12-22 | 98（清理范围只限系统临时目录，绝不影响用户程序目录）| 按用户要求收紧删除边界：`native/launcher` 与 `launcher.py` 统一只在 `%TEMP%\ADBDeviceCommander\run\<version>-<8hex>` 下解压并退出清理；新增路径重叠检查（临时根与程序目录重叠直接拒绝启动/清理）；Python 启动器移除缓存与 `程序目录/runtime` 回退；程序目录里的用户文件 / 旧版本只读保留。两端补回归，全量 2257 passed / 1 skipped，ruff 通过 | 本轮提交 |

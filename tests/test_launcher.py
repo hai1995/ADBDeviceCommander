@@ -1,13 +1,12 @@
 # -*- coding: utf-8 -*-
 """两段式打包的启动器测试（launcher.py + build.py 的组装部分）。
 
-覆盖用户提到的三条要求：
-  1. 首次运行解压到本地缓存，之后**不再解压**（直接复用上次的结果）；
-  2. 每次启动都要比对版本号，不一致就重新解压；
-  3. 解压过程不能留下「看起来有目录、其实缺文件」的残骸（否则每次启动都崩）。
+第 97 轮起放弃跨启动缓存：每次启动都在系统临时目录下建独立目录解压、退出即清理；
+清理只允许作用于 run 临时根下 `<version>-<8位hex>` 的直接子目录，绝不触碰用户
+放置程序的目录（里面可能有用户自己的文件 / 旧版本备份）与任何无关目录。
 
 另外守着一条容易回归的约定：用户数据目录必须跟着「分发目录」走
-（config.json / commands.json 不能落到运行时缓存里被版本切换清掉）。
+（config.json / commands.json 不能落到临时目录里被退出清理删掉）。
 """
 import json
 import shutil
@@ -83,87 +82,52 @@ def test_read_footer_rejects_tampered_size(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 首次解压 / 之后复用
+# 每次运行独立临时目录 / 退出清理 / 只删 run 根下白名单目录
 # ---------------------------------------------------------------------------
-def test_ensure_runtime_extracts_once_then_reuses(tmp_path):
+def test_make_run_dir_unique_and_named(monkeypatch, tmp_path):
+    monkeypatch.setenv(launcher.ENV_RUN_ROOT, str(tmp_path / "runs"))
+    d1 = launcher.make_run_dir("2026.1216.1000")
+    d2 = launcher.make_run_dir("2026.1216.1000")
+    assert d1.is_dir() and d2.is_dir() and d1 != d2
+    for d in (d1, d2):
+        assert d.parent == (tmp_path / "runs")
+        assert launcher._is_run_entry_name(d.name)
+        assert d.name.startswith("2026.1216.1000-")
+    launcher.cleanup_run_dir(d1)
+    assert not d1.exists()
+    assert d2.is_dir()
+
+
+def test_extract_payload_extracts_each_time(monkeypatch, tmp_path):
     exe, foot, _payload = _exe_with_payload(tmp_path)
-    root = tmp_path / "cache"
-
-    inner = launcher.ensure_runtime(exe, foot, root=root)
-    assert inner.is_file()
-    assert inner.read_bytes() == b"FAKE-APP" * 100
-    marker = json.loads((inner.parent / launcher.MARKER_NAME).read_text(encoding="utf-8"))
-    assert marker["version"] == foot["version"]
-    assert marker["sha256"] == foot["sha256"]
-    assert marker["exe"] == EXE_NAME
-
-    # 把 exe 尾部的载荷整段抹掉：若是「又解压了一次」，这里必然报错；
-    # 能正常返回同一个内层程序，说明走的是缓存命中（根本没读载荷）。
-    data = bytearray(exe.read_bytes())
-    start = foot["offset"]
-    for i in range(start, start + 64):
-        data[i] = 0
-    exe.write_bytes(bytes(data))
-    again = launcher.ensure_runtime(exe, foot, root=root)
-    assert again == inner
+    monkeypatch.setenv(launcher.ENV_RUN_ROOT, str(tmp_path / "runs"))
+    d1 = launcher.make_run_dir(foot["version"])
+    inner1 = launcher.extract_payload(exe, foot, d1)
+    assert inner1.is_file()
+    assert inner1.read_bytes() == b"FAKE-APP" * 100
+    assert inner1.parent == d1
+    assert not (d1 / ".payload.json").exists()          # 不再写缓存标记
+    d2 = launcher.make_run_dir(foot["version"])
+    inner2 = launcher.extract_payload(exe, foot, d2)
+    assert inner2.parent == d2 and d1 != d2
+    launcher.cleanup_run_dir(d1)
+    launcher.cleanup_run_dir(d2)
+    assert not d1.exists() and not d2.exists()
 
 
-def test_version_change_reextracts_into_new_dir(tmp_path):
-    root = tmp_path / "cache"
-    exe1, foot1, _p1 = _exe_with_payload(tmp_path / "v1", version="2026.1216.1000")
-    first = launcher.ensure_runtime(exe1, foot1, root=root)
-
-    exe2, foot2, _p2 = _exe_with_payload(tmp_path / "v2", version="2026.1216.1200",
-                                         files={EXE_NAME: b"NEW-APP", "_internal/x": b"y"})
-    second = launcher.ensure_runtime(exe2, foot2, root=root)
-
-    assert first != second
-    assert second.read_bytes() == b"NEW-APP"
-    assert "2026.1216.1200" in second.parent.name
-    assert "2026.1216.1000" in first.parent.name
-
-
-def test_same_version_but_new_payload_uses_separate_cache(tmp_path):
-    """同一个版本号重新打包（只改了前端）也要失效：目录名带载荷指纹。"""
-    root = tmp_path / "cache"
-    exe1, foot1, _p1 = _exe_with_payload(tmp_path / "a", version="2026.1216.1000")
-    first = launcher.ensure_runtime(exe1, foot1, root=root)
-
-    exe2, foot2, _p2 = _exe_with_payload(tmp_path / "b", version="2026.1216.1000",
-                                         files={EXE_NAME: b"REPACKED"})
-    second = launcher.ensure_runtime(exe2, foot2, root=root)
-
-    assert first.parent != second.parent
-    assert second.read_bytes() == b"REPACKED"
-
-
-def test_missing_inner_exe_in_cache_triggers_reextract(tmp_path):
-    """缓存目录在、但主程序被删了（杀毒误删 / 清理工具）→ 必须重解。"""
-    exe, foot, _payload = _exe_with_payload(tmp_path)
-    root = tmp_path / "cache"
-    inner = launcher.ensure_runtime(exe, foot, root=root)
-    inner.unlink()
-
-    again = launcher.ensure_runtime(exe, foot, root=root)
-    assert again.is_file()
-    assert again.read_bytes() == b"FAKE-APP" * 100
-
-
-def test_corrupt_payload_raises_and_leaves_no_usable_cache(tmp_path):
+def test_corrupt_payload_raises_and_cleans_partial_dir(monkeypatch, tmp_path):
     bad = tmp_path / "bad.zip"
     bad.write_bytes(b"this is not a zip")
     exe = tmp_path / "app.bin"
     exe.write_bytes(b"MZ" + b"\0" * 128)
     foot = launcher.append_payload(exe, bad, "2026.1216.1000")
-    root = tmp_path / "cache"
-
+    root = tmp_path / "runs"
+    monkeypatch.setenv(launcher.ENV_RUN_ROOT, str(root))
+    run_dir = launcher.make_run_dir(foot["version"])
     with pytest.raises((zipfile.BadZipFile, RuntimeError)):
-        launcher.ensure_runtime(exe, foot, root=root)
-
-    target = launcher.runtime_dir(foot["version"], foot["sha256"], root)
-    assert not target.exists()                      # 没有"半成品"冒充可用缓存
-    leftovers = [p for p in root.iterdir() if p.name.startswith(".staging-")]
-    assert leftovers == []                          # staging 也收干净了
+        launcher.extract_payload(exe, foot, run_dir)
+    launcher.cleanup_run_dir(run_dir)
+    assert not [p for p in root.iterdir()]              # 不留半成品
 
 
 def test_payload_without_manifest_is_rejected(tmp_path):
@@ -174,32 +138,37 @@ def test_payload_without_manifest_is_rejected(tmp_path):
     exe.write_bytes(b"MZ" + b"\0" * 64)
     foot = launcher.append_payload(exe, payload, "2026.1216.1000")
     with pytest.raises(RuntimeError):
-        launcher.ensure_runtime(exe, foot, root=tmp_path / "cache")
+        launcher.extract_payload(exe, foot, tmp_path / "run-dir")
 
 
-# ---------------------------------------------------------------------------
-# 旧版本清理
-# ---------------------------------------------------------------------------
-def test_cleanup_old_keeps_current_and_drops_stale(tmp_path):
-    root = tmp_path / "cache"
-    old = root / "2026.1201.0900-aaaaaaaa"
-    (old / "_internal").mkdir(parents=True)
-    (old / launcher.MARKER_NAME).write_text("{}", encoding="utf-8")
-    current = root / "2026.1216.1000-bbbbbbbb"
-    current.mkdir(parents=True)
-    # 正在解压中的 staging（刚创建，不该被别的实例删掉）
-    fresh_staging = root / ".staging-1-2"
-    fresh_staging.mkdir()
-    # 第 95 轮：非缓存命名的目录（用户数据等）绝不能被清理误删
+def test_cleanup_run_dir_only_removes_named_direct_child_under_run_root(
+        monkeypatch, tmp_path):
+    """清理红线（第 95/97 轮）：只删 run 临时根下命中命名的直接子目录。
+
+    无关用户目录、run 根以外同名目录（尤其是用户程序目录下的旧版本 / 文件）绝不碰。
+    """
+    root = tmp_path / "runs"
+    monkeypatch.setenv(launcher.ENV_RUN_ROOT, str(root))
+    run_dir = launcher.make_run_dir("2026.1216.1000")
     unrelated = root / "important"
-    unrelated.mkdir()
+    unrelated.mkdir(parents=True)
+    (unrelated / "keep.txt").write_text("keep", encoding="utf-8")
+    root_file = root / "notes.txt"
+    root_file.write_text("keep", encoding="utf-8")
+    # 程序目录下同名旧版本目录：不在 run_root 下，清理必须拒绝
+    old_version = tmp_path / "dist" / "2026.1201.0900-aaaaaaaa"
+    old_version.mkdir(parents=True)
+    (old_version / "old.txt").write_text("old version", encoding="utf-8")
 
-    removed = launcher.cleanup_old(root=root, keep=current)
-    assert removed == 1
-    assert current.is_dir()
-    assert not old.exists()
-    assert fresh_staging.is_dir()
-    assert unrelated.is_dir()
+    launcher.cleanup_run_dir(run_dir)
+    launcher.cleanup_run_dir(unrelated)                 # 非白名单命名
+    launcher.cleanup_run_dir(root)                      # 根目录本身
+    launcher.cleanup_run_dir(old_version)               # 程序目录（不在 run_root 下）
+
+    assert not run_dir.exists()
+    assert (unrelated / "keep.txt").read_text(encoding="utf-8") == "keep"
+    assert root_file.read_text(encoding="utf-8") == "keep"
+    assert (old_version / "old.txt").read_text(encoding="utf-8") == "old version"
 
 
 # ---------------------------------------------------------------------------
@@ -294,48 +263,51 @@ def test_launcher_mode_is_opt_in():
     assert parser.parse_args(["--onedir"]).mode == "onedir"
 
 
-def test_main_self_heals_to_program_dir_when_cache_and_temp_blocked(tmp_path, monkeypatch):
-    """第 91 轮现场（EDR 把默认缓存目录与 %TEMP% 全拦）：main 必须逐级退让到
-    程序所在目录完成解压并拉起内层程序，而不是把错误直接抛给用户。"""
+def test_main_extracts_to_temp_runs_and_cleans_up(tmp_path, monkeypatch):
+    """每次运行解压到独立临时目录、退出清理；程序目录里的用户文件 / 旧版本不动。"""
     dist = tmp_path / "dist"
     dist.mkdir()
     exe, _foot, _payload = _exe_with_payload(tmp_path)
     dist_exe = dist / "app.bin"
     shutil.copy2(exe, dist_exe)
-
-    # 两个「不可用」位置用普通文件充当根：mkdir 到文件路径下必然失败，
-    # 连 root 权限都绕不过，比 chmod 只读目录更适合当闸门。
-    blocked_cache = tmp_path / "blocked-cache"
-    blocked_cache.write_text("not a dir")
-    blocked_temp = tmp_path / "blocked-temp"
-    blocked_temp.write_text("not a dir")
+    old_version = dist / "old-version"
+    old_version.mkdir()
+    (old_version / "keep.txt").write_text("old build", encoding="utf-8")
+    user_file = dist / "user-tool.exe"
+    user_file.write_bytes(b"USER")
+    before = sorted(p.relative_to(dist).as_posix() for p in dist.iterdir())
 
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(dist_exe))
-    monkeypatch.setattr(launcher, "cache_root", lambda: blocked_cache)
-    monkeypatch.setenv("TEMP", str(blocked_temp))
-    monkeypatch.setenv("TMP", str(blocked_temp))
+    runs = tmp_path / "runs"
+    monkeypatch.setenv(launcher.ENV_RUN_ROOT, str(runs))
 
-    launched = {}
+    seen = {}
 
     def fake_launch(inner, program_dir, argv=None):
-        launched["inner"] = Path(inner)
-        return 0
+        seen["inner"] = Path(inner)
+        seen["inner_existed"] = Path(inner).is_file()
+        seen["program_dir"] = Path(program_dir)
+        return 5
 
     monkeypatch.setattr(launcher, "launch", fake_launch)
-
     code = launcher.main(["--x"])
-    assert code == 0
-    inner = launched["inner"]
-    assert inner.parent.parent == dist / "runtime"      # 自救落点：程序所在目录
-    log = (dist / "launcher.log").read_text(encoding="utf-8")
-    assert "退回程序所在目录" in log                     # 降级过程留下取证日志
+    assert code == 5                                    # 退出码透传
+    inner = seen["inner"]
+    assert seen["inner_existed"] and seen["program_dir"] == dist
+    assert runs in inner.parents
+    assert launcher._is_run_entry_name(inner.parent.name)
+    assert not inner.parent.exists()                    # 退出后已清理
+    assert not [p for p in runs.iterdir()]              # run 根下无残留
+    assert not (dist / "runtime").exists()              # 绝不在程序目录下落运行环境
+    assert (old_version / "keep.txt").read_text(encoding="utf-8") == "old build"
+    assert user_file.read_bytes() == b"USER"
+    after = sorted(p.relative_to(dist).as_posix() for p in dist.iterdir())
+    assert set(after) - set(before) <= {"launcher.log"}  # 程序目录只多启动日志
 
 
-def test_main_self_heals_to_program_dir_when_launch_blocked(tmp_path, monkeypatch):
-    """第 93 轮现场：缓存解压成功但释放出来的 exe 被 EDR 拦截执行（Popen 抛
-    OSError）。main 必须记录真实错误并沿「缓存 → 临时 → 程序目录」继续尝试，
-    而不是把拉起失败当成内层程序退出 code=1。"""
+def test_main_launch_failure_cleans_up_and_reports(tmp_path, monkeypatch):
+    """拉起失败：记录真实错误、清理本次临时目录，并明确失败（不是 code=1 秒退）。"""
     dist = tmp_path / "dist"
     dist.mkdir()
     exe, _foot, _payload = _exe_with_payload(tmp_path)
@@ -344,27 +316,74 @@ def test_main_self_heals_to_program_dir_when_launch_blocked(tmp_path, monkeypatc
 
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(dist_exe))
-    monkeypatch.setattr(launcher, "cache_root", lambda: tmp_path / "cache")
-    monkeypatch.setenv("TEMP", str(tmp_path / "temp"))
-    monkeypatch.setenv("TMP", str(tmp_path / "temp"))
-
-    attempts = []
+    runs = tmp_path / "runs"
+    monkeypatch.setenv(launcher.ENV_RUN_ROOT, str(runs))
 
     def fake_launch(inner, program_dir, argv=None):
-        attempts.append(Path(inner))
-        if len(attempts) <= 2:                 # 缓存、临时目录：模拟被拦执行
-            raise PermissionError(13, "Access is denied")
-        return 0
+        raise PermissionError(13, "Access is denied")
 
     monkeypatch.setattr(launcher, "launch", fake_launch)
-
     code = launcher.main([])
-    assert code == 0
-    assert len(attempts) == 3
-    assert attempts[-1].parent.parent == dist / "runtime"
+    assert code == 1
     log = (dist / "launcher.log").read_text(encoding="utf-8")
     assert "拉起内层程序失败" in log
     assert "内层程序退出，code=1" not in log
+    assert not [p for p in runs.iterdir()]
+    assert not (dist / "runtime").exists()
+
+
+def test_main_temp_root_unwritable_fails_without_touching_program_dir(
+        tmp_path, monkeypatch):
+    """临时目录不可用时不回退到程序目录（用户目录绝不能被写/删）。"""
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    exe, _foot, _payload = _exe_with_payload(tmp_path)
+    dist_exe = dist / "app.bin"
+    shutil.copy2(exe, dist_exe)
+    (dist / "old-version").mkdir()
+    (dist / "old-version" / "keep.txt").write_text("keep", encoding="utf-8")
+    before = sorted(p.relative_to(dist).as_posix() for p in dist.iterdir())
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(dist_exe))
+    blocked = tmp_path / "blocked-run-root"
+    blocked.write_text("not a dir")
+    monkeypatch.setenv(launcher.ENV_RUN_ROOT, str(blocked))
+    monkeypatch.setattr(launcher, "launch", lambda *a, **k: pytest.fail("不该拉起"))
+    code = launcher.main([])
+    assert code == 1
+    log = (dist / "launcher.log").read_text(encoding="utf-8")
+    assert "运行环境解压失败" in log
+    assert not (dist / "runtime").exists()
+    assert (dist / "old-version" / "keep.txt").read_text(encoding="utf-8") == "keep"
+    after = sorted(p.relative_to(dist).as_posix() for p in dist.iterdir())
+    assert set(after) - set(before) <= {"launcher.log"}
+
+
+def test_main_refuses_temp_root_inside_program_dir(tmp_path, monkeypatch):
+    """临时根指向用户程序目录内部时必须拒绝启动：程序目录只读不写不删。"""
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    exe, _foot, _payload = _exe_with_payload(tmp_path)
+    dist_exe = dist / "app.bin"
+    shutil.copy2(exe, dist_exe)
+    old_version = dist / "old-version"
+    old_version.mkdir()
+    (old_version / "keep.txt").write_text("keep", encoding="utf-8")
+    before = sorted(p.relative_to(dist).as_posix() for p in dist.iterdir())
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(dist_exe))
+    monkeypatch.setenv(launcher.ENV_RUN_ROOT, str(dist / "runtime"))
+    monkeypatch.setattr(launcher, "launch", lambda *a, **k: pytest.fail("不该拉起"))
+
+    assert launcher.main([]) == 1
+    log = (dist / "launcher.log").read_text(encoding="utf-8")
+    assert "拒绝在程序所在目录内" in log
+    assert not (dist / "runtime").exists()
+    assert (old_version / "keep.txt").read_text(encoding="utf-8") == "keep"
+    after = sorted(p.relative_to(dist).as_posix() for p in dist.iterdir())
+    assert set(after) - set(before) == {"launcher.log"}
 
 
 def test_make_payload_zip_renames_inner_exe_to_ascii(tmp_path):

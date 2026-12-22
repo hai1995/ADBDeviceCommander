@@ -1,5 +1,14 @@
 # 修复说明
 
+- **删除红线再收紧：清理只允许作用于系统临时目录，绝不碰用户程序目录（最新一轮，第 98 轮，用户反馈）**：
+  按用户要求明确并落地：启动器对**用户放置程序的目录**只读，不写入运行环境、不清理
+  任何内容（用户可能在程序目录里放其它程序文件、旧版本备份）。`native/launcher` 与
+  `launcher.py` 统一改为只从系统临时目录 `%TEMP%\ADBDeviceCommander\run\` 下创建/清理
+  本次 `<version>-<8位hex>` 临时目录；新增路径重叠检查：临时根命中程序目录（或反之）
+  直接拒绝启动；Python 启动器同步移除 `程序目录/runtime` 回退与缓存逻辑；两端都补充
+  「程序目录中的用户文件 / 旧版本保留」「拒绝把临时根放到程序目录内」回归测试，并更新
+  README 硬性规范。详见第 98 轮正文。
+
 - **单文件版放弃跨启动缓存：改为每次运行解压到独立临时目录（最新一轮，第 97 轮，用户决策）**：
   第 95/96 轮多次修复后 onefile 现场仍出现大日志 `staging 改名失败（err=5）→ 直接解压 →
   内层程序退出 code=0`；按用户决定，彻底移除 `native/launcher` 的缓存 / marker / staging /
@@ -1976,3 +1985,32 @@ v2026.1222.0551 的 `launcher.log`：
 - `pytest tests/test_native_launcher.py`：11 passed（含 gcc 端到端）。
 - 全量：`2255 passed, 1 skipped`。
 - CI 包形态不变：原生启动器单文件主包（现在每次运行解压）+ `_win64_onedir.zip` 目录版。
+
+---
+
+## 第 98 轮：清理范围只限系统临时目录，绝不影响用户程序目录（用户反馈 · 2026-12-22）
+
+### 一、用户要求
+
+> 第 95 轮的删除保护措施应该只去移除用户临时目录中的内容，不应当去影响用户程序
+> 主体所放置目录的内容，因为用户是有可能在运行目录放置其他程序文件，或者程序的一些
+> 旧版本的，你不应当去影响到。
+
+核查发现：`native/launcher` 第 97 轮已改为系统临时目录每次解压，但旧 Python 启动器
+`launcher.py` 仍保留 `%LOCALAPPDATA%` 缓存 → 系统临时目录 → **程序目录/runtime**
+三级回退，且 `cleanup_old(root=...)` 会删除回退根里的旧目录——即仍可能写入/清理用户
+程序目录；两个启动器也都缺少「临时根与程序目录重叠时拒绝」的硬检查。
+
+### 二、修复
+
+| 改动 | 文件 | 说明 |
+|---|---|---|
+| 清理/写入只限临时 run 根 | `native/launcher/launcher.c` | 新增 `_path_inside` / `paths_overlap`：`make_run_dir()` 发现 run 根与 `g_program_dir` 重叠（任一包含另一）直接拒绝启动并写日志；`cleanup_run_dir()` 同样拒绝任何与程序目录重叠的路径，删除前仍校验为 run 根的直接子目录且命中 `<version>-<8位hex>` 白名单（忽略 `.`/`..`） |
+| Python 启动器同步去缓存 + 去程序目录回退 | `launcher.py` | 删除 `cache_root` / `runtime_dir` / marker / `ensure_runtime` / `cleanup_old` / `_candidate_roots`（含 `程序目录/runtime` 回退）；每次运行在系统临时目录 `run_root()` 下建独立目录、解压、退出清理；`_paths_overlap` 命中程序目录直接拒绝；`cleanup_run_dir(run_dir, program_dir)` 拒绝清理程序目录内或程序目录内的任何路径 |
+| 硬性规范同步 | `README.md` | 数据安全红线补充：清理范围只能是系统临时目录下自建的 run 目录；程序目录只读，禁止写入临时环境或清理；临时根与程序目录重叠必须拒绝；回归必须覆盖程序目录里的用户文件 / 旧版本保留 |
+| 回归测试 | `tests/test_native_launcher.py`、`tests/test_launcher.py` | 两端新增：运行后程序目录里的 `old-version/` 与用户文件原样保留且不出现 `runtime/`；把临时根指到程序目录内时拒绝启动（退出 1、日志写「拒绝在程序所在目录内」、程序目录没有任何新增目录/清理）。Python 端原有缓存/程序目录自救用例改写为临时目录每次解压 + 清理边界用例 |
+
+### 三、验证
+
+- `pytest tests/test_native_launcher.py tests/test_launcher.py`：35 passed（含 gcc 端到端）。
+- 全量：`2257 passed, 1 skipped`；`ruff check .` 通过。

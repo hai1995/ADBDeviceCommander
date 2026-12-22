@@ -350,9 +350,47 @@ static void run_root(char *out, size_t cap) {
 
 /* 为本次启动创建唯一临时目录：`<run_root>/<version>-<8位hex>`。
  * 每次运行都重新解压、退出后删掉；不再读写任何跨启动缓存 / 标记。 */
+/* 词法级判断 child 是否等于 parent 或位于 parent 之内（归一化分隔符 / 盘符大小写）。 */
+#ifdef _WIN32
+static int _path_inside(const char *child, const char *parent) {
+    char cbuf[2048], pbuf[2048];
+    if (!GetFullPathNameA(child, (DWORD)sizeof(cbuf), cbuf, NULL))
+        snprintf(cbuf, sizeof(cbuf), "%s", child);
+    if (!GetFullPathNameA(parent, (DWORD)sizeof(pbuf), pbuf, NULL))
+        snprintf(pbuf, sizeof(pbuf), "%s", parent);
+    size_t pl = strlen(pbuf);
+    while (pl > 1 && (pbuf[pl - 1] == '\\' || pbuf[pl - 1] == '/')) pbuf[--pl] = '\0';
+    if (_strnicmp(cbuf, pbuf, pl) != 0) return 0;
+    return cbuf[pl] == '\0' || cbuf[pl] == '\\' || cbuf[pl] == '/';
+}
+#else
+static int _path_inside(const char *child, const char *parent) {
+    char cbuf[2048], pbuf[2048];
+    snprintf(cbuf, sizeof(cbuf), "%s", child);
+    snprintf(pbuf, sizeof(pbuf), "%s", parent);
+    size_t pl = strlen(pbuf);
+    while (pl > 1 && pbuf[pl - 1] == '/') pbuf[--pl] = '\0';
+    if (strncmp(cbuf, pbuf, pl) != 0) return 0;
+    return cbuf[pl] == '\0' || cbuf[pl] == '/';
+}
+#endif
+
+/* 两个路径是否存在包含关系（任一在另一之内 / 相等） */
+static int paths_overlap(const char *a, const char *b) {
+    return _path_inside(a, b) || _path_inside(b, a);
+}
+
 static int make_run_dir(char *out, size_t cap, const Footer *foot) {
     char root[2048];
     run_root(root, sizeof(root));
+    if (g_program_dir[0] && paths_overlap(root, g_program_dir)) {
+        char m[2400];
+        snprintf(m, sizeof(m),
+                 "拒绝在程序所在目录内创建/清理临时运行目录：%s（程序目录：%s）",
+                 root, g_program_dir);
+        log_line(m);
+        return -1;
+    }
     if (make_dirs(root) != 0) {
         char m[2400];
         snprintf(m, sizeof(m), "临时根目录不可创建（err=%ld）：%s", last_err(), root);
@@ -387,6 +425,9 @@ static int make_run_dir(char *out, size_t cap, const Footer *foot) {
 /* 退出后清理本次运行目录：必须是 run_root 的直接子目录且命中命名白名单。 */
 static void cleanup_run_dir(const char *run_dir) {
     if (!run_dir || !*run_dir) return;
+    /* 硬红线：任何删除都只允许发生在系统临时目录的 run 根下，
+       绝不允许触碰用户程序所在目录（里面可能有用户自己的文件 / 旧版本备份）。 */
+    if (g_program_dir[0] && paths_overlap(run_dir, g_program_dir)) return;
     char root[2048];
     run_root(root, sizeof(root));
     size_t rl = strlen(root);
