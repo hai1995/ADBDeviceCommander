@@ -1,0 +1,56 @@
+# 临时一次性工作流：清理历史运行记录，只保留最近 30 个。
+# 执行完成后会自己删除本文件并推回 main，不在仓库长期保留。
+name: cleanup-runs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/cleanup-runs.yml
+
+permissions:
+  actions: write
+  contents: write
+
+jobs:
+  prune:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: 保留最近 30 个运行记录并删除其余旧记录
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sleep 8  # 等本次 push 同时触发的 build 运行先出现在列表里
+          for attempt in 1 2 3 4 5; do
+            total=$(gh run list --repo "$GITHUB_REPOSITORY" --limit 1000 --json databaseId --jq 'length')
+            echo "attempt=$attempt total=$total"
+            if [ "$total" -le 30 ]; then
+              break
+            fi
+            gh run list --repo "$GITHUB_REPOSITORY" --limit 1000 \
+              --json databaseId,createdAt,status \
+              --jq 'sort_by(.createdAt) | reverse | .[30:] | .[] | select(.status == "completed") | .databaseId' \
+              > /tmp/to_delete.txt
+            count=$(wc -l < /tmp/to_delete.txt)
+            echo "deleting $count completed runs beyond latest 30"
+            if [ "$count" -eq 0 ]; then
+              break
+            fi
+            while read -r id; do
+              [ -n "$id" ] || continue
+              gh run delete "$id" --repo "$GITHUB_REPOSITORY" || echo "skip $id"
+            done < /tmp/to_delete.txt
+          done
+          final_total=$(gh run list --repo "$GITHUB_REPOSITORY" --limit 1000 --json databaseId --jq 'length')
+          echo "final total=$final_total"
+
+      - name: 移除临时清理工作流
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm .github/workflows/cleanup-runs.yml
+          git commit -m "chore: 移除临时 workflow 历史清理脚本"
+          git push origin HEAD:main
