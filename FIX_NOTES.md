@@ -1858,3 +1858,14 @@ onedir 目录版」共 2 个包：
   - `test_cleanup_old_keeps_current_and_drops_stale`（Python）：增加非缓存目录不被删断言。
 - `pytest tests/test_launcher.py tests/test_native_launcher.py`：36 passed。
 - 全量：`2255 passed, 1 skipped`。
+
+### 四、规范沉淀
+
+已把本轮事故固化为硬性开发规范，写入两处并随本轮提交：
+
+- `README.md`「二次开发 → 硬约束」新增第 7 条**数据安全红线（P0）**：禁止把目录
+  枚举结果直接交给删除函数，必须显式跳过 `.`/`..`；递归删除必须有顶层白名单 +
+  根目录边界护栏；禁止把分发目录当缓存/清理根、禁止碰 `program_dir()` 下用户数据；
+  删除相关改动必须补三类回归（无关文件保留、双平台 `.`/`..` 拒绝、只删白名单项）。
+- `AUDIT_CHECKLIST.md`「使用与更新规则」新增第 7 条，指向上述红线并将其定为
+  P0 事故（违反当轮必须返工）。

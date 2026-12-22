@@ -23,6 +23,11 @@
    历史台账、历史更新日志超过滚动窗口后整段搬到 `docs/archive/`，主文件只留索引与入口。
    归档只做「整段搬运」，
    不改写历史正文；索引见 `docs/archive/README.md`。
+7. **数据安全红线（第 95 轮起，P0）**：任何删除 / 清理代码必须遵守 README「二次开发 →
+   硬约束」第 7 条——跳过 `.`/`..`、只删命名白名单内的专属缓存目录、顶层递归删除
+   校验根目录边界、绝不触碰 `program_dir()` 下用户数据（`config.json` /
+   `commands.json` 等）、补 Windows + POSIX 双分支与无关文件保留回归。违反视为
+   P0 事故，当轮必须返工。
 
 ---
 
@@ -318,4 +323,4 @@
 
 | 2026-12-22 | 94（CI 同时产出单文件版 + onedir 目录版）| 应用户要求，每次发版固定产出两种形态：主包保持原生启动器单文件版（`..._win64.zip`，自动更新指向），新增 onedir 目录版（`..._win64_onedir.zip`，整目录打包、解压即用、无运行期解压），移除旧 onefile 回退包。两份 workflow 构建命令改为 `--mode native-launcher --package --zip --require-native` + `--mode onedir --package --dist-suffix _onedir --require-native`；Release 附件同步替换；目录版后缀不命中 `ASSET_SUFFIX`，`pick_asset` / `latest.json` 仍只认主包。README、`build.py` 帮助文案同步；更新 `_fallback` 回归为 `_onedir` 并新增 onedir 打包端到端用例、CI 闸门断言 onedir 命令与附件。相关测试 102 passed | 本轮提交 |
 
-| 2026-12-22 | 95（单文件版误删 config.json / commands.json 根因修复）| 现场日志 `拉起内层程序失败（err=3）` + 目录只剩运行中的 exe 与 3 行日志；根因为 Windows `FindFirstFileA` 枚举 `.`/`..` 而 `cleanup_old` Windows 分支漏跳过，`remove_tree("...\\runtime\\..")` 清空分发目录（更正第 93 轮 EDR 误判）。修复：Windows/POSIX `cleanup_old` 统一跳过 `.`/`..` 并只删 `is_cache_entry_name` 白名单（`<version>-<8hex>` / `.staging-*`）；`remove_tree` 拆出 `remove_tree_inner`，顶层入口仅允许白名单 basename；`launcher.py cleanup_old` 同步白名单；新增静态+端到端+Python 3 项防误删回归。全量 2255 passed / 1 skipped | 本轮提交 |
+| 2026-12-22 | 95（单文件版误删 config.json / commands.json 根因修复）| 现场日志 `拉起内层程序失败（err=3）` + 目录只剩运行中的 exe 与 3 行日志；根因为 Windows `FindFirstFileA` 枚举 `.`/`..` 而 `cleanup_old` Windows 分支漏跳过，`remove_tree("...\\runtime\\..")` 清空分发目录（更正第 93 轮 EDR 误判）。修复：Windows/POSIX `cleanup_old` 统一跳过 `.`/`..` 并只删 `is_cache_entry_name` 白名单（`<version>-<8hex>` / `.staging-*`）；`remove_tree` 拆出 `remove_tree_inner`，顶层入口仅允许白名单 basename；`launcher.py cleanup_old` 同步白名单；新增静态+端到端+Python 3 项防误删回归。全量 2255 passed / 1 skipped；防误删红线已写入 README 硬约束第 7 条与 AUDIT 使用规则第 7 条 | 本轮提交 |
