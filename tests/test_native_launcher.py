@@ -55,6 +55,24 @@ def test_cmake_sets_msvc_static_crt_and_utf8():
     assert "add_executable(native_launcher launcher.c)" in txt
 
 
+def test_windows_cleanup_skips_dot_entries_and_uses_whitelist():
+    """第 95 轮事故：Windows 的 FindFirstFileA 会枚举出 ".."，旧 cleanup_old
+    没跳过 → remove_tree("...\\runtime\\..") 把整个分发目录（config.json /
+    commands.json / launcher.log / 运行时缓存）删空。锁死两道防线：
+      1) Windows cleanup_old 必须跳过 "." / ".."；
+      2) cleanup_old / remove_tree 都只允许删缓存命名白名单内的目录。
+    """
+    c = (SRC / "launcher.c").read_text(encoding="utf-8")
+    win_cleanup = c.split("static void cleanup_old", 1)[1].split("#else", 1)[0]
+    assert 'strcmp(fd.cFileName, ".") == 0' in win_cleanup
+    assert 'strcmp(fd.cFileName, "..") == 0' in win_cleanup
+    assert "is_cache_entry_name(fd.cFileName)" in win_cleanup
+    # remove_tree 入口必须有硬护栏，拒绝删除 "." / ".." 或非缓存目录
+    rm = c.split("static void remove_tree(const char *path)", 1)[1]
+    assert "is_cache_entry_name(base)" in rm
+    assert '".."' in c and "is_cache_entry_name" in c
+
+
 def test_launcher_c_protocol_constants_match_python():
     """C 与 Python 启动器的 on-disk 协议必须一致，否则互相读不懂对方缓存。"""
     c = (SRC / "launcher.c").read_text(encoding="utf-8")
@@ -263,6 +281,25 @@ def test_native_version_change_reextracts(tmp_path):
     dirs = [p.name for p in cache.iterdir() if p.is_dir()]
     assert any("2026.1202.0200" in d for d in dirs)
     assert not any("2026.1201.0100" in d for d in dirs)
+
+
+@gcc_required
+def test_native_cleanup_only_removes_cache_dirs(tmp_path):
+    """第 95 轮：缓存根下的非缓存目录（用户放的重要文件等）绝不能被清理误删。"""
+    launcher_bin = _compile_native(tmp_path)
+    exe, _foot, _payload = _make_packaged_exe(tmp_path, launcher_bin)
+    cache = tmp_path / "cache"
+    assert _run(exe, cache).returncode == 7
+
+    unrelated_dir = cache / "important"
+    unrelated_dir.mkdir()
+    (unrelated_dir / "keep.txt").write_text("do not delete", encoding="utf-8")
+    unrelated_file = cache / "notes.txt"
+    unrelated_file.write_text("keep me", encoding="utf-8")
+
+    assert _run(exe, cache).returncode == 7         # 二次启动走 cleanup_old
+    assert (unrelated_dir / "keep.txt").read_text(encoding="utf-8") == "do not delete"
+    assert unrelated_file.read_text(encoding="utf-8") == "keep me"
 
 
 @gcc_required

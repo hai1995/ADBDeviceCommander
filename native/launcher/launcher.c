@@ -187,8 +187,28 @@ static int make_dirs(const char *path) {
     return 0;
 }
 
-/* 递归删除目录（清旧缓存 / staging）。失败静默跳过：删不掉多半是被运行中的实例占用。 */
-static void remove_tree(const char *path) {
+/* 缓存根下只认两类名字：`<version>-<8位十六进制指纹>` 与 `.staging-*`。
+ * 清理只删这两类目录，其它一律不碰（防御性白名单）。 */
+static int is_cache_entry_name(const char *name) {
+    if (!name || !*name) return 0;
+    if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return 0;
+    if (strncmp(name, ".staging-", 9) == 0) return 1;
+    size_t n = strlen(name);
+    if (n < 10) return 0;
+    const char *dash = strrchr(name, '-');
+    if (!dash || (size_t)(dash - name) != n - 9) return 0;
+    for (int i = 1; i <= 8; ++i) {
+        char c = dash[i];
+        int hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        if (!hex) return 0;
+    }
+    return 1;
+}
+
+/* 递归删除目录内部实现（清旧缓存 / staging）。失败静默跳过：删不掉多半是被
+ * 运行中的实例占用。仅供顶层带护栏的 remove_tree 调用，自身不做命名检查
+ * （缓存目录里面的子目录叫 _internal 等，不能套顶层白名单）。 */
+static void remove_tree_inner(const char *path) {
 #ifdef _WIN32
     char pattern[2048];
     snprintf(pattern, sizeof(pattern), "%s\\*", path);
@@ -200,7 +220,7 @@ static void remove_tree(const char *path) {
             char child[2048];
             snprintf(child, sizeof(child), "%s\\%s", path, fd.cFileName);
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-                remove_tree(child);
+                remove_tree_inner(child);
             } else {
                 SetFileAttributesA(child, FILE_ATTRIBUTE_NORMAL);
                 DeleteFileA(child);
@@ -219,7 +239,7 @@ static void remove_tree(const char *path) {
             snprintf(child, sizeof(child), "%s/%s", path, e->d_name);
             struct stat st;
             if (lstat(child, &st) == 0 && S_ISDIR(st.st_mode)) {
-                remove_tree(child);
+                remove_tree_inner(child);
             } else {
                 unlink(child);
             }
@@ -228,6 +248,21 @@ static void remove_tree(const char *path) {
     }
     rmdir(path);
 #endif
+}
+
+/* 顶层删除入口（清旧缓存 / staging）。
+ *
+ * 硬性护栏：只允许删除 basename 符合缓存命名规则的目录。即使上层传进来
+ * `...\runtime\..`（第 95 轮 Windows FindFirstFile 枚举出 ".." 的事故）或
+ * 其它误算路径，这里也会直接拒绝——绝不把父目录 / 分发目录清空。 */
+static void remove_tree(const char *path) {
+    if (!path || !*path) return;
+    const char *base = path;
+    for (const char *p = path; *p; ++p) {
+        if (*p == '/' || *p == '\\') base = p + 1;
+    }
+    if (!is_cache_entry_name(base)) return;
+    remove_tree_inner(path);
 }
 
 /* 极简 JSON 字符串取值：从文本里找 "key" : "value"，只支持我们标记文件的简单格式 */
@@ -580,7 +615,14 @@ static int ensure_runtime(const char *exe_path, const Footer *foot, const char *
     return 0;
 }
 
-/* 清理其它版本缓存与过期 staging；keep 目录跳过 */
+/* 清理其它版本缓存与过期 staging；keep 目录跳过。
+ *
+ * 第 95 轮现场：Windows 的 FindFirstFileA 会枚举出 "." / ".."，旧实现没有跳过，
+ * `remove_tree("...\\runtime\\..")` 直接把整个分发目录清空——用户的 config.json /
+ * commands.json / launcher.log / 运行时缓存全部被删，随后拉起内层报 err=3。
+ * POSIX 分支早已跳过 . / ..，Windows 分支漏了同一道防线；这次两分支统一加：
+ *   1) 跳过 "." / ".."；
+ *   2) 只删除名字符合缓存命名规则的目录（is_cache_entry_name），其余不碰。 */
 static void cleanup_old(const char *root, const char *keep) {
 #ifdef _WIN32
     char pattern[2048];
@@ -589,9 +631,11 @@ static void cleanup_old(const char *root, const char *keep) {
     HANDLE h = FindFirstFileA(pattern, &fd);
     if (h == INVALID_HANDLE_VALUE) return;
     do {
+        if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        if (!is_cache_entry_name(fd.cFileName)) continue;
         char child[2048];
         snprintf(child, sizeof(child), "%s\\%s", root, fd.cFileName);
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
         if (strcmp(child, keep) == 0) continue;
         if (strncmp(fd.cFileName, ".staging-", 9) == 0) {
             /* 别的实例可能正在解压：只删明显过期的 */
@@ -611,6 +655,7 @@ static void cleanup_old(const char *root, const char *keep) {
         /* readdir 会返回 "." 与 ".."：绝不能把它们当子目录删掉，
            否则 remove_tree("cache/..") 会把整个父目录（分发目录）清空。 */
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (!is_cache_entry_name(e->d_name)) continue;
         char child[4096];
         snprintf(child, sizeof(child), "%s/%s", root, e->d_name);
         if (!dir_exists(child)) continue;
@@ -635,8 +680,10 @@ static void cleanup_old(const char *root, const char *keep) {
  *   * CreateProcessA 在某台带 EDR 的机器上被拦时返回 FALSE，旧实现直接
  *     return 1，main 打出的日志是「内层程序退出，code=1」——看起来像 Python
  *     崩了，实际内层一行代码都没执行，而且没有任何错误码可用于定位；
- *   * 只有把两者分开，main 才能在「拉起失败」时继续试下一个运行位置
- *     （第 93 轮现场：缓存能解压、但 AppData 里释放的 exe 被拦，程序目录可跑）。 */
+ *   * 只有把两者分开，main 才能在「拉起失败」时继续试下一个运行位置。
+ *     （第 93 轮加的防御；第 95 轮复核发现当时现场的直接原因是 Windows
+ *     cleanup_old 未跳过 ".." 把缓存父目录删掉，导致内层 exe 消失、报 err=3；
+ *     拉起失败区分与三级回退本身仍然保留，作为其它启动异常的兜底。） */
 static int launch_child(const char *inner, const char *program_dir, char **child_argv,
                         int child_argc, int *launched, long *spawn_err) {
     *launched = 0;
@@ -818,10 +865,10 @@ int main(int argc, char **argv) {
     log_line(msg);
 
     /* 三个运行位置：用户缓存 → 系统临时目录 → 程序所在目录。
-     * 第 91 轮用于「解压失败」回退；第 93 轮起「拉起失败」也沿同一条链回退：
-     * 现场（联软 EDR）缓存目录能解压成功，但释放到 %LOCALAPPDATA% 的 exe 被
-     * 拦截执行（CreateProcess 直接失败）——旧实现只尝试第一个位置，失败被
-     * 伪装成「内层程序退出 code=1」。 */
+     * 第 91 轮用于「解压失败」回退；第 93 轮起「拉起失败」也沿同一条链回退。
+     * 第 95 轮复核：之前误判为 EDR 拦截 %LOCALAPPDATA% 执行，真正原因是
+     * Windows cleanup_old 未跳过 ".." 把缓存父目录删空（见 cleanup_old 注释）；
+     * 三级链作为通用兜底保留。 */
     char roots[3][2048];
     int nroots = 0;
     char r[2048];

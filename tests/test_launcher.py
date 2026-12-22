@@ -190,12 +190,16 @@ def test_cleanup_old_keeps_current_and_drops_stale(tmp_path):
     # 正在解压中的 staging（刚创建，不该被别的实例删掉）
     fresh_staging = root / ".staging-1-2"
     fresh_staging.mkdir()
+    # 第 95 轮：非缓存命名的目录（用户数据等）绝不能被清理误删
+    unrelated = root / "important"
+    unrelated.mkdir()
 
     removed = launcher.cleanup_old(root=root, keep=current)
     assert removed == 1
     assert current.is_dir()
     assert not old.exists()
     assert fresh_staging.is_dir()
+    assert unrelated.is_dir()
 
 
 # ---------------------------------------------------------------------------

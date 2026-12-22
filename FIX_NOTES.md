@@ -1,6 +1,13 @@
 # 修复说明
 
-- **CI 同时产出两种形态包：原生启动器单文件版 + onedir 目录版（最新一轮，第 94 轮，用户想法）**：
+- **单文件版误删 config.json / commands.json 事故根因修复（最新一轮，第 95 轮，用户反馈）**：
+  Windows 原生启动器 `cleanup_old` 未跳过 `FindFirstFileA` 枚举出的 `.`/`..`，
+  导致 `remove_tree("...\\runtime\\..")` 清空分发目录（config.json、commands.json、
+  launcher.log、运行时缓存全没了，随后拉起报 err=3）。修复：Windows/POSIX 两分支与
+  `remove_tree` 顶层统一加「跳过 . / .. + 只删缓存命名白名单目录」双重护栏；Python 启动器
+  同步白名单；更正第 93 轮「EDR 拦截 AppData 执行」的误判。详见第 95 轮正文。
+
+- **CI 同时产出两种形态包：原生启动器单文件版 + onedir 目录版（第 94 轮，用户想法）**：
   按用户选择，每次发版固定产出两种形态供自行挑选——主包仍是原生启动器单文件版
   （`..._win64.zip`，自动更新指向它），新增目录版（`..._win64_onedir.zip`，PyInstaller
   onedir 整目录打包，解压后直接运行、无运行期解压，适合 EDR 敏感或追求最快启动的机器）；
@@ -1798,3 +1805,56 @@ onedir 目录版」共 2 个包：
   native DLL 直接构建失败。
 - 目录版与主包同次发版互不覆盖：`win_package_name(suffix="_onedir")` 产出
   `..._win64_onedir.zip`，不命中 `core.update.ASSET_SUFFIX`（`_win64.zip`）。
+
+---
+
+## 第 95 轮：单文件版误删 config.json / commands.json 根因修复（用户反馈 · 2026-12-22）
+
+### 一、现场与真正根因（更正第 93 轮误判）
+
+用户反馈单文件版把一个原本能用的运行目录清空：`config.json`、`commands.json` 被删，
+截图只剩正在运行的 `ADB设备指令台.exe` 与 3 行 `launcher.log`：
+
+> 拉起内层程序，program_dir=`C:\UniAccessAgentDownloadData\ADBDeviceCommander`
+> 拉起内层程序失败（err=3），尝试下一运行位置
+> 启动失败：内层程序无法启动（系统错误码 3）……
+
+逐条对上代码后确认根因：**Windows 的 `FindFirstFileA` 会枚举出 `.` 与 `..`**。
+`cleanup_old()` 的 Windows 分支没有像 POSIX 分支那样跳过它们，于是把
+`...\runtime\..` 当成待清理目录交给 `remove_tree()`：
+
+1. `ensure_runtime()` 在回退位置 `程序目录\runtime` 解压成功并打完日志；
+2. `cleanup_old("...\\runtime", keep)` 枚举到 `..` → `remove_tree("...\\runtime\\..")`
+   递归删光分发目录内容：`config.json`、`commands.json`、此前日志、`runtime` 全部消失
+   （正在运行的 exe 被系统锁住删不掉，所以只剩它）；
+3. 后面的 `log_line("拉起内层程序…")` 重新创建了一个只有 3 行的 `launcher.log`；
+4. 内层 exe 已被删 → `CreateProcessW` 报 `ERROR_PATH_NOT_FOUND (3)` → 弹窗失败。
+
+也就是说第 93 轮把「缓存父目录被自己清空」误判成了「EDR 拦截从 `%LOCALAPPDATA%`
+执行 exe」；第 93 轮加的错误码日志和三级回退保留下来后，反而让这个 bug 从
+「删除 AppData 缓存（表现为 code=1）」升级成「一路回退到程序目录并把它清空」。
+
+### 二、修复（数据安全三重护栏）
+
+| 改动 | 文件 | 说明 |
+|---|---|---|
+| Windows `cleanup_old` 跳过 `.`/`..` | `native/launcher/launcher.c` | 与 POSIX 分支对齐；两分支都只删除 `is_cache_entry_name()` 白名单内的目录 |
+| 缓存命名白名单 | `native/launcher/launcher.c` | 只认 `<version>-<8位十六进制指纹>` 与 `.staging-*`；`runtime` 根下任何其它目录（含 `..`）一律不碰 |
+| `remove_tree` 顶层硬护栏 | `native/launcher/launcher.c` | 拆分 `remove_tree_inner`（递归内部实现）与 `remove_tree`（顶层入口）：入口只允许删白名单 basename，即使上层传进 `...\..` 或误算路径也拒绝执行；内部子目录（如 `_internal`）不受白名单限制 |
+| Python 启动器同步白名单 | `launcher.py` | 新增 `_is_cache_entry_name()`，`cleanup_old()` 同步只删两类缓存目录（`Path.iterdir()` 本就不返回 `.`/`..`，白名单进一步防误删） |
+| 更正注释/文档 | `native/launcher/launcher.c`、`FIX_NOTES.md` | 修正第 93 轮关于 EDR 拦截 AppData 的结论，避免后续再误判 |
+
+> 用户已被删除的 `config.json` / `commands.json` 无法从程序侧恢复（本机没有它们的备份）；
+> 下次启动会自动补建默认 `config.json`，命令库恢复内置默认。这是启动器清理逻辑的
+> 严重缺陷，向用户致歉。
+
+### 三、验证
+
+- 新增回归：
+  - `test_windows_cleanup_skips_dot_entries_and_uses_whitelist`：静态锁死 Windows
+    `cleanup_old` 跳过 `.`/`..`、使用 `is_cache_entry_name`，以及 `remove_tree` 顶层护栏；
+  - `test_native_cleanup_only_removes_cache_dirs`（gcc 端到端）：缓存根下放置用户目录
+    `important/` 与文件，二次启动走 `cleanup_old` 后必须原样保留；
+  - `test_cleanup_old_keeps_current_and_drops_stale`（Python）：增加非缓存目录不被删断言。
+- `pytest tests/test_launcher.py tests/test_native_launcher.py`：36 passed。
+- 全量：`2255 passed, 1 skipped`。

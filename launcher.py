@@ -330,6 +330,21 @@ def ensure_runtime(exe_path, foot, root: Path | None = None, log=None) -> Path:
     return inner
 
 
+def _is_cache_entry_name(name: str) -> bool:
+    """缓存根下只认 `<version>-<8位十六进制指纹>` 与 `.staging-*` 两类名字。
+
+    清理只删这两类目录，其它一律不碰（防御性白名单，与 native/launcher 一致）。
+    """
+    if not name or name in (".", ".."):
+        return False
+    if name.startswith(".staging-"):
+        return True
+    stem, sep, suffix = name.rpartition("-")
+    if not sep or not stem or len(suffix) != 8:
+        return False
+    return all(c in "0123456789abcdefABCDEF" for c in suffix)
+
+
 def cleanup_old(root: Path | None = None, keep: Path | None = None,
                 max_staging_age: int = 86400) -> int:
     """删掉别的版本缓存与残留的 staging 目录，返回删除项数。
@@ -348,6 +363,8 @@ def cleanup_old(root: Path | None = None, keep: Path | None = None,
     for p in entries:
         try:
             if not p.is_dir():
+                continue
+            if not _is_cache_entry_name(p.name):
                 continue
             if p.name == keep_name:
                 continue
