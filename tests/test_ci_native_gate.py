@@ -30,11 +30,15 @@ def _assert_native_gate(name):
     # 4) 构建命令必须开 --require-native，缺 dll 直接失败不静默降级。
     #    第 94 轮起一次发版打两种形态：主包原生启动器（单文件）+ 目录版 onedir，
     #    两者都必须带 --require-native（缺 dll 时任一包都不能静默降级）。
-    assert "python build.py --mode native-launcher --package --zip --require-native" in block, name
+    assert "python build.py --mode native-launcher --package --require-native" in block, name
     assert "python build.py --mode onedir --package --dist-suffix _onedir --require-native" in block, name
     assert "_fallback" not in block, name
-    # 5) Release 附件必须同时包含两种形态（缺任一个都会导致发版步骤报错/用户少一种选择）
+    # 5) Release 附件必须同时包含两种形态（缺任一个都会导致发版步骤报错/用户少一种选择）；
+    #    源码由 GitHub 自动生成的 Source code (zip) 提供，不再额外上传 build.py --zip 的源码包。
+    assert "ADBDeviceCommander_v${ver}_win64.zip" in block, name
     assert "ADBDeviceCommander_v${ver}_win64_onedir.zip" in block, name
+    assert "ADBDeviceCommander_v${ver}.zip" not in block, name
+    assert "--package --zip" not in block, name
 
 
 def test_release_workflow_native_gate():

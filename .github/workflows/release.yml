@@ -12,7 +12,7 @@
 #   1) 递增 VERSION（或你显式指定的版本号）并写回源码；
 #   2) 提交 + 打 tag + 推送到 main（tag 名 = v + VERSION，与源码一致）；
 #   3) 跑全量单测（Python + 前端），红了就停下、不发版；
-#   4) Windows 上 build.py --package --zip，把 zip / sha256sums.txt / latest.json
+#   4) Windows 上 build.py --package，把 onefile / onedir / sha256sums.txt / latest.json
 #      自动发布为 Release（程序内更新检查就读取这个 latest.json）。
 #
 # 可选输入
@@ -300,17 +300,17 @@ jobs:
           }
           Add-Content $env:GITHUB_STEP_SUMMARY "- 原生启动器已编译（$([math]::Round($exe.Length/1KB,0)) KB）"
 
-      - name: 构建（主包=原生启动器 + 目录版 onedir + 源码 zip）
+      - name: 构建（主包=原生启动器 + 目录版 onedir）
         # 第 94 轮：按用户选择，每次发版固定产出两种形态供自行选择：
         #   1) 单文件版（主包，也是自动更新指向）：原生启动器（--mode native-launcher），
-        #      单个 exe 双击即用；首次解压一次到本地缓存后复用，二次启动省约 1.6s；
+        #      单个 exe 双击即用；每次运行解压到系统临时目录、退出即清理；
         #   2) 目录版（--mode onedir，--dist-suffix _onedir）：exe + _internal 整目录打包，
         #      解压后直接运行、无运行期解压，适合 EDR 敏感或追求最快启动的机器。
         # 目录版名带 _onedir 后缀，不命中 ASSET_SUFFIX（_win64.zip），不会被自动更新
         # 误选；latest.json 仍只指向主包。--require-native：缺 dll 时 build.py 直接失败，
         # 绝不静默打出无扩展残包。
         run: |
-          python build.py --mode native-launcher --package --zip --require-native
+          python build.py --mode native-launcher --package --require-native
           python build.py --mode onedir --package --dist-suffix _onedir --require-native
 
       - name: 生成 SHA256 校验和
@@ -340,7 +340,6 @@ jobs:
           $assets = @(
             "dist/ADBDeviceCommander_v${ver}_win64.zip",
             "dist/ADBDeviceCommander_v${ver}_win64_onedir.zip",
-            "dist/ADBDeviceCommander_v${ver}.zip",
             "dist/sha256sums.txt"
           )
           foreach ($a in $assets) {

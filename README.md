@@ -393,11 +393,12 @@ set GH_TOKEN=github_pat_xxx && python tools\push_github.py
 | job | 运行环境 | 触发 | 做什么 |
 | --- | --- | --- | --- |
 | `test` | ubuntu-24.04 | 每次 push / PR | `pytest` 全量 + pyflakes/ruff 静态检查 + 前端全部 jsdom 测试（`tests/frontend/`，数量随迭代增长，以目录为准） |
-| `windows` | windows-2022 | push 到 main / 打 tag / 手动 | 装依赖 → 校验 tag 与源码 `VERSION` 一致 → `build.py --package --zip` → 生成 `sha256sums.txt` → 上传 artifact → tag 时发 Release |
+| `windows` | windows-2022 | push 到 main / 打 tag / 手动 | 装依赖 → 校验 tag 与源码 `VERSION` 一致 → `build.py --package`（单文件主包）+ `--mode onedir --dist-suffix _onedir`（目录版）→ 生成 `sha256sums.txt` → 上传 artifact → tag 时发 Release |
 
 打 tag 之后的两三分钟，Releases 页面就有 `ADBDeviceCommander_v<版本>_win64.zip`
-（给同事的）、源码包（给要看代码的）和 `sha256sums.txt`。同事的下载地址因此固定成
-「最新 Release」，不用再问「现在该用哪版」。
+（单文件主包）、`ADBDeviceCommander_v<版本>_win64_onedir.zip`（目录版）和
+`sha256sums.txt`；需要源码直接点 GitHub 自动生成的 `Source code (zip)`，CI 不再额外
+上传源码 zip。同事的下载地址因此固定成「最新 Release」，不用再问「现在该用哪版」。
 
 发版只剩两步：
 
@@ -415,8 +416,10 @@ git commit -am "第五十二轮：…" && git tag v<版本号> && git push --tag
   补传附件，查不到才 `gh release create`。否则「重新跑一次流水线」会因
   「Release 已存在」红掉。
 
-> 资产名是显式列出来的，不用 `dist/*.zip` 通配：那样源码包与分发件会混在一起
-> 传两遍，`gh` 因同名重复直接报错。
+> 资产名是显式列出来的，不用 `dist/*.zip` 通配：避免以后额外生成的 zip（例如本地
+> 手动 --zip 的源码包）混进附件，`gh` 因同名重复直接报错。CI 只上传 onefile、
+> onedir 两个分发 zip 与 `sha256sums.txt`；源码由 GitHub 自动生成的 Source code
+> (zip) / (tar.gz) 提供（tar.gz 为平台强制附带，无法单独移除）。
 
 ### 进仓库的是什么
 

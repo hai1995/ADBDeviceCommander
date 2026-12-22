@@ -2069,3 +2069,28 @@ success: shell success!!
 - 全量：`2259 passed, 1 skipped`；`ruff check .` 通过。
 - 说明：该修复进入新构建后生效；现场日志里的 `ADB设备指令台-v2026.1221.0206.exe` 是旧包，
   需要升级到包含本轮修复的新包（目录版 onedir 可直接运行）。
+
+---
+
+## 第 100 轮：CI 产物精简（去除额外源码 zip 附件，仅保留 onefile / onedir）
+
+### 一、需求
+
+用户截图指出 Release 的 `ADBDeviceCommander_v2026.1222.0712.zip`（CI 用
+`build.py --zip` 额外上传的源码包）重复且多余，要求去除；保留 onefile 与 onedir
+两个分发 zip；下方 GitHub 自动生成的 `Source code (zip)` 只要 zip 即可。
+
+### 二、改动
+
+| 改动 | 文件 | 说明 |
+|---|---|---|
+| 去掉 `--zip` 构建参数 | `.github/workflows/build.yml`、`.github/workflows/release.yml` | 主包构建命令改为 `python build.py --mode native-launcher --package --require-native`，不再产出源码 zip；步骤名同步去掉「+ 源码 zip」 |
+| 精简 Release 附件列表 | 两个工作流 | `$assets` 移除 `dist/ADBDeviceCommander_v${ver}.zip`，只保留 `_win64.zip`、`_win64_onedir.zip`、`sha256sums.txt`；`sha256sums.txt` 随后只含两个分发 zip；`latest.json` 仍只指向 onefile 主包 |
+| 注释与文档同步 | 工作流注释、`README.md` | 更新发版/产物说明，并修正上一轮遗留的「首次解压到缓存复用」过时描述；注明 CI 不再上传源码 zip，源码走 GitHub 自动生成的 Source code (zip) |
+| CI 闸门断言 | `tests/test_ci_native_gate.py` | native-launcher 断言改为无 `--zip` 命令；新增断言禁止 `--package --zip` 与 `ADBDeviceCommander_v${ver}.zip` 出现在 Windows job，防止源码 zip 附件回归 |
+
+### 三、验证
+
+- `pytest tests/test_ci_native_gate.py tests/test_build.py`：68 passed；`ruff check .` 通过。
+- 说明：GitHub Release 的 `Source code (tar.gz)` 由平台自动生成，API 不提供单独隐藏/删除
+  tar.gz 的能力，只能同时保留 zip 与 tar.gz；CI 侧已确保不再上传多余的源码 zip 附件。

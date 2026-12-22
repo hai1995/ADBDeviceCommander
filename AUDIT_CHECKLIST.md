@@ -332,3 +332,5 @@
 | 2026-12-22 | 98（清理范围只限系统临时目录，绝不影响用户程序目录）| 按用户要求收紧删除边界：`native/launcher` 与 `launcher.py` 统一只在 `%TEMP%\ADBDeviceCommander\run\<version>-<8hex>` 下解压并退出清理；新增路径重叠检查（临时根与程序目录重叠直接拒绝启动/清理）；Python 启动器移除缓存与 `程序目录/runtime` 回退；程序目录里的用户文件 / 旧版本只读保留。两端补回归，全量 2257 passed / 1 skipped，ruff 通过 | 本轮提交 |
 
 | 2026-12-22 | 99（`adb shell auth` 输出 success 仍误报失败修复）| 第77轮 `_output_reports_success` 仅匹配最后一行原文，真实输出带 ANSI/BOM/控制字符残留或尾部附注行时 `^success` 失配，仍报「命令失败（退出码126）」。修复：清洗 ANSI/不可见控制字符后从末行反向扫描，遇明确失败判失败、遇明确成功判成功、空洞附注行跳过（成功后报错仍失败）。新增 2 项回归，auth 相关 6 项通过，全量 2259 passed / 1 skipped，ruff 全绿 | 本轮提交 |
+
+| 2026-12-22 | 100（CI 产物精简：去除额外源码 zip 附件）| 两份工作流主包构建去掉 `--zip`，不再上传 `ADBDeviceCommander_v<版本>.zip` 源码包；Release 附件仅保留 onefile 主包、onedir 目录版与 `sha256sums.txt`（`latest.json` 仍只指向主包）；GitHub 自动生成的 Source code (zip) 保留，tar.gz 为平台强制附带无法单独移除。README/注释同步，CI 闸门断言改为无 `--zip` 并禁止源码 zip 附件回归 | 本轮提交 |
