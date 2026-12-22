@@ -226,13 +226,13 @@ python build.py --onefile      # 旧式单文件：每次启动都解压整包�
 python build.py --native-launcher  # 原生启动器（第 90 轮起 CI 主包）：首次解压后复用缓存
 python build.py --launcher     # 同上（--launcher 指向原生启动器）
 python build.py --py-launcher  # 旧 PyInstaller 外壳（体积 +8MB，实验，见 FIX_NOTES 第63轮）
-python build.py --onedir       # 目录模式（仅供本机排查：启动快，但分发要整目录）
+python build.py --onedir       # 目录模式（exe + _internal 整目录；CI 同步产出目录版包）
 python build.py --console      # 保留控制台窗口（排查「闪一下就没」）
 python build.py --bump         # 打包前先用 tools/bump_version.py 递增版本号
 python build.py --dry-run      # 只打印将要执行的 PyInstaller 命令
 python build.py --no-deps      # 跳过依赖检查与自动安装
 python build.py --with-numpy   # 把 numpy 也打进包（默认不打，见下）
-python build.py --dist-suffix _fallback  # zip 名加后缀（CI 用它同时打回退包）
+python build.py --dist-suffix _onedir  # zip 名加后缀（CI 用它同时打目录版包）
 ```
 
 产物为 `dist\ADB设备指令台.exe`，**拷一个文件**给同事即可，双击运行、无需 Python，
@@ -255,10 +255,11 @@ python build.py --dist-suffix _fallback  # zip 名加后缀（CI 用它同时打
 > 外壳几十 KB，分发体积基本等于运行时载荷（不再多带 8MB Python 运行时），且原生 exe
 > 不释放 `_MEI` 临时目录，行为更接近普通程序。二次启动跳过整包解压，实测省约 1.6s。
 >
-> **同一次发版仍附一个 onefile 回退包**（文件名带 `_win64_fallback.zip`）：第 63 轮曾在
-> 带联软 EDR 的机器上出现「双击无反应」，原生壳虽降低了风险但未现场复验——若主包在某台
-> 机器打不开，直接换回退包即可（回退包即旧式单文件，行为与第 89 轮前一致）。回退包不参与
-> 自动更新（名字不含 `_win64.zip` 精确后缀，`latest.json` 也只指向主包）。
+> **同一次发版同时提供目录版**（文件名带 `_win64_onedir.zip`，第 94 轮起）：CI 固定产出
+> 两种形态供用户自行选择——主包是单文件原生启动器版；目录版是标准 onedir（把 zip 解压成
+> 文件夹，直接双击里面的 exe 即可，运行期不做任何解压、启动最快，适合 EDR 敏感或想避开
+> 运行期解压的机器）。目录版不参与自动更新（名字不含 `_win64.zip` 精确后缀，`latest.json`
+> 也只指向单文件主包）。
 >
 > **缓存位置三级自救（第 91 轮）**：解压位置依次尝试 `%LOCALAPPDATA%` 缓存 → 系统临时
 > 目录 → **程序所在目录**（exe 旁边），任何一级成功就直接用，绝不把「缓存目录不可用」

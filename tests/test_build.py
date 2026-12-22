@@ -815,20 +815,21 @@ def test_win_package_name_matches_update_asset_suffix():
     assert build.win_package_name().startswith("ADBDeviceCommander_v")
 
 
-def test_win_package_fallback_suffix_not_selected_by_updater():
-    """第 90 轮：onefile 回退包带 _fallback 后缀，绝不能被自动更新误选。
+def test_win_package_onedir_suffix_not_selected_by_updater():
+    """第 94 轮：目录版包带 _onedir 后缀，绝不能被自动更新误选。
 
-    回退包与主包同一次发版产出。若它的名字也命中 ASSET_SUFFIX，latest.json
-    哪怕只列主包，程序走 GitHub releases/latest 兜底时也可能下到回退包，
-    把 EDR 上打不开的形态推给所有人。这里锁死：回退包不命中精确后缀。
+    目录版与主包同一次发版产出。若它的名字也命中 ASSET_SUFFIX，latest.json
+    哪怕只列主包，程序走 GitHub releases/latest 兜底时也可能下到目录版 zip
+    （用户拿到后解压是文件夹，和单文件主包的更新预期不一致）。这里锁死：
+    目录版不命中精确后缀，pick_asset 仍只挑主包。
     """
     from core import update
-    fallback = build.win_package_name(suffix="_fallback")
-    assert fallback.endswith("_win64_fallback.zip")
-    assert not fallback.endswith(update.ASSET_SUFFIX)
-    # pick_asset 面对「主包 + 回退包」时仍挑主包，不受回退包干扰
+    onedir_pkg = build.win_package_name(suffix="_onedir")
+    assert onedir_pkg.endswith("_win64_onedir.zip")
+    assert not onedir_pkg.endswith(update.ASSET_SUFFIX)
+    # pick_asset 面对「主包 + 目录版」时仍挑主包，不受目录版干扰
     got = update.pick_asset([
-        {"name": fallback, "browser_download_url": "u-fallback"},
+        {"name": onedir_pkg, "browser_download_url": "u-onedir"},
         {"name": build.win_package_name(), "browser_download_url": "u-main"},
     ])
     assert got["url"] == "u-main"
@@ -932,6 +933,33 @@ def test_win_package_onedir_includes_internal_and_skips_personal_data(tmp_path):
     assert top + "_internal/python310.dll" in names, "_internal 必须一起进包"
     assert top + "config.json" not in names, "个人配置不得进分发件"
     assert top + "commands.json" not in names, "个人命令库不得进分发件"
+
+
+def test_main_onedir_package_produces_ci_onedir_zip(monkeypatch, tmp_path):
+    """CI 第 94 轮命令 `--mode onedir --package --dist-suffix _onedir` 端到端：
+    产出 dist/<APP>/ 目录版并打成 ..._win64_onedir.zip，zip 内含 exe + _internal。"""
+    exe_name = build.APP_NAME + (".exe" if os.name == "nt" else "")
+    staged = tmp_path / "build" / "dist_stage" / build.APP_NAME
+    staged.mkdir(parents=True)
+    (staged / exe_name).write_bytes(b"MZ" * (2 * 1024 * 1024))
+    (staged / "_internal").mkdir()
+    (staged / "_internal" / "python310.dll").write_bytes(b"DLL")
+    monkeypatch.setattr(build, "check_sources", lambda: [])
+    monkeypatch.setattr(build, "clean_junk", lambda root: [])
+    monkeypatch.setattr(build, "_file_locked", lambda p: False)
+    monkeypatch.setattr(build, "run_pyinstaller", lambda args, dry: (0, ""))
+    dist = tmp_path / "dist"
+    rc = build.main(["--mode", "onedir", "--no-deps", "--package",
+                     "--dist-suffix", "_onedir",
+                     "--work-dir", str(tmp_path / "build"),
+                     "--dist-dir", str(dist)])
+    assert rc == 0
+    zp = dist / build.win_package_name(build.ROOT, "_onedir")
+    assert zp.is_file(), list(dist.iterdir())
+    names = zipfile.ZipFile(zp).namelist()
+    top = zp.stem + "/"
+    assert top + exe_name in names
+    assert top + "_internal/python310.dll" in names
 
 
 def test_native_dll_is_embedded_at_bundle_root(tmp_path, monkeypatch):

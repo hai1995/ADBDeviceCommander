@@ -13,7 +13,7 @@
     python build.py                 # 单文件 exe（默认）：分发件就是**一个 exe**
     python build.py --onefile       # 同上（写出来更明确）
     python build.py --launcher      # 两段式（实验）：启动器 + 尾部载荷，首次解压后复用缓存
-    python build.py --onedir        # 目录模式（仅供本机排查：启动快，但分发要整目录）
+    python build.py --onedir        # 目录模式（exe + _internal 整目录；CI 同步产出目录版包）
     python build.py --console       # 保留控制台窗口（排查「闪一下就没」）
     python build.py --bump          # 打包前先用 tools/bump_version.py 递增版本号
     python build.py --no-deps       # 跳过依赖检查与自动安装
@@ -712,9 +712,9 @@ def win_package_name(root: Path = ROOT, suffix: str = "") -> str:
     出「该给 Windows 用户下哪一个」，改名会让更新检查退化成「随便挑一个 zip」。
     tests/test_build.py 有断言盯着这两个常量一致。
 
-    `suffix` 只用于「同一次发版打多个形态包」的场景（第 90 轮：默认原生启动器
-    包 + onefile 回退包）。默认空串时名字完全不变，更新器仍只认主包；回退包带
-    `_fallback` 之类后缀，不会命中 ASSET_SUFFIX，故不会被自动更新误选。
+    `suffix` 只用于「同一次发版打多个形态包」的场景（第 94 轮：默认原生启动器
+    单文件包 + onedir 目录版包）。默认空串时名字完全不变，更新器仍只认主包；目录版
+    带 `_onedir` 后缀，不会命中 ASSET_SUFFIX，故不会被自动更新误选。
     """
     return f"ADBDeviceCommander_v{app_version(root)}_win64{suffix}.zip"
 
@@ -956,7 +956,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                          "被 EDR 误判；"
                          "onefile-launcher=两段式（旧 Python 外壳，实验）：启动器体积 +约 8MB，"
                          "在带 EDR 的机器上可能被拦（详见 FIX_NOTES 第 63/89 轮）；"
-                         "onedir=目录模式（仅供本机排查：启动快，但分发要整目录）")
+                         "onedir=目录模式（exe + _internal 整目录打包：解压即用、无运行期解压，"
+                         "CI 与主包同时产出目录版供用户选择）")
     # 文档（本文件头部说明与 README）一直写着 `--onedir` / `--onefile`，但实际只存在
     # `--mode`：照文档执行会直接 `error: unrecognized arguments: --onedir` 退出码 2。
     # 这里补成同义开关，两条路都能走。
@@ -970,7 +971,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
                     const="onefile-launcher",
                     help="等价于 --mode onefile-launcher：旧 PyInstaller 外壳（体积 +8MB，实验）")
     ap.add_argument("--onedir", dest="mode", action="store_const", const="onedir",
-                    help="等价于 --mode onedir（目录模式：仅供本机排查）")
+                    help="等价于 --mode onedir（目录模式：CI 同步产出的目录版包）")
     ap.add_argument("--onefile", dest="mode", action="store_const", const="onefile",
                     help="等价于 --mode onefile（旧式单文件：每次启动都解压整包）")
     ap.add_argument("--with-numpy", dest="with_numpy", action="store_true",
@@ -1000,7 +1001,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
                     help="exe 打完后，额外产出「双击即用」的 Windows 分发 zip"
                          "（ADBDeviceCommander_v<版本>_win64.zip）")
     ap.add_argument("--dist-suffix", default="",
-                    help="分发 zip 名的附加后缀（如 _fallback）：同一次发版打第二个包"
+                    help="分发 zip 名的附加后缀（如 _onedir）：同一次发版打第二个形态包"
                          "时用，避免覆盖主包；主包不带此参数，更新检查仍只认主包")
     ap.add_argument("--require-native", action="store_true",
                     help="要求 backend/adc_mf_sink.dll 必须存在（CI 发版闸门）："

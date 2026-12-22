@@ -28,10 +28,13 @@ def _assert_native_gate(name):
     # 3) 指纹自证闸门：DLL 指纹必须等于源码，防止旧 DLL 混进产物
     assert "tools/check_native_dll.py" in block, name
     # 4) 构建命令必须开 --require-native，缺 dll 直接失败不静默降级。
-    #    第 90 轮起一次发版打两个包：主包原生启动器 + onefile 回退包，
+    #    第 94 轮起一次发版打两种形态：主包原生启动器（单文件）+ 目录版 onedir，
     #    两者都必须带 --require-native（缺 dll 时任一包都不能静默降级）。
     assert "python build.py --mode native-launcher --package --zip --require-native" in block, name
-    assert "python build.py --mode onefile --package --dist-suffix _fallback --require-native" in block, name
+    assert "python build.py --mode onedir --package --dist-suffix _onedir --require-native" in block, name
+    assert "_fallback" not in block, name
+    # 5) Release 附件必须同时包含两种形态（缺任一个都会导致发版步骤报错/用户少一种选择）
+    assert "ADBDeviceCommander_v${ver}_win64_onedir.zip" in block, name
 
 
 def test_release_workflow_native_gate():

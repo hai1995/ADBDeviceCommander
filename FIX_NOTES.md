@@ -1,6 +1,13 @@
 # 修复说明
 
-- **启动失败根因闭环：载荷条目全部 ASCII 化（最新一轮，第 92 轮，用户反馈）**：
+- **CI 同时产出两种形态包：原生启动器单文件版 + onedir 目录版（最新一轮，第 94 轮，用户想法）**：
+  按用户选择，每次发版固定产出两种形态供自行挑选——主包仍是原生启动器单文件版
+  （`..._win64.zip`，自动更新指向它），新增目录版（`..._win64_onedir.zip`，PyInstaller
+  onedir 整目录打包，解压后直接运行、无运行期解压，适合 EDR 敏感或追求最快启动的机器）；
+  移除旧 onefile 回退包。目录版名带 `_onedir` 后缀，不命中 `ASSET_SUFFIX`，不会被自动更新
+  误选。详见第 94 轮正文。
+
+- **启动失败根因闭环：载荷条目全部 ASCII 化（第 92 轮，用户反馈）**：
   第 91 轮三级自救版把真正根因暴露了出来——`launcher.log` 显示三处缓存位置全挂在
   **同一个条目**上：中文文件名以 UTF-8 传给 ANSI 代码页的文件 API，Win32 错误 1113
   （ERROR_NO_UNICODE_TRANSLATION）。**不是 EDR 拦截**。修复：载荷内层主程序改写为
@@ -1757,3 +1764,37 @@ exe 名是 UTF-8 字节；而 miniz/CRT 在中文 Windows 上用 ANSI（GBK）�
   - `test_main_self_heals_to_program_dir_when_launch_blocked`：Python 侧前两级 `Popen`
     抛 `PermissionError`，断言第三次落到程序目录并成功。
 - `pytest tests/test_launcher.py tests/test_native_launcher.py`：`34 passed`。
+
+---
+
+## 第 94 轮：CI 同时产出单文件版与目录版（用户想法 · 2026-12-22）
+
+### 一、需求与结论
+
+用户希望 CI 构建直接产出两种形式的包，让用户自行选择。确认采用「原生启动器单文件版 +
+onedir 目录版」共 2 个包：
+
+| 形态 | 文件名 | 构建命令 | 说明 |
+|---|---|---|---|
+| 单文件版（主包/自动更新目标） | `ADBDeviceCommander_v<ver>_win64.zip` | `--mode native-launcher --package --zip --require-native` | 原生启动器 + 尾部载荷，单个 exe 双击即用，二次启动复用缓存 |
+| 目录版 | `ADBDeviceCommander_v<ver>_win64_onedir.zip` | `--mode onedir --package --dist-suffix _onedir --require-native` | exe + `_internal/` 整目录打包；解压后直接运行，运行期不做任何解压 |
+
+旧 onefile 回退包（`_win64_fallback.zip`）由目录版替代并从 CI / Release 附件移除。
+
+### 二、改动
+
+| 改动 | 文件 | 说明 |
+|---|---|---|
+| CI 构建命令与附件 | `.github/workflows/build.yml`、`release.yml` | 两条构建命令改为「原生启动器主包 + onedir 目录版」；Release 附件加入 `_win64_onedir.zip`、移除 `_win64_fallback.zip`；`latest.json` 仍只指向主包 |
+| 更新器防误选 | `tests/test_build.py` | 原 `_fallback` 后缀用例改为 `_onedir` 后缀，锁死目录版不命中 `ASSET_SUFFIX` 且 `pick_asset` 仍挑主包；新增 `--mode onedir --package --dist-suffix _onedir` 端到端产物测试（zip 内含 exe + `_internal`） |
+| CI 闸门 | `tests/test_ci_native_gate.py` | 断言两份 workflow 的 onedir 构建命令带 `--require-native`、Release 附件含 `_win64_onedir.zip`、不再残留 `_fallback` |
+| 文案与帮助 | `build.py`、`README.md` | `--onedir` 说明由「仅供本机排查」改为正式发布的目录版；`--dist-suffix` 示例改 `_onedir`；README 打包说明同步为双形态包 |
+
+### 三、验证
+
+- `pytest tests/test_ci_native_gate.py tests/test_build.py tests/test_launcher.py tests/test_native_launcher.py`：102 passed。
+- 目录版 `--package` 打包复用既有 `make_win_package(..., mode="onedir")`：整目录遍历并排除
+  `config.json` / `commands.json` / 崩溃日志等个人数据；`--require-native` 与主包一致，缺
+  native DLL 直接构建失败。
+- 目录版与主包同次发版互不覆盖：`win_package_name(suffix="_onedir")` 产出
+  `..._win64_onedir.zip`，不命中 `core.update.ASSET_SUFFIX`（`_win64.zip`）。
