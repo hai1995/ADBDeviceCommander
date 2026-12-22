@@ -313,3 +313,5 @@
 ---
 
 > **维护提示**：每完成一轮审查或修复，请同步更新「进度总览」「模块审查矩阵」「已修复缺陷台账」「待办清单」「更新日志」五个部分，并随代码一并提交推送到 `main`。
+
+| 2026-12-22 | 93（启动失败根因闭环：拉起失败区分与三级回退）| 第 92 轮 ASCII 化后解压成功，但现场日志出现「内层程序退出，code=1」且同秒退出——若 Python 真抛异常 PyInstaller 模态弹窗会阻塞，故实为 `CreateProcessA` 拉起内层 exe 失败（EDR 拦截从 `%LOCALAPPDATA%` 执行释放文件），旧实现把拉起失败直接当作退出码 1 且不回退。修复：`launch_child` 用 `launched/spawn_err` 区分拉起失败与退出码并保留 `GetLastError`；拉起失败纳入「缓存→临时→程序目录」三级回退；改用宽字符 `CreateProcessW` 规避 ANSI 1113；Python 启动器同步捕获 `Popen` 的 `OSError` 回退。新增 2 项回归（C gcc 端到端 + Python 侧），`tests/test_launcher.py tests/test_native_launcher.py` 34 passed | 本轮提交 |

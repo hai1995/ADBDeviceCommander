@@ -328,6 +328,41 @@ def test_main_self_heals_to_program_dir_when_cache_and_temp_blocked(tmp_path, mo
     assert "退回程序所在目录" in log                     # 降级过程留下取证日志
 
 
+def test_main_self_heals_to_program_dir_when_launch_blocked(tmp_path, monkeypatch):
+    """第 93 轮现场：缓存解压成功但释放出来的 exe 被 EDR 拦截执行（Popen 抛
+    OSError）。main 必须记录真实错误并沿「缓存 → 临时 → 程序目录」继续尝试，
+    而不是把拉起失败当成内层程序退出 code=1。"""
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    exe, _foot, _payload = _exe_with_payload(tmp_path)
+    dist_exe = dist / "app.bin"
+    shutil.copy2(exe, dist_exe)
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(dist_exe))
+    monkeypatch.setattr(launcher, "cache_root", lambda: tmp_path / "cache")
+    monkeypatch.setenv("TEMP", str(tmp_path / "temp"))
+    monkeypatch.setenv("TMP", str(tmp_path / "temp"))
+
+    attempts = []
+
+    def fake_launch(inner, program_dir, argv=None):
+        attempts.append(Path(inner))
+        if len(attempts) <= 2:                 # 缓存、临时目录：模拟被拦执行
+            raise PermissionError(13, "Access is denied")
+        return 0
+
+    monkeypatch.setattr(launcher, "launch", fake_launch)
+
+    code = launcher.main([])
+    assert code == 0
+    assert len(attempts) == 3
+    assert attempts[-1].parent.parent == dist / "runtime"
+    log = (dist / "launcher.log").read_text(encoding="utf-8")
+    assert "拉起内层程序失败" in log
+    assert "内层程序退出，code=1" not in log
+
+
 def test_make_payload_zip_renames_inner_exe_to_ascii(tmp_path):
     """第 92 轮：中文 Windows 的 ANSI 代码页文件 API 解压不了 UTF-8 中文名
     （Win32 1113），载荷内层主程序必须一律改写为 ASCII 名。

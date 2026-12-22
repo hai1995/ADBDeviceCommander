@@ -1716,3 +1716,44 @@ exe 名是 UTF-8 字节；而 miniz/CRT 在中文 Windows 上用 ANSI（GBK）�
   复跑通过）。`pyflakes` / `ruff` 改动文件全绿（test_build.py 的 UP031 为基线遗留）。
 - 现场预期：`%LOCALAPPDATA%` 缓存解压成功 → 二次启动走缓存，省约 1.6s；
   `launcher.log` 如仍有失败将带错误码精确定位。
+
+---
+
+## 第 93 轮：启动失败根因闭环——拉起失败与退出码区分 + 拉起阶段三级回退（用户反馈 · 2026-12-22）
+
+### 一、根因（第 92 轮 ASCII 化后首次真正进入拉起阶段）
+
+用户在联软 EDR 机器复测第 92 轮版（version=2026.1221.0923），`launcher.log`：
+
+> 首次运行，正在解压运行环境…
+> 运行环境就绪：`C:\Users\OD-HUANGHAI\AppData\Local\ADBDeviceCommander\runtime\2026.1221.0923-0bc5e936\ADBDeviceCommander.exe`
+> 拉起内层程序，program_dir=`C:\UniAccessAgentDownloadData\ADBDeviceCommander`
+> 内层程序退出，code=1
+
+解压已全部成功，但内层进程在同一秒内就以 code=1 退出。关键推理：若内层 Python
+真的启动并抛出未捕获异常，PyInstaller windowed 启动器会弹出**模态**异常对话框，
+进程会卡在对话框上等待用户关闭，不可能同秒退出。因此实际发生的是
+`CreateProcessA` 失败（联软 EDR 拦截从 `%LOCALAPPDATA%` 缓存执行释放出来的 exe），
+而旧实现把所有拉起失败直接 `return 1`，main 打出误导性的「内层程序退出，code=1」：
+既没有系统错误码，也没有触发第 91 轮已有的三级自救链（那条链只包在解压阶段）。
+
+### 二、修复
+
+| 改动 | 文件 | 说明 |
+|---|---|---|
+| 区分拉起失败 / 子进程退出码 | `native/launcher/launcher.c` | `launch_child` 新增 `launched` / `spawn_err` 出参；Windows 下 `CreateProcessW` 失败保留 `GetLastError()`；POSIX 下用带 `FD_CLOEXEC` 的管道把 `execv` 失败 errno 回传父进程（与 Windows 语义一致，便于本机端到端测试） |
+| 拉起阶段三级回退 | `native/launcher/launcher.c` | 候选位置表统一为「用户缓存 → 系统临时目录 → 程序所在目录」；解压失败或**拉起失败**都继续尝试下一位置；全部拉起失败时弹窗给出系统错误码与安全软件白名单指引，不再伪装成 code=1 |
+| 拉起失败落日志 | `native/launcher/launcher.c` | 新增「拉起内层程序失败（err=...），尝试下一运行位置」，保留旧日志行帮助取证 |
+| 宽字符 CreateProcessW | `native/launcher/launcher.c` | 路径经 `CP_ACP → UTF-16` 转换后用 `CreateProcessW`，避免中文用户名/安装目录下 ANSI `CreateProcessA` 报 1113 的同类问题 |
+| Python 外壳同步 | `launcher.py` | 新增 `_candidate_roots`；`launch()` 的 `Popen` 抛 `OSError` 时记录真实错误并改试下一位置，不再与子进程退出码混淆 |
+
+### 三、验证
+
+- gcc `-Wall` 编译通过（警告均为第三方 miniz 既有）；MSVC 由 CI Windows job 覆盖。
+- 新增 2 项回归：
+  - `test_native_falls_back_when_launch_blocked_in_cache`：预置 marker 匹配但内层无执行
+    权限的缓存（execv EACCES），断言自动降级到临时目录成功、日志含「拉起内层程序失败」
+    且不含「内层程序退出，code=1」；
+  - `test_main_self_heals_to_program_dir_when_launch_blocked`：Python 侧前两级 `Popen`
+    抛 `PermissionError`，断言第三次落到程序目录并成功。
+- `pytest tests/test_launcher.py tests/test_native_launcher.py`：`34 passed`。

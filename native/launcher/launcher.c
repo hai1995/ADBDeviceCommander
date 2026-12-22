@@ -628,7 +628,19 @@ static void cleanup_old(const char *root, const char *keep) {
 /* ------------------------------------------------------------------ */
 /* 拉起内层程序                                                        */
 /* ------------------------------------------------------------------ */
-static int launch_child(const char *inner, const char *program_dir, char **child_argv, int child_argc) {
+/* 拉起内层程序。返回子进程退出码；若**根本没拉起来**（CreateProcess/exec
+ * 失败），把 *launched 置 0、系统错误码写入 *spawn_err。
+ *
+ * 为什么必须区分「没拉起来」和「拉起来后退出了 code=1」：
+ *   * CreateProcessA 在某台带 EDR 的机器上被拦时返回 FALSE，旧实现直接
+ *     return 1，main 打出的日志是「内层程序退出，code=1」——看起来像 Python
+ *     崩了，实际内层一行代码都没执行，而且没有任何错误码可用于定位；
+ *   * 只有把两者分开，main 才能在「拉起失败」时继续试下一个运行位置
+ *     （第 93 轮现场：缓存能解压、但 AppData 里释放的 exe 被拦，程序目录可跑）。 */
+static int launch_child(const char *inner, const char *program_dir, char **child_argv,
+                        int child_argc, int *launched, long *spawn_err) {
+    *launched = 0;
+    *spawn_err = 0;
     /* 把分发目录注入子进程；数数据落这里，不落缓存 */
 #ifdef _WIN32
     SetEnvironmentVariableA(ENV_PROGRAM_DIR, program_dir);
@@ -643,14 +655,44 @@ static int launch_child(const char *inner, const char *program_dir, char **child
         strncat(cmdline, child_argv[i], sizeof(cmdline) - strlen(cmdline) - 1);
         if (needs_q) strncat(cmdline, "\"", sizeof(cmdline) - strlen(cmdline) - 1);
     }
-    STARTUPINFOA si;
+    /* 用宽字符版 CreateProcessW：本进程里 inner / program_dir 可能来自 ANSI API
+     * （GetModuleFileNameA / getenv），中文用户名或中文安装目录下 CreateProcessA
+     * 会以 1113（ERROR_NO_UNICODE_TRANSLATION）失败。CP_ACP → UTF-16 与原编码
+     * 一致，纯 ASCII 路径下行为完全相同。 */
+    int wi_n = MultiByteToWideChar(CP_ACP, 0, inner, -1, NULL, 0);
+    int wc_n = MultiByteToWideChar(CP_ACP, 0, cmdline, -1, NULL, 0);
+    int wd_n = MultiByteToWideChar(CP_ACP, 0, program_dir, -1, NULL, 0);
+    if (wi_n <= 0 || wc_n <= 0 || wd_n <= 0) {
+        *spawn_err = (long)GetLastError();
+        if (!*spawn_err) *spawn_err = 8;      /* ERROR_NOT_ENOUGH_MEMORY */
+        return 1;
+    }
+    wchar_t *w_inner = (wchar_t *)malloc((size_t)wi_n * sizeof(wchar_t));
+    wchar_t *w_cmdline = (wchar_t *)malloc((size_t)wc_n * sizeof(wchar_t));
+    wchar_t *w_dir = (wchar_t *)malloc((size_t)wd_n * sizeof(wchar_t));
+    if (!w_inner || !w_cmdline || !w_dir) {
+        free(w_inner); free(w_cmdline); free(w_dir);
+        *spawn_err = 8;
+        return 1;
+    }
+    MultiByteToWideChar(CP_ACP, 0, inner, -1, w_inner, wi_n);
+    MultiByteToWideChar(CP_ACP, 0, cmdline, -1, w_cmdline, wc_n);
+    MultiByteToWideChar(CP_ACP, 0, program_dir, -1, w_dir, wd_n);
+
+    STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     memset(&si, 0, sizeof(si));
     memset(&pi, 0, sizeof(pi));
     si.cb = sizeof(si);
-    BOOL ok = CreateProcessA(inner, cmdline, NULL, NULL, FALSE, 0, NULL,
-                             program_dir, &si, &pi);
-    if (!ok) return 1;
+    BOOL ok = CreateProcessW(w_inner, w_cmdline, NULL, NULL, FALSE, 0, NULL,
+                             w_dir, &si, &pi);
+    long err = ok ? 0 : (long)GetLastError();
+    free(w_inner); free(w_cmdline); free(w_dir);
+    if (!ok) {
+        *spawn_err = err;
+        return 1;
+    }
+    *launched = 1;
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 0;
     GetExitCodeProcess(pi.hProcess, &code);
@@ -659,21 +701,81 @@ static int launch_child(const char *inner, const char *program_dir, char **child
     return (int)code;
 #else
     setenv(ENV_PROGRAM_DIR, program_dir, 1);
+    /* 用一根带 CLOEXEC 的管道区分「exec 成功」与「exec 失败」：成功时 fd 随
+     * exec 关闭，父进程读到 EOF；失败时子进程把 errno 写回来，父进程才能像
+     * Windows 的 CreateProcess 失败一样继续尝试下一个运行位置。 */
+    int pfd[2];
+    if (pipe(pfd) != 0) {
+        *spawn_err = errno;
+        return 1;
+    }
+    fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
     pid_t pid = fork();
-    if (pid < 0) return 1;
+    if (pid < 0) {
+        *spawn_err = errno;
+        close(pfd[0]);
+        close(pfd[1]);
+        return 1;
+    }
     if (pid == 0) {
-        if (chdir(program_dir) != 0) { _exit(127); }
+        close(pfd[0]);
         char **argv = (char **)malloc((size_t)(child_argc + 2) * sizeof(char *));
+        if (!argv) {
+            int e = ENOMEM;
+            (void)!write(pfd[1], &e, sizeof(e));
+            _exit(127);
+        }
         argv[0] = (char *)inner;
         for (int i = 0; i < child_argc; ++i) argv[i + 1] = child_argv[i];
         argv[child_argc + 1] = NULL;
+        if (chdir(program_dir) != 0) {
+            int e = errno;
+            (void)!write(pfd[1], &e, sizeof(e));
+            _exit(127);
+        }
         execv(inner, argv);
+        int e = errno;
+        (void)!write(pfd[1], &e, sizeof(e));
         _exit(127);
     }
+    close(pfd[1]);
+    int child_errno = 0;
+    ssize_t rn;
+    do {
+        rn = read(pfd[0], &child_errno, sizeof(child_errno));
+    } while (rn < 0 && errno == EINTR);
+    close(pfd[0]);
+    if (rn == (ssize_t)sizeof(child_errno)) {
+        int status = 0;
+        waitpid(pid, &status, 0);
+        *spawn_err = child_errno;
+        return 1;
+    }
+    *launched = 1;
     int status = 0;
     waitpid(pid, &status, 0);
     return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
 #endif
+}
+
+/* 往候选位置表里追加一个（去重、忽略空串） */
+static void add_root(char roots[][2048], int *n, int max, const char *root) {
+    if (!root || !*root || *n >= max) return;
+    for (int i = 0; i < *n; ++i) {
+        if (strcmp(roots[i], root) == 0) return;
+    }
+    snprintf(roots[*n], 2048, "%s", root);
+    ++(*n);
+}
+
+/* 去掉路径最后一段，得到所在目录 */
+static void strip_last_component(char *path) {
+    for (size_t i = strlen(path); i > 0; --i) {
+        if (path[i - 1] == PATH_SEP || path[i - 1] == '/') {
+            if (i > 1) path[i - 1] = '\0';
+            break;
+        }
+    }
 }
 
 /* 取当前 exe 的完整路径 */
@@ -715,57 +817,101 @@ int main(int argc, char **argv) {
              foot.version, foot.size / 1024.0 / 1024.0);
     log_line(msg);
 
-    char root[2048];
-    cache_root(root, sizeof(root));
-    char inner[4096] = "";
-    if (ensure_runtime(exe, &foot, root, inner, sizeof(inner)) != 0) {
-        /* 默认缓存位置不可用（企业策略 / 安全软件拦截）→ 依次退回：
-           系统临时目录 → 程序所在目录。这次启动会慢一些，但绝不能把
-           错误直接抛给用户 —— 只要本机还有一处能落盘，就自己解压自救。 */
-        char alt[2048];
+    /* 三个运行位置：用户缓存 → 系统临时目录 → 程序所在目录。
+     * 第 91 轮用于「解压失败」回退；第 93 轮起「拉起失败」也沿同一条链回退：
+     * 现场（联软 EDR）缓存目录能解压成功，但释放到 %LOCALAPPDATA% 的 exe 被
+     * 拦截执行（CreateProcess 直接失败）——旧实现只尝试第一个位置，失败被
+     * 伪装成「内层程序退出 code=1」。 */
+    char roots[3][2048];
+    int nroots = 0;
+    char r[2048];
+    cache_root(r, sizeof(r));
+    add_root(roots, &nroots, 3, r);
 #ifdef _WIN32
+    {
         const char *tmp = getenv("TEMP");
         if (!tmp || !*tmp) tmp = getenv("TMP");
         if (!tmp || !*tmp) tmp = ".";
-        snprintf(alt, sizeof(alt), "%s" DIR_SEP_STR APP_DIRNAME DIR_SEP_STR "runtime", tmp);
+        snprintf(r, sizeof(r), "%s" DIR_SEP_STR APP_DIRNAME DIR_SEP_STR "runtime", tmp);
+        add_root(roots, &nroots, 3, r);
+    }
 #else
+    {
         const char *tmp = getenv("TMPDIR");
-        snprintf(alt, sizeof(alt), "%s/" APP_DIRNAME "/runtime", tmp && *tmp ? tmp : "/tmp");
+        snprintf(r, sizeof(r), "%s/" APP_DIRNAME "/runtime",
+                 tmp && *tmp ? tmp : "/tmp");
+        add_root(roots, &nroots, 3, r);
+    }
 #endif
-        log_line("默认缓存位置不可用，退回系统临时目录");
-        if (ensure_runtime(exe, &foot, alt, inner, sizeof(inner)) != 0) {
-            /* 临时目录也被拦（部分 EDR 连 %TEMP% 里写 exe 都拦）→ 退回
-               程序所在目录：launcher.log 能写在这里，可写性已被证明。 */
-            snprintf(alt, sizeof(alt), "%s" DIR_SEP_STR "runtime", g_program_dir);
-            log_line("临时目录也不可用，退回程序所在目录");
-            if (ensure_runtime(exe, &foot, alt, inner, sizeof(inner)) != 0) {
-                fail_dialog("启动失败：运行环境解压失败。\n"
-                            "已依次尝试：用户缓存目录、系统临时目录、程序所在目录，"
-                            "均被系统或安全软件拒绝。\n"
-                            "详情见程序目录下的 launcher.log。");
-                return 1;
+    snprintf(r, sizeof(r), "%s" DIR_SEP_STR "runtime", g_program_dir);
+    add_root(roots, &nroots, 3, r);
+
+    int tried_launch = 0;          /* 是否至少成功解压过一次（进入过拉起阶段） */
+    int last_phase_launch = 0;     /* 最后一次失败是否发生在「拉起」阶段 */
+    long last_spawn_err = 0;
+    for (int i = 0; i < nroots; ++i) {
+        char inner[4096] = "";
+        if (ensure_runtime(exe, &foot, roots[i], inner, sizeof(inner)) != 0) {
+            last_phase_launch = 0;
+            last_spawn_err = 0;
+            if (i == 0) {
+                log_line("默认缓存位置不可用，退回系统临时目录");
+            } else if (i == 1) {
+                log_line("临时目录也不可用，退回程序所在目录");
             }
+            continue;
         }
-        snprintf(root, sizeof(root), "%s", alt);
+
+        snprintf(msg, sizeof(msg), "运行环境就绪：%s", inner);
+        log_line(msg);
+
+        char parent[4096];
+        snprintf(parent, sizeof(parent), "%s", inner);
+        strip_last_component(parent);
+        cleanup_old(roots[i], parent);
+
+        snprintf(msg, sizeof(msg), "拉起内层程序，program_dir=%s", g_program_dir);
+        log_line(msg);
+
+        int launched = 0;
+        long spawn_err = 0;
+        int code = launch_child(inner, g_program_dir, argv + 1, argc - 1,
+                                &launched, &spawn_err);
+        tried_launch = 1;
+        if (!launched) {
+            /* 关键：内层程序根本没起来（CreateProcess/exec 失败）——记录系统
+             * 错误码并继续尝试下一个运行位置，而不是当成子进程退出 code=1。 */
+            last_phase_launch = 1;
+            last_spawn_err = spawn_err;
+            snprintf(msg, sizeof(msg),
+                     "拉起内层程序失败（err=%ld），尝试下一运行位置", spawn_err);
+            log_line(msg);
+            continue;
+        }
+        last_phase_launch = 0;
+        snprintf(msg, sizeof(msg), "内层程序退出，code=%d", code);
+        log_line(msg);
+        return code;
     }
 
-    snprintf(msg, sizeof(msg), "运行环境就绪：%s", inner);
-    log_line(msg);
-
-    char parent[4096];
-    snprintf(parent, sizeof(parent), "%s", inner);
-    for (size_t i = strlen(parent); i > 0; --i) {
-        if (parent[i - 1] == PATH_SEP) { parent[i - 1] = '\0'; break; }
+    if (tried_launch && last_phase_launch) {
+        char dlg[2048];
+        snprintf(dlg, sizeof(dlg),
+                 "启动失败：内层程序无法启动（系统错误码 %ld）。\n"
+                 "已依次尝试：用户缓存目录、系统临时目录、程序所在目录。\n"
+                 "常见原因：安全软件 / EDR 拦截了释放出来的可执行文件，或该位置不允许执行。\n"
+                 "请将程序复制到普通目录（如 D:\\Apps\\ADB设备指令台）后重试，"
+                 "或把程序目录加入安全软件白名单。\n"
+                 "详情见程序目录下的 launcher.log。",
+                 last_spawn_err);
+        fail_dialog(dlg);
+        return 1;
     }
-    cleanup_old(root, parent);
-
-    snprintf(msg, sizeof(msg), "拉起内层程序，program_dir=%s", g_program_dir);
-    log_line(msg);
-
-    int code = launch_child(inner, g_program_dir, argv + 1, argc - 1);
-    snprintf(msg, sizeof(msg), "内层程序退出，code=%d", code);
-    log_line(msg);
-    return code;
+    fail_dialog("启动失败：运行环境解压失败。\n"
+                "已依次尝试：用户缓存目录、系统临时目录、程序所在目录，"
+                "均被系统或安全软件拒绝。\n"
+                "详情见程序目录下的 launcher.log。");
+    return 1;
 }
 
 #ifdef _WIN32

@@ -159,6 +159,58 @@ def test_native_falls_back_to_program_dir_when_cache_and_temp_blocked(tmp_path):
 
 
 @gcc_required
+def test_native_falls_back_when_launch_blocked_in_cache(tmp_path):
+    """第 93 轮现场：缓存解压成功，但释放到缓存的 exe 被 EDR 拦截执行。
+
+    必须明确区分「根本没拉起来」与「拉起来后退出了 code=1」：前者记录系统
+    错误码并改试下一个运行位置（临时目录 / 程序目录），而不是打印误导性的
+    「内层程序退出，code=1」。
+    """
+    launcher_bin = _compile_native(tmp_path)
+    dist = tmp_path / "dist"
+    exe, foot, _payload = _make_packaged_exe(dist, launcher_bin)
+
+    # 预置一份「缓存命中」的假运行环境：marker 与 footer 完全匹配，但内层
+    # 程序没有执行权限（execv 返回 EACCES），等价于被安全软件拦下执行。
+    cache = tmp_path / "cache"
+    vdir = cache / "{}-{}".format(foot["version"], foot["sha256"][:8])
+    vdir.mkdir(parents=True)
+    (vdir / pylauncher.MARKER_NAME).write_text(json.dumps({
+        "version": foot["version"], "sha256": foot["sha256"], "exe": "app.sh",
+    }), encoding="utf-8")
+    broken_inner = vdir / "app.sh"
+    broken_inner.write_text("#!/bin/sh\n", encoding="utf-8")
+    broken_inner.chmod(0o644)
+
+    # 临时目录也预置一份同样「拉不起来」的缓存：现场 EDR 往往成片拦执行。
+    tmp_root = tmp_path / "temp" / pylauncher.APP_DIRNAME / "runtime"
+    vdir2 = tmp_root / vdir.name
+    vdir2.mkdir(parents=True)
+    (vdir2 / pylauncher.MARKER_NAME).write_text(json.dumps({
+        "version": foot["version"], "sha256": foot["sha256"], "exe": "app.sh",
+    }), encoding="utf-8")
+    broken_inner2 = vdir2 / "app.sh"
+    broken_inner2.write_text("#!/bin/sh\n", encoding="utf-8")
+    broken_inner2.chmod(0o644)
+
+    env = os.environ.copy()
+    env["ADCDC_CACHE_ROOT"] = str(cache)
+    env["TMPDIR"] = str(tmp_path / "temp")
+    env.pop("TEMP", None)
+    env.pop("TMP", None)
+    r = subprocess.run([str(exe)], env=env, capture_output=True, text=True)
+
+    assert r.returncode == 7, r.stderr             # 改试程序目录后成功拉起
+    assert "PD=" + str(dist) in r.stdout
+    log = (dist / "launcher.log").read_text(encoding="utf-8", errors="replace")
+    assert "拉起内层程序失败" in log
+    assert "尝试下一运行位置" in log
+    assert "内层程序退出，code=1" not in log         # 拉起失败不能被冒充成退出码
+    inners = list((dist / "runtime").rglob("app.sh"))
+    assert len(inners) == 1
+
+
+@gcc_required
 def test_native_first_run_extracts_and_launches(tmp_path):
     launcher_bin = _compile_native(tmp_path)
     exe, foot, _payload = _make_packaged_exe(tmp_path, launcher_bin)

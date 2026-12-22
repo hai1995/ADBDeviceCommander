@@ -367,7 +367,11 @@ def cleanup_old(root: Path | None = None, keep: Path | None = None,
 # 拉起内层程序
 # ---------------------------------------------------------------------------
 def launch(inner_exe, program_dir, argv=None) -> int:
-    """拉起缓存里的程序并等它退出（退出码原样透传）。"""
+    """拉起缓存里的程序并等它退出（退出码原样透传）。
+
+    拉起失败时让 OSError 抛出，由 main 判断并改试下一个运行位置 —— 不能把
+    「Popen 失败」混同为「子进程退出 code=1」。
+    """
     argv = list(sys.argv[1:] if argv is None else argv)
     env = os.environ.copy()
     # 关键：内层程序据此把 config.json / commands.json / logs 落在**分发目录**，
@@ -376,6 +380,31 @@ def launch(inner_exe, program_dir, argv=None) -> int:
     proc = subprocess.Popen([str(inner_exe)] + argv,
                             cwd=str(program_dir), env=env)
     return proc.wait()
+
+
+def _candidate_roots(program_dir: Path) -> list[Path]:
+    """按优先级给出运行环境的候选落盘位置：用户缓存 → 系统临时目录 → 程序目录。
+
+    第 91 轮用于「解压失败」回退；第 93 轮起「拉起失败」也沿同一条链回退：
+    现场（联软 EDR）缓存在 %LOCALAPPDATA% 能解压成功，但释放出来的 exe
+    被拦截执行（Popen 直接抛 OSError），此时要能自动改试允许执行的位置。
+    """
+    roots: list[Path] = []
+    seen: set[str] = set()
+
+    def add(p) -> None:
+        path = Path(p)
+        key = os.path.normcase(os.path.abspath(str(path)))
+        if key in seen:
+            return
+        seen.add(key)
+        roots.append(path)
+
+    add(cache_root())
+    add(Path(os.environ.get("TEMP") or os.environ.get("TMP") or "/tmp")
+        / APP_DIRNAME / "runtime")
+    add(Path(program_dir) / "runtime")
+    return roots
 
 
 def _fail(message: str) -> int:
@@ -428,31 +457,50 @@ def main(argv=None) -> int:
                          "请重新下载完整的 exe（拷贝中断 / 被截断都会这样）。")
         _log("footer 正常：version={} payload={:.1f}MB".format(
             foot["version"], foot["size"] / 1024 / 1024), program_dir)
-        root_used = cache_root()
-        try:
-            inner = ensure_runtime(exe_path, foot)
-        except Exception as exc:                # noqa: BLE001  可用性优先：能落盘就要自救
-            # 默认缓存位置不可用（企业策略 / 安全软件拦截）→ 依次退回：
-            # 系统临时目录 → 程序所在目录。这次启动会慢一些，但绝不能把
-            # 错误直接抛给用户。
-            _log("默认缓存位置不可用（{}），退回临时目录".format(exc), program_dir)
-            root_used = Path(os.environ.get("TEMP") or os.environ.get("TMP")
-                             or "/tmp") / APP_DIRNAME / "runtime"
+        tried_launch = False
+        last_phase_launch = False
+        last_launch_error = None
+        last_extract_error = None
+        for idx, root_used in enumerate(_candidate_roots(program_dir)):
             try:
                 inner = ensure_runtime(exe_path, foot, root=root_used)
-            except Exception as exc2:           # noqa: BLE001
-                # 临时目录也被拦（部分 EDR 连 %TEMP% 里写 exe 都拦）→ 退回
-                # 程序所在目录：launcher.log 能写在这里，可写性已被证明。
-                _log("临时目录也不可用（{}），退回程序所在目录".format(exc2), program_dir)
-                root_used = program_dir / "runtime"
-                inner = ensure_runtime(exe_path, foot, root=root_used)
-        _log("运行环境就绪：{}".format(inner), program_dir)
-        # 清理必须作用于实际使用的根：降级后默认根目录里不该被误清/漏清
-        cleanup_old(root=root_used, keep=inner.parent)
-        _log("拉起内层程序，program_dir={}".format(program_dir), program_dir)
-        code = launch(inner, program_dir, argv)
-        _log("内层程序退出，code={}".format(code), program_dir)
-        return code
+            except Exception as exc:            # noqa: BLE001  可用性优先：能落盘就要自救
+                # 默认缓存位置不可用（企业策略 / 安全软件拦截）→ 依次退回：
+                # 系统临时目录 → 程序所在目录。这次启动会慢一些，但绝不能把
+                # 错误直接抛给用户。
+                last_extract_error = exc
+                last_phase_launch = False
+                if idx == 0:
+                    _log("默认缓存位置不可用（{}），退回临时目录".format(exc), program_dir)
+                elif idx == 1:
+                    _log("临时目录也不可用（{}），退回程序所在目录".format(exc), program_dir)
+                continue
+            _log("运行环境就绪：{}".format(inner), program_dir)
+            # 清理必须作用于实际使用的根：降级后默认根目录里不该被误清/漏清
+            cleanup_old(root=root_used, keep=inner.parent)
+            _log("拉起内层程序，program_dir={}".format(program_dir), program_dir)
+            tried_launch = True
+            try:
+                code = launch(inner, program_dir, argv)
+            except OSError as exc:
+                # 拉起失败（内层 exe 一行代码都没执行）≠ 子进程退出码 1：
+                # 记录真实错误并继续尝试下一个运行位置。
+                last_phase_launch = True
+                last_launch_error = exc
+                _log("拉起内层程序失败（{}），尝试下一运行位置".format(exc), program_dir)
+                continue
+            last_phase_launch = False
+            _log("内层程序退出，code={}".format(code), program_dir)
+            return code
+        if tried_launch and last_phase_launch:
+            raise RuntimeError(
+                "内层程序无法启动（{}）。已依次尝试：用户缓存目录、系统临时目录、"
+                "程序所在目录；常见原因是安全软件 / EDR 拦截了释放出来的可执行文件。"
+                "请把程序复制到普通目录后重试，或将程序目录加入安全软件白名单".format(
+                    last_launch_error))
+        raise RuntimeError(
+            "运行环境解压失败：用户缓存目录、系统临时目录、程序所在目录均不可用（{}）".format(
+                last_extract_error))
     except Exception as exc:                    # noqa: BLE001  顶层兜底：任何异常都要能说清
         hint = _traceback_hint()
         _log("启动失败：{}\n{}".format(exc, hint), program_dir)
