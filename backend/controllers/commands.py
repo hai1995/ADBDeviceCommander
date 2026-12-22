@@ -51,22 +51,42 @@ _SUCCESS_OUTPUT_RE = re.compile(
 _FAILURE_OUTPUT_RE = re.compile(
     r"(?i)\b(?:fail(?:ed|ure)?|error|exception|denied|not found|unable|"
     r"invalid|cannot|can't)\b|失败|错误|异常|拒绝|未找到|无法")
+# 终端颜色 / 光标控制序列：adb / 设备侧程序 / PowerShell 都可能夹带，
+# 直接匹配会被开头控制字符破坏 `^success` 的锚点（用户反馈 auth 明明 success
+# 却仍被判失败）。
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)")
+_INVISIBLE_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufeff\u200b-\u200d\u2060]")
+
+
+def _clean_output_line(raw) -> str:
+    """去 ANSI 控制序列 / 不可见字符（BOM、零宽、裸控制符）后的输出行。"""
+    text = _ANSI_ESCAPE_RE.sub("", str(raw))
+    text = _INVISIBLE_RE.sub("", text)
+    return text.strip()
 
 
 def _output_reports_success(sess):
-    """命令输出最后一条非空行是否明确报告成功（用于纠正厂商退出码误报）。"""
+    """命令输出是否明确报告成功（用于纠正厂商退出码误报）。
+
+    从最后一行往回找第一条「有结论」的行：遇到成功行才算成功，遇到失败行立即
+    判失败；中间夹着无关的提示 / 空洞控制行（终端转义残留、PowerShell 附注等）
+    跳过。这样即使 success 后面跟着一行不可见控制字符，也不会被误判成失败；
+    而 `success` 后面又明确报错时仍然按失败处理。
+    """
     try:
         fn = getattr(sess, "recent_output", None)
         lines = fn() if callable(fn) else []
     except Exception:  # noqa: BLE001  读取输出快照失败时保持原有判定
         return False
-    lines = [str(x).strip() for x in (lines or []) if str(x).strip()]
-    if not lines:
-        return False
-    last = lines[-1]
-    if _FAILURE_OUTPUT_RE.search(last):
-        return False
-    return bool(_SUCCESS_OUTPUT_RE.search(last))
+    cleaned = [_clean_output_line(x) for x in (lines or [])]
+    for last in reversed(cleaned):
+        if not last:
+            continue
+        if _FAILURE_OUTPUT_RE.search(last):
+            return False
+        if _SUCCESS_OUTPUT_RE.search(last):
+            return True
+    return False
 
 
 class CommandMixin:

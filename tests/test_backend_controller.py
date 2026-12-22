@@ -4026,6 +4026,64 @@ def test_success_output_overrides_vendor_nonzero_exit():
     assert any("已按成功处理" in t and "126" in t for t in console), console
 
 
+def test_success_output_tolerates_ansi_and_control_only_trailing_lines():
+    """真实车机现场：success 行可能被终端转义 / 不可见控制行包裹或尾随。
+
+    回归：`adb shell auth` 输出 `success: shell success!!` 且退出码 126，但
+    输出行带 ANSI / BOM / 尾部只有空洞控制字符的行时，旧实现只看最后一行且
+    不做清理，导致 `_SUCCESS_OUTPUT_RE` 不匹配，依然误弹「命令失败」。
+    """
+    class NoisyAuthSession(InteractiveSession):
+        last_exit_ok = False
+        last_exit_code = 126
+
+        def recent_output(self):
+            return [
+                "\x1b[32msuccess: shell success!!\x1b[0m",
+                "\x1b[?25h\r",
+            ]
+
+    sess = NoisyAuthSession()
+    api = _make_api(session=sess)
+    _no_sleep(api)
+    api._run_entries(_entries(("adb shell auth", 0)), None)
+    by_kind = _events_by_kind(api)
+    status = [p["text"] for p in by_kind.get("status", [])]
+    console = [p["text"] for p in by_kind.get("console", [])]
+    assert not any("命令失败" in t for t in status), status
+    assert any(t == "✓ 完成" for t in status), status
+    assert any("已按成功处理" in t and "126" in t for t in console), console
+
+    class BomAuthSession(NoisyAuthSession):
+        def recent_output(self):
+            return ["\ufeffsuccess: shell success!!", "   ", "\x00"]
+
+    api2 = _make_api(session=BomAuthSession())
+    _no_sleep(api2)
+    api2._run_entries(_entries(("adb shell auth", 0)), None)
+    status2 = [p["text"] for p in _events_by_kind(api2).get("status", [])]
+    assert not any("命令失败" in t for t in status2), status2
+    assert any(t == "✓ 完成" for t in status2), status2
+
+
+def test_success_followed_by_explicit_failure_is_still_failure():
+    """success 之后又明确报错时，不能因为过程中出现过成功行就误判成功。"""
+    class LateFailSession(InteractiveSession):
+        last_exit_ok = False
+        last_exit_code = 1
+
+        def recent_output(self):
+            return ["success: shell success!!", "error: authentication denied"]
+
+    sess = LateFailSession()
+    api = _make_api(session=sess)
+    _no_sleep(api)
+    api._run_entries(_entries(("adb shell auth", 0)), None)
+    texts = [p["text"] for p in _events_by_kind(api).get("status", [])]
+    assert any("命令失败" in t for t in texts), texts
+    assert any("✗ 完成" in t and "1 条" in t for t in texts), texts
+
+
 def test_failure_output_still_fails_despite_ok_like_words():
     """最后一行明确报错时，即使退出码为 0 之外的形态也不能误判成功。"""
     class BadSession(InteractiveSession):

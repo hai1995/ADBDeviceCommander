@@ -1,5 +1,14 @@
 # 修复说明
 
+- **`adb shell auth` 明明 success 仍误报失败（最新一轮，第 99 轮，用户反馈）**：
+  第 77 轮只按「最后一条非空输出行 + 未清洗原文」匹配成功，真实现场里输出行可能
+  夹带 ANSI 转义 / BOM / 零宽字符，或 success 后面还跟着不可见的控制残留 /
+  PowerShell 附注行，导致 `^success` 锚点失配再次误报「命令失败（退出码 126）」。
+  本轮改为：先剥掉 ANSI 转义序列与不可见控制字符，再从最后一行往前扫描，跳过
+  空洞/无关附注行，遇到明确失败立即判失败、遇到明确成功判成功（success 后若又
+  明确报错仍判失败）。新增 2 项回归（ANSI/BOM/控制尾行场景成功、成功后报错仍失败）。
+  详见第 99 轮正文。
+
 - **删除红线再收紧：清理只允许作用于系统临时目录，绝不碰用户程序目录（最新一轮，第 98 轮，用户反馈）**：
   按用户要求明确并落地：启动器对**用户放置程序的目录**只读，不写入运行环境、不清理
   任何内容（用户可能在程序目录里放其它程序文件、旧版本备份）。`native/launcher` 与
@@ -2014,3 +2023,49 @@ v2026.1222.0551 的 `launcher.log`：
 
 - `pytest tests/test_native_launcher.py tests/test_launcher.py`：35 passed（含 gcc 端到端）。
 - 全量：`2257 passed, 1 skipped`；`ruff check .` 通过。
+
+---
+
+## 第 99 轮：`adb shell auth` 输出 success 仍误报失败修复（用户反馈 · 2026-12-22）
+
+### 一、现场
+
+用户反馈「以前的 adb shell auth 这个问题现在依然存在，实际上是 success 的，但是
+toast 提示中却提示失败」。截图：设备 JETTA_001，指令 `adb shell auth Adayo@shell`，
+指令输出区显示：
+
+```
+success: shell success!!
+```
+
+右上角 toast 与状态：`✗ 命令失败（退出码 126）：adb shell auth Adayo@shell` /
+`✗ 完成：1 条命令失败`；`runtime-2026-12-22.log` 记录同一时刻 `ui.status type=err`。
+
+### 二、根因
+
+第 77 轮的兜底 `_output_reports_success()` 只取 `recent_output()` 的**最后一条
+非空行原文**直接匹配 `_SUCCESS_OUTPUT_RE`：
+
+1. 真实输出行可能带终端 ANSI 颜色 / 光标序列（如 `\x1b[32msuccess...\x1b[0m`）、
+   UTF-8 BOM、零宽字符等，`^success` 锚点直接失配；
+2. success 之后若还有仅含控制字符 / 空白的残留行，最后一行业已不再匹配；
+3. 若 PowerShell 在 native 非零退出后附注了 `NativeCommandError` 等说明行，旧逻辑
+   只看最后一行也会判失败（尽管实际成功）。
+
+旧单测的伪造 `recent_output` 只有干净的 `["Adayo@shell", "success: shell success!!"]`，
+没有覆盖上述真实噪声形态，所以回归一直绿、现场仍复现。
+
+### 三、修复
+
+| 改动 | 文件 | 说明 |
+|---|---|---|
+| 输出行清洗 | `backend/controllers/commands.py` | 新增 `_ANSI_ESCAPE_RE` / `_INVISIBLE_RE` / `_clean_output_line()`：剥离 ANSI CSI/OSC 序列、BOM、零宽字符、裸控制符后再做判定 |
+| 成功/失败判定改为反向扫描 | `backend/controllers/commands.py` | `_output_reports_success()` 从最后一行往回找第一条有结论的行：遇 `_FAILURE_OUTPUT_RE` 立即 False，遇 `_SUCCESS_OUTPUT_RE` 返回 True，空洞/无关附注行跳过；`success` 之后又明确报错仍判失败 |
+| 回归测试 | `tests/test_backend_controller.py` | 新增：ANSI 着色 success + 仅控制字符尾行、BOM/空白/NUL 包裹的 success 均按成功处理且不弹失败 toast；`success` 后出现明确 `error` 仍判失败 |
+
+### 四、验证
+
+- `pytest tests/test_backend_controller.py -k "auth or success_output or failure_output or exit"`：6 passed。
+- 全量：`2259 passed, 1 skipped`；`ruff check .` 通过。
+- 说明：该修复进入新构建后生效；现场日志里的 `ADB设备指令台-v2026.1221.0206.exe` 是旧包，
+  需要升级到包含本轮修复的新包（目录版 onedir 可直接运行）。
