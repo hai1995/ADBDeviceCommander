@@ -75,7 +75,6 @@ def test_launch_theme_runs_after_shown_not_via_start_func(monkeypatch, tmp_path)
     """
     import sys as _sys
     import threading
-    import time
     import types
 
     class _Ev:
@@ -167,7 +166,6 @@ def test_launch_silent_exit_without_shown_reports_error(monkeypatch, tmp_path):
 
 def test_redirect_stderr_to_file_in_windowed_frozen(monkeypatch, tmp_path):
     """windowed 打包态 sys.stderr 为 None 时重定向到 logs/gui_stderr.log。"""
-    import sys as _sys
     monkeypatch.setattr(main.sys, "frozen", True, raising=False)
     monkeypatch.setattr(main.sys, "stderr", None)
     monkeypatch.setattr(main.sys, "stdout", None)
