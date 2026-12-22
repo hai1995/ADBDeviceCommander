@@ -924,6 +924,7 @@ def main():
 
     # 崩溃兜底最先注册：保证后续任何阶段（含后台线程）的未捕获异常都有日志
     _install_crash_hooks()
+    _redirect_stderr_to_file()
     _MARK("crash_hooks_done")
     # 环境指纹 + 日志落点：只记一次，定位「某台机器专属问题」时先看这两行。
     _log_startup_env()
@@ -965,18 +966,46 @@ def main():
     return _launch(args, api, url, _T0=_T0)
 
 
-def _theme_window(window):
-    """窗口就绪后把原生标题栏改成与界面一致的主题（非 Windows / 失败静默）。
+def _redirect_stderr_to_file():
+    """--windowed 打包态把 sys.stderr 落到 logs/gui_stderr.log（只做一次）。
+
+    PyInstaller 的 windowed exe 没有控制台，sys.stderr 为 None。pywebview 在
+    .NET 线程里执行 WinForms 窗口创建时，若 Python 抛异常，pythonnet 会尝试
+    把 traceback 打到 stderr —— 但窗口线程不是 Python threading.Thread，既不走
+    threading.excepthook，也不会弹窗，结果就是「进程秒退、退出码 0、无日志」。
+    这里把 stderr/stdout 重定向到文件，确保这类静默失败留下可追查的 traceback。
+    """
+    if not getattr(sys, "frozen", False):
+        return None
+    try:
+        if sys.stderr is not None:
+            return None
+        import tempfile
+        base = _rlog.log_dir() or tempfile.gettempdir()
+        os.makedirs(base, exist_ok=True)
+        path = long_path(os.path.join(base, "gui_stderr.log"))
+        f = open(path, "w", encoding="utf-8", errors="replace", buffering=1)
+        sys.stderr = f
+        if sys.stdout is None:
+            sys.stdout = f
+        return path
+    except Exception:  # noqa: BLE001  重定向失败绝不能影响启动
+        return None
+
+
+def _theme_window():
+    """窗口显示后把原生标题栏改成与界面一致的主题（非 Windows / 失败静默）。
 
     标题栏是系统绘制的（本程序用原生标题栏，没有自绘），默认跟随 Windows 的
     「应用主题」：系统是浅色时，深色界面顶着一根近白的标题栏，割裂感很强。
     具体的 DWM 调用在 core/win_theme.py（可 headless 单测），这里只负责在
-    合适的时机（窗口对象已经存在）把它叫起来，并按 config.json 的 theme
-    （dark / light / system）决定标题栏上色方案——浅色界面配浅色标题栏，
-    深/浅才不割裂。
+    合适的时机（窗口已经真正 Show 出来之后）把它叫起来，并按 config.json 的
+    theme（dark / light / system）决定标题栏上色方案。
 
-    设置页运行时切换主题走 WebApi.set_theme → win_theme.apply_for_mode（同一套
-    上色逻辑，只是按 pid 回退找句柄），与这里的启动期上色共用底层实现。
+    [线程安全] 这里不再访问 window.native / WinForms Handle：之前通过
+    webview.start(func=_theme_window) 在窗口构造之前并发访问 window.native.Handle，
+    可能让 WinForms 句柄在错误线程创建，导致 GUI 线程构造表单时抛异常、窗口
+    静默秒退（进程退出码 0）。现在只按 pid / 标题查顶层可见窗口（纯 Win32 API）。
     """
     with contextlib.suppress(Exception):
         from core import win_theme
@@ -986,9 +1015,7 @@ def _theme_window(window):
             m = load_prefs().get("theme")
             if m in ("dark", "light", "system"):
                 mode = m
-        # attach 会轮询等待窗口句柄就绪（start(func=) 的线程里窗口可能尚未建出），
-        # 再按 mode 上色；非 Windows / 句柄拿不到都静默返回。
-        win_theme.attach(getattr(window, "native", None), mode=mode)
+        win_theme.attach(None, mode=mode)
 
 
 def _launch(args, api, url, _T0=None):
@@ -1023,8 +1050,22 @@ def _launch(args, api, url, _T0=None):
         # create_window 只是登记，真正的引擎启动发生在 webview.start() 里。
         # 这两个点补上，日志才能区分「引擎慢」还是「页面慢」——原来只有
         # window_created → window_shown 一段，分不清是谁占的。
+        shown_flag = {"shown": False}
+
+        def _on_window_shown():
+            shown_flag["shown"] = True
+            _MARK("window_shown")
+            # 主题上色必须等窗口真正 Show 之后再起线程：此前用
+            # webview.start(func=_theme_window) 会在 GUI 线程还在构造 WinForms
+            # 表单时就并发访问 window.native(Form).Handle，可能把句柄创建到
+            # 错误线程，导致 GUI 线程异常退出、窗口未出现且进程退出码 0。
+            import threading as _threading
+            _threading.Thread(target=_theme_window, name="theme-window",
+                              daemon=True).start()
+
         with contextlib.suppress(Exception):
-            window.events.shown += lambda: _MARK("window_shown")
+            window.events.shown += _on_window_shown
+
             def _on_dom_loaded():
                 _MARK("dom_loaded")
                 _probe_frontend_bridge(window)
@@ -1039,10 +1080,19 @@ def _launch(args, api, url, _T0=None):
 
         # 窗口生命周期：webview.start() 在全部窗口关闭后返回，这里兜底做优雅收尾
         # （杀 PowerShell 会话、停自动轮询线程），避免残留后台进程。
-        # start(func=...) 会在 GUI 循环起来后另开一个线程执行 func：那一刻窗口
-        # 才真正存在，正好用来套用深色标题栏（见 _theme_window）。
+        # 不再传 func=_theme_window：start(func=) 会在 GUI 线程创建窗口之前就
+        # 启动线程，主题线程并发访问 WinForms 控件句柄会引发跨线程异常、窗口
+        # 静默秒退。改为 events.shown 触发后再异步上色（见 _on_window_shown）。
         _MARK("webview_start")
-        webview.start(debug=args.debug, func=_theme_window, args=(window,))
+        webview.start(debug=args.debug)
+        if not shown_flag["shown"]:
+            # 极端兜底：GUI 线程在建窗前异常退出时 pywebview.start() 会静默
+            # 返回（例如 .NET 线程里抛异常被吞），主程序会以退出码 0 秒退，
+            # 用户和启动器都只能看到「内层程序退出 code=0」。这里转成明确错误：
+            # 写崩溃日志 + 弹中文指引，并把 stderr 里捕获的 traceback 落盘。
+            raise RuntimeError(
+                "pywebview GUI 线程在窗口显示前退出（未触发 shown 事件）；"
+                "请查看程序目录 logs/gui_stderr.log 与 logs/runtime-*.log")
     except KeyboardInterrupt:
         print("[main] 收到中断信号，正在退出…", file=sys.stderr)
     except Exception as exc:  # noqa: BLE001  有意捕获一切异常并回落到安全默认值

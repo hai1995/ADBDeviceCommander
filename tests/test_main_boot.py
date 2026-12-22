@@ -64,6 +64,127 @@ def test_module_t0_precedes_backend_imports():
 
 
 # ---------------------------------------------------------------------------
+# 第 96 轮：GUI 线程静默秒退（进程退出码 0）修复与可诊断化
+# ---------------------------------------------------------------------------
+def test_launch_theme_runs_after_shown_not_via_start_func(monkeypatch, tmp_path):
+    """主题上色必须在 shown 之后起线程，且 webview.start 不再传 func/args。
+
+    回归目标：旧写法 start(func=_theme_window) 会在 WinForms 表单构造期间
+    并发访问 window.native.Handle，可能把窗口句柄创建到错误线程，导致 GUI
+    线程异常退出、窗口没出现且进程退出码 0（启动器日志只看到 code=0）。
+    """
+    import sys as _sys
+    import threading
+    import time
+    import types
+
+    class _Ev:
+        def __init__(self):
+            self.handlers = []
+
+        def __iadd__(self, fn):
+            self.handlers.append(fn)
+            return self
+
+    class _Win:
+        def __init__(self):
+            self.events = types.SimpleNamespace(shown=_Ev(), loaded=_Ev())
+
+    win = _Win()
+    calls = {"start_kwargs": None, "theme": 0}
+    theme_called = threading.Event()
+
+    def fake_start(**kwargs):
+        calls["start_kwargs"] = kwargs
+        for fn in win.events.shown.handlers:
+            fn()
+        return
+
+    fake_webview = types.SimpleNamespace(
+        create_window=lambda *a, **k: win, start=fake_start)
+    monkeypatch.setitem(_sys.modules, "webview", fake_webview)
+    monkeypatch.setattr(main, "_boot_timing_path",
+                        lambda: str(tmp_path / "boot.log"))
+    monkeypatch.setattr(main._rlog, "event", lambda *a, **k: None)
+
+    def fake_theme():
+        calls["theme"] += 1
+        theme_called.set()
+
+    monkeypatch.setattr(main, "_theme_window", fake_theme)
+    api = types.SimpleNamespace(shutdown=lambda: None)
+    ret = main._launch(types.SimpleNamespace(debug=False), api,
+                       "file:///x/index.html", _T0=0.0)
+    assert ret is win
+    assert calls["start_kwargs"] is not None
+    assert "func" not in calls["start_kwargs"]
+    assert "args" not in calls["start_kwargs"]
+    assert theme_called.wait(1.0)
+    assert calls["theme"] == 1
+
+
+def test_launch_silent_exit_without_shown_reports_error(monkeypatch, tmp_path):
+    """webview.start() 在 shown 之前静默返回时，必须转成明确失败并报错退出 3。
+
+    旧行为：main() 正常返回 → 进程退出码 0，启动器只记「code=0」，用户看不到
+    任何提示。现在应写崩溃日志 + 弹中文指引，并提示查看 gui_stderr.log。
+    """
+    import sys as _sys
+    import types
+
+    import pytest
+
+    class _Ev:
+        def __init__(self):
+            self.handlers = []
+
+        def __iadd__(self, fn):
+            self.handlers.append(fn)
+            return self
+
+    class _Win:
+        def __init__(self):
+            self.events = types.SimpleNamespace(shown=_Ev(), loaded=_Ev())
+
+    fake_webview = types.SimpleNamespace(
+        create_window=lambda *a, **k: _Win(),
+        start=lambda **kw: None)          # 没触发 shown 就返回：模拟 GUI 线程秒退
+    monkeypatch.setitem(_sys.modules, "webview", fake_webview)
+    monkeypatch.setattr(main, "_boot_timing_path",
+                        lambda: str(tmp_path / "boot.log"))
+    monkeypatch.setattr(main._rlog, "event", lambda *a, **k: None)
+    reported = []
+    monkeypatch.setattr(main, "_report_gui_init_failure",
+                        lambda exc: reported.append(exc))
+    api = types.SimpleNamespace(shutdown=lambda: None)
+
+    with pytest.raises(SystemExit) as ei:
+        main._launch(types.SimpleNamespace(debug=False), api,
+                     "file:///x/index.html", _T0=0.0)
+    assert ei.value.code == 3
+    assert reported and "gui_stderr.log" in str(reported[0])
+
+
+def test_redirect_stderr_to_file_in_windowed_frozen(monkeypatch, tmp_path):
+    """windowed 打包态 sys.stderr 为 None 时重定向到 logs/gui_stderr.log。"""
+    import sys as _sys
+    monkeypatch.setattr(main.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(main.sys, "stderr", None)
+    monkeypatch.setattr(main.sys, "stdout", None)
+    monkeypatch.setattr(main._rlog, "log_dir", lambda: str(tmp_path))
+    path = main._redirect_stderr_to_file()
+    try:
+        assert path and path.endswith("gui_stderr.log")
+        print("traceback from .NET thread", file=main.sys.stderr)
+        main.sys.stderr.flush()
+        assert "traceback from .NET thread" in (
+            tmp_path / "gui_stderr.log").read_text(encoding="utf-8")
+    finally:
+        if main.sys.stderr is not None:
+            main.sys.stderr.close()
+
+
+# ---------------------------------------------------------------------------
 # onedir 崩溃修复：清除「来自网络」标记（Zone.Identifier）
 # ---------------------------------------------------------------------------
 def test_strip_motw_is_noop_when_not_frozen(monkeypatch):

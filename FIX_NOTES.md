@@ -1,6 +1,17 @@
 # 修复说明
 
-- **单文件版误删 config.json / commands.json 事故根因修复（最新一轮，第 95 轮，用户反馈）**：
+- **单文件版内层程序秒退 code=0：GUI 线程静默异常修复 + 可诊断化（最新一轮，第 96 轮，用户反馈）**：
+  启动器已正常解压并拉起，但内层程序同一秒退出 code=0。根因是 pywebview 的
+  `start(func=_theme_window)` 在 WinForms 表单尚未构造完就并发访问
+  `window.native.Handle`，可能把窗口句柄创建到错误线程，导致 GUI 线程异常退出；
+  .NET 线程里的 Python 异常既不走 `threading.excepthook`，窗口态 `sys.stderr`
+  又是 None，于是完全静默地以 0 退出。修复：主题上色改挂 `events.shown` 且不再
+  访问 WinForms 控件句柄（纯 Win32 按 pid/标题找窗）；`webview.start()` 不再传
+  `func`；windowed 态把 stderr 落盘 `logs/gui_stderr.log`；若 `start()` 在 shown
+  之前返回则转为明确报错（弹中文指引 + 退出码 3），杜绝「秒退 code=0 无日志」。
+  详见第 96 轮正文。
+
+- **单文件版误删 config.json / commands.json 事故根因修复（第 95 轮，用户反馈）**：
   Windows 原生启动器 `cleanup_old` 未跳过 `FindFirstFileA` 枚举出的 `.`/`..`，
   导致 `remove_tree("...\\runtime\\..")` 清空分发目录（config.json、commands.json、
   launcher.log、运行时缓存全没了，随后拉起报 err=3）。修复：Windows/POSIX 两分支与
@@ -1869,3 +1880,54 @@ onedir 目录版」共 2 个包：
   删除相关改动必须补三类回归（无关文件保留、双平台 `.`/`..` 拒绝、只删白名单项）。
 - `AUDIT_CHECKLIST.md`「使用与更新规则」新增第 7 条，指向上述红线并将其定为
   P0 事故（违反当轮必须返工）。
+
+---
+
+## 第 96 轮：单文件版内层程序秒退 code=0 修复与可诊断化（用户反馈 · 2026-12-22）
+
+### 一、现场
+
+用户反馈「这一版本程序运行不起来」，`launcher.log`：
+
+> 首次运行（或版本已更新），正在解压运行环境…（7 秒）
+> 运行环境就绪：`...\AppData\Local\ADBDeviceCommander\runtime\2026.1222.0349-563d3012\ADBDeviceCommander.exe`
+> 拉起内层程序，program_dir=`C:\UniAccessAgentDownloadData\ADBDeviceCommander`
+> 内层程序退出，code=0
+
+第二次启动（缓存命中）同样：拉起 → 同一秒退出 code=0，无窗口、无报错弹窗。
+说明启动器本身已修好（第 95 轮清理误删问题不再出现，内层 exe 正常执行），
+问题出在内层程序以 0 退出。
+
+### 二、根因
+
+1. `_launch()` 旧写法 `webview.start(debug=..., func=_theme_window, args=(window,))`：
+   pywebview 在调用 `guilib.create_window()` **之前**就启动 func 线程。
+2. `_theme_window` 立刻 `getattr(window, "native")` 并触发 `win_theme._hwnd_of()`
+   读取 `native.Handle`。此时 GUI 线程正在 `BrowserForm.__init__` 中（`native`
+   刚赋值、句柄尚未在 STA 线程创建完），另一条 Python 线程抢先访问 WinForms
+   `Handle` 可能把窗口句柄创建到错误线程。
+3. GUI 线程随后继续构造表单时抛出的异常发生在 pythonnet 包装的 .NET
+   `ThreadStart(create)` 里：它**不是** Python `threading.Thread`，不经
+   `threading.excepthook`；windowed 打包态 `sys.stderr` 又是 `None`；于是异常
+   完全静默，`create()` 直接结束，主线程 `while thread.IsAlive` 退出，
+   `webview.start()` 静默返回 → `main()` 正常返回 → 进程退出码 **0**。
+4. 第 95 轮误删 `config.json` 后 `load_prefs()` 读取默认值更快，反而让主题线程
+   更容易抢在表单句柄创建前访问 `Handle`，把原本偶发的竞态变成必现。
+
+### 三、修复
+
+| 改动 | 文件 | 说明 |
+|---|---|---|
+| 主题上色改挂 `events.shown` | `main.py` | `webview.start()` 不再传 `func=_theme_window`；`shown` 事件回调里再起 daemon 线程调用 `_theme_window()`，此时窗口已真正 Show、句柄已在 GUI 线程创建完毕 |
+| 不再跨线程碰 WinForms 句柄 | `main.py` | `_theme_window()` 改调用 `win_theme.attach(None, mode=mode)`，只按 pid/标题用纯 Win32 API 找顶层可见窗口，彻底避免并发访问 `window.native.Handle` |
+| 静默秒退兜底 | `main.py` | 记录 `shown_flag`；若 `webview.start()` 在 shown 之前返回，抛明确 `RuntimeError`，走 `_report_gui_init_failure()` 写崩溃日志 + 弹中文指引 + 退出码 3（不再无声 code=0） |
+| stderr 落盘 | `main.py` | 新增 `_redirect_stderr_to_file()`：windowed 打包态 `sys.stderr is None` 时重定向到程序目录 `logs/gui_stderr.log`，捕获 pythonnet / .NET 线程里的 Python traceback |
+| 回归测试 | `tests/test_main_boot.py` | 新增 3 项：`_launch` 不向 `start()` 传 func/args 且主题在 shown 后才跑；shown 未触发就返回时弹出错误并以 3 退出；windowed 态 stderr 重定向落盘 |
+
+### 四、验证
+
+- `pytest tests/test_main_boot.py tests/test_core_win_theme.py`：49 passed。
+- 全量：`2258 passed, 1 skipped`。
+- 说明：本轮已消除明确会引发 GUI 线程静默异常的竞态并补齐诊断出口；若新包启动仍有
+  异常，程序目录 `logs/gui_stderr.log`、`logs/runtime-*.log` 与 `launcher.log`
+  会给出具体 traceback / 退出码，不再是无声 code=0。
