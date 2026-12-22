@@ -1,5 +1,13 @@
 # 修复说明
 
+- **单文件版放弃跨启动缓存：改为每次运行解压到独立临时目录（最新一轮，第 97 轮，用户决策）**：
+  第 95/96 轮多次修复后 onefile 现场仍出现大日志 `staging 改名失败（err=5）→ 直接解压 →
+  内层程序退出 code=0`；按用户决定，彻底移除 `native/launcher` 的缓存 / marker / staging /
+  改名 / 三级回退 / cleanup_old，每次启动在 `%TEMP%\ADBDeviceCommander\run\<版本>-<8hex>\`
+  重新解压、拉起内层并透传参数与退出码，退出后删除本次临时目录。保留第 95 轮删除白名单护栏
+  （现在只允许删除 `/run/` 下 `<version>-<8hex>` 的直接子目录）；CI 继续同时产出 onedir
+  目录版供不想承担解压开销的用户使用。详见第 97 轮正文。
+
 - **单文件版内层程序秒退 code=0：GUI 线程静默异常修复 + 可诊断化（最新一轮，第 96 轮，用户反馈）**：
   启动器已正常解压并拉起，但内层程序同一秒退出 code=0。根因是 pywebview 的
   `start(func=_theme_window)` 在 WinForms 表单尚未构造完就并发访问
@@ -1931,3 +1939,40 @@ onedir 目录版」共 2 个包：
 - 说明：本轮已消除明确会引发 GUI 线程静默异常的竞态并补齐诊断出口；若新包启动仍有
   异常，程序目录 `logs/gui_stderr.log`、`logs/runtime-*.log` 与 `launcher.log`
   会给出具体 traceback / 退出码，不再是无声 code=0。
+
+---
+
+## 第 97 轮：单文件启动器放弃缓存，改为每次运行解压（用户决策 · 2026-12-22）
+
+### 一、现场与决策
+
+v2026.1222.0551 的 `launcher.log`：
+
+> 首次运行（或版本已更新），正在解压运行环境…
+> staging 改名失败（err=5），改为直接解压到目标目录
+> 运行环境就绪：`C:\Users\OD-HUANGHAI\AppData\Local\ADBDeviceCommander\runtime\2026.1222.0551-23257349\ADBDeviceCommander.exe`
+> 拉起内层程序，program_dir=`C:\UniAccessAgentDownloadData\ADBDeviceCommander`
+> 内层程序退出，code=0
+
+第 95 轮修掉了误删，第 96 轮修掉了主题线程竞态并加了 silent-exit 报错与 stderr 落盘，
+但现场仍是「AppData 缓存目录里 staging 改名被拒（err=5），降级直接解压后内层秒退 code=0」，
+且该包已含第 96 轮修复（如果真是 `webview.start()` 返回而没 shown，应该弹窗并 code=3）。
+继续在缓存 / 安全软件交互上纠缠成本高、不可复现；用户明确要求：**放弃拉取解压缓存机制，
+每次运行都重新解压即可，同时继续提供 onedir 目录版产物供选择。**
+
+### 二、修复（第 97 轮：启动器大幅简化）
+
+| 改动 | 文件 | 说明 |
+|---|---|---|
+| 移除跨启动缓存体系 | `native/launcher/launcher.c` | 删除 `cache_root` / `runtime_dir` / `cache_ready` / `write_marker` / `ensure_runtime` / `cleanup_old` / `add_root` / `strip_last_component`；不再读写 `.payload.json` marker、不做 staging 改名、不再三级回退 |
+| 每次运行独立临时目录 | `native/launcher/launcher.c` | 新增 `run_root()`（`%TEMP%\ADBDeviceCommander\run`，测试可用 `ADCDC_RUN_ROOT` 覆盖）与 `make_run_dir()`（`<version>-<8位hex>`，mkdir 原子防碰撞），每次启动完整解压载荷到新目录 |
+| 退出即清理 + 安全护栏 | `native/launcher/launcher.c` | 新增 `cleanup_run_dir()`：校验目标是 run_root 的直接子目录且 basename 命中 `is_run_entry_name()`（`<version>-<8位hex>`），再调用带白名单护栏的 `remove_tree()`；解压失败 / 拉起失败 / 正常退出都会清理本次目录；run_root 下无关文件与用户数据绝不触碰 |
+| 内层启动保持一致 | `native/launcher/launcher.c` | `ADCDC_PROGRAM_DIR` 仍指向分发目录，`config.json` / `commands.json` / `logs` 与 `launcher.log` 都在 exe 旁；argv / 退出码 / spawn 错误码日志与弹窗保留；失败提示建议改用 onedir 目录版 |
+| 文档 / 帮助同步 | `README.md`、`build.py` | 更新单文件版说明：每次启动解压、退出清理；onedir 目录版用于免解压启动 |
+| 测试重写 | `tests/test_native_launcher.py` | 改为验证：每次运行生成两个不同的临时目录且退出后清空 run_root、载荷资源确实解出、退出码/argv/`ADCDC_PROGRAM_DIR` 透传、损坏载荷失败退出 1 且清理半成品、run_root 下无关用户目录/文件保留、zip-slip 不越界；静态断言继续锁死 `remove_tree` 跳过 `.`/`..` + basename 白名单 + `cleanup_run_dir` 边界校验 |
+
+### 三、验证
+
+- `pytest tests/test_native_launcher.py`：11 passed（含 gcc 端到端）。
+- 全量：`2255 passed, 1 skipped`。
+- CI 包形态不变：原生启动器单文件主包（现在每次运行解压）+ `_win64_onedir.zip` 目录版。

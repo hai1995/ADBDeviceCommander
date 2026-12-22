@@ -1,16 +1,17 @@
 # -*- coding: utf-8 -*-
-"""原生启动器测试（第 89 轮）。
+"""原生启动器测试（第 89 轮；第 97 轮起改为「每次运行重新解压」）。
 
 `native/launcher/` 用几十 KB 的 C 外壳替代原先 7.9MB 的 PyInstaller onefile
-启动器，功能与 launcher.py 等价（footer 校验 / 缓存复用 / 解压 / 拉起内层）。
+启动器。第 97 轮起放弃跨启动缓存复用：每次启动在系统临时目录下创建独立目录
+解压载荷、拉起内层、退出后删除，不再读写任何缓存 / marker。
 
 这里分两层覆盖：
 
 1. **构建约定**（不依赖编译器）：CMakeLists 的关键开关、build.py 的原生模式
    参数解析与工具链自检 —— 保证 CI 上 MSVC 路径与本机 gcc 路径都不会退化。
 2. **端到端**（本机有 gcc 时）：真编译原生启动器 → 把载荷追到 exe 尾部 →
-   跑起来验证首次解压 / 缓存命中（抹掉载荷仍能启动）/ 参数与退出码透传 /
-   ADCDC_PROGRAM_DIR 注入 / zip-slip 防护 / 缓存目录设置。
+   跑起来验证每次解压 / 独立目录 / 退出清理 / 参数与退出码透传 /
+   ADCDC_PROGRAM_DIR 注入 / zip-slip 防护 / 损坏载荷报错清理。
 
 本机无 gcc 时端到端用例自动跳过，CI 的 Windows job 会覆盖真实 MSVC 产物。
 """
@@ -55,32 +56,40 @@ def test_cmake_sets_msvc_static_crt_and_utf8():
     assert "add_executable(native_launcher launcher.c)" in txt
 
 
-def test_windows_cleanup_skips_dot_entries_and_uses_whitelist():
-    """第 95 轮事故：Windows 的 FindFirstFileA 会枚举出 ".."，旧 cleanup_old
-    没跳过 → remove_tree("...\\runtime\\..") 把整个分发目录（config.json /
-    commands.json / launcher.log / 运行时缓存）删空。锁死两道防线：
-      1) Windows cleanup_old 必须跳过 "." / ".."；
-      2) cleanup_old / remove_tree 都只允许删缓存命名白名单内的目录。
+def test_native_remove_tree_skips_dot_entries_and_uses_whitelist():
+    """第 95 轮事故 + 第 97 轮简化后仍要守住的删除红线：
+
+    1) 递归枚举必须跳过 "." / ".."（Windows FindFirstFileA 会返回它们）；
+    2) 顶层 remove_tree 只允许删 basename 命中运行目录白名单（<version>-<8hex>）,
+       其它目录 / 文件（含用户数据、父目录）一律不碰；
+    3) 清理只针对本次运行目录，且 cleanup_run_dir 校验其位于 run_root 下一层。
     """
     c = (SRC / "launcher.c").read_text(encoding="utf-8")
-    win_cleanup = c.split("static void cleanup_old", 1)[1].split("#else", 1)[0]
-    assert 'strcmp(fd.cFileName, ".") == 0' in win_cleanup
-    assert 'strcmp(fd.cFileName, "..") == 0' in win_cleanup
-    assert "is_cache_entry_name(fd.cFileName)" in win_cleanup
-    # remove_tree 入口必须有硬护栏，拒绝删除 "." / ".." 或非缓存目录
-    rm = c.split("static void remove_tree(const char *path)", 1)[1]
-    assert "is_cache_entry_name(base)" in rm
-    assert '".."' in c and "is_cache_entry_name" in c
+    rm_inner = c.split("static void remove_tree_inner", 1)[1].split(
+        "static void remove_tree(const char *path)", 1)[0]
+    assert '!strcmp(fd.cFileName, ".")' in rm_inner
+    assert '!strcmp(fd.cFileName, "..")' in rm_inner
+    guard = c.split("static void remove_tree(const char *path)", 1)[1]
+    assert "is_run_entry_name(base)" in guard
+    cleanup = c.split("static void cleanup_run_dir", 1)[1].split(
+        "/* ------------------------------------------------------------------ */\n/* 载荷解压", 1)[0]
+    assert "run_root(root" in cleanup
+    assert "is_run_entry_name(base)" in cleanup
+    # 第 97 轮：不再有跨启动缓存 / staging / 旧版本清理逻辑
+    assert "cache_root" not in c
+    assert "ensure_runtime" not in c
+    assert "cleanup_old" not in c
+    assert "ADCDC_CACHE_ROOT" not in c
 
 
 def test_launcher_c_protocol_constants_match_python():
-    """C 与 Python 启动器的 on-disk 协议必须一致，否则互相读不懂对方缓存。"""
+    """footer / manifest 协议与 Python 启动器一致；临时根可用环境变量重定向。"""
     c = (SRC / "launcher.c").read_text(encoding="utf-8")
     assert 'FOOTER_MAGIC "ADCDCPL1"' in c
     assert "#define FOOTER_SIZE 72" in c
     assert 'MANIFEST_NAME "payload.json"' in c
-    assert 'MARKER_NAME ".payload.json"' in c
     assert 'ENV_PROGRAM_DIR "ADCDC_PROGRAM_DIR"' in c
+    assert 'ENV_RUN_ROOT "ADCDC_RUN_ROOT"' in c
     # 防 zip slip：必须拒绝 .. / 绝对路径 / 盘符
     assert 'safe_entry_name' in c and '..' in c
 
@@ -125,8 +134,13 @@ def _compile_native(tmp_path):
 def _make_packaged_exe(tmp_path, launcher_bin, inner_name="app.sh",
                        inner_body=None, version="2026.1218.1000"):
     Path(tmp_path).mkdir(parents=True, exist_ok=True)
-    inner_body = inner_body or (
-        b'#!/bin/sh\necho "PD=$ADCDC_PROGRAM_DIR"\necho "ARGS=$*"\nexit 7\n')
+    inner_body = inner_body if inner_body is not None else (
+        b'#!/bin/sh\n'
+        b'echo "PD=$ADCDC_PROGRAM_DIR"\n'
+        b'echo "ARGS=$*"\n'
+        b'echo "$0" >> "$ADCDC_TEST_DIRS"\n'
+        b'cat "$(dirname "$0")/_internal/data.bin" > "$ADCDC_TEST_OUT"\n'
+        b'exit 7\n')
     payload = tmp_path / "payload.zip"
     with zipfile.ZipFile(payload, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr(pylauncher.MANIFEST_NAME,
@@ -139,172 +153,96 @@ def _make_packaged_exe(tmp_path, launcher_bin, inner_name="app.sh",
     return exe, foot, payload
 
 
-def _run(exe, cache, *args):
+def _run(exe, run_root, *args, extra_env=None):
     env = os.environ.copy()
-    env["ADCDC_CACHE_ROOT"] = str(cache)
+    env["ADCDC_RUN_ROOT"] = str(run_root)
+    if extra_env:
+        env.update(extra_env)
     return subprocess.run([str(exe), *args], env=env, capture_output=True, text=True)
 
 
 @gcc_required
-def test_native_falls_back_to_program_dir_when_cache_and_temp_blocked(tmp_path):
-    """第 91 轮现场：EDR 把默认缓存目录和 %TEMP% 全拦了 → 启动器必须自救。
-
-    两个「不可用」位置用一个普通文件充当根：mkdir 到文件路径下必然
-    ENOTDIR，连 root 权限都绕不过，比 chmod 只读目录更适合当闸门。
-    预期：前两级失败落日志，最终解压到程序所在目录的 runtime/ 并成功拉起。
-    """
-    dist = tmp_path / "dist"
+def test_native_extracts_every_run_and_cleans_up(tmp_path):
+    """每次启动重新解压到独立临时目录；退出后目录被清理。"""
     launcher_bin = _compile_native(tmp_path)
-    exe, _foot, _payload = _make_packaged_exe(dist, launcher_bin)
+    exe, _foot, _payload = _make_packaged_exe(tmp_path / "dist", launcher_bin)
+    run_root = tmp_path / "runs"
+    dirs_log = tmp_path / "dirs.txt"
+    out_bin = tmp_path / "data.out"
+    env = {"ADCDC_TEST_DIRS": str(dirs_log), "ADCDC_TEST_OUT": str(out_bin)}
 
-    blocked_cache = tmp_path / "blocked-cache"
-    blocked_cache.write_text("not a dir")
-    blocked_temp = tmp_path / "blocked-temp"
-    blocked_temp.write_text("not a dir")
+    r1 = _run(exe, run_root, "arg1", "arg2", extra_env=env)
+    r2 = _run(exe, run_root, "again", extra_env=env)
 
-    env = os.environ.copy()
-    env["ADCDC_CACHE_ROOT"] = str(blocked_cache)
-    env["TMPDIR"] = str(blocked_temp)          # Linux 端临时目录降级走 TMPDIR
-    env.pop("TEMP", None)
-    env.pop("TMP", None)
-    r = subprocess.run([str(exe)], env=env, capture_output=True, text=True)
-
-    assert r.returncode == 7, r.stderr         # 程序目录自救成功，正常退出
-    inners = list((dist / "runtime").rglob("app.sh"))
-    assert len(inners) == 1                    # 运行环境落在程序所在目录
-    log = (dist / "launcher.log").read_text(encoding="utf-8", errors="replace")
-    assert "退回程序所在目录" in log            # 降级过程留下了取证日志
+    assert r1.returncode == 7, r1.stderr                 # 退出码透传
+    assert r2.returncode == 7, r2.stderr
+    assert "PD=" + str(tmp_path / "dist") in r1.stdout   # 分发目录注入
+    assert "ARGS=arg1 arg2" in r1.stdout                 # argv 透传
+    assert "ARGS=again" in r2.stdout
+    # 载荷确实被解压：内层脚本读到了嵌套资源，且从 run_root 下的独立目录运行
+    assert out_bin.read_bytes() == b"PAYLOAD" * 300
+    dirs = [Path(line.strip()).parent for line in dirs_log.read_text().splitlines()
+            if line.strip()]
+    assert len(dirs) == 2
+    assert dirs[0] != dirs[1]                            # 每次运行独立解压目录
+    for d in dirs:
+        assert run_root in d.parents
+        assert not d.exists()                            # 退出后已清理
+    assert not [p for p in run_root.iterdir()]           # 临时根下无残留
 
 
 @gcc_required
-def test_native_falls_back_when_launch_blocked_in_cache(tmp_path):
-    """第 93 轮现场：缓存解压成功，但释放到缓存的 exe 被 EDR 拦截执行。
-
-    必须明确区分「根本没拉起来」与「拉起来后退出了 code=1」：前者记录系统
-    错误码并改试下一个运行位置（临时目录 / 程序目录），而不是打印误导性的
-    「内层程序退出，code=1」。
-    """
+def test_native_corrupted_payload_fails_and_cleans_partial_dir(tmp_path):
+    """载荷损坏时明确失败退出 1，并清掉本次已解压的临时目录。"""
     launcher_bin = _compile_native(tmp_path)
-    dist = tmp_path / "dist"
-    exe, foot, _payload = _make_packaged_exe(dist, launcher_bin)
+    exe, foot, _payload = _make_packaged_exe(tmp_path / "dist", launcher_bin)
+    run_root = tmp_path / "runs"
+    dirs_log = tmp_path / "dirs.txt"
+    out_bin = tmp_path / "data.out"
+    assert _run(exe, run_root, extra_env={
+        "ADCDC_TEST_DIRS": str(dirs_log), "ADCDC_TEST_OUT": str(out_bin),
+    }).returncode == 7
 
-    # 预置一份「缓存命中」的假运行环境：marker 与 footer 完全匹配，但内层
-    # 程序没有执行权限（execv 返回 EACCES），等价于被安全软件拦下执行。
-    cache = tmp_path / "cache"
-    vdir = cache / "{}-{}".format(foot["version"], foot["sha256"][:8])
-    vdir.mkdir(parents=True)
-    (vdir / pylauncher.MARKER_NAME).write_text(json.dumps({
-        "version": foot["version"], "sha256": foot["sha256"], "exe": "app.sh",
-    }), encoding="utf-8")
-    broken_inner = vdir / "app.sh"
-    broken_inner.write_text("#!/bin/sh\n", encoding="utf-8")
-    broken_inner.chmod(0o644)
-
-    # 临时目录也预置一份同样「拉不起来」的缓存：现场 EDR 往往成片拦执行。
-    tmp_root = tmp_path / "temp" / pylauncher.APP_DIRNAME / "runtime"
-    vdir2 = tmp_root / vdir.name
-    vdir2.mkdir(parents=True)
-    (vdir2 / pylauncher.MARKER_NAME).write_text(json.dumps({
-        "version": foot["version"], "sha256": foot["sha256"], "exe": "app.sh",
-    }), encoding="utf-8")
-    broken_inner2 = vdir2 / "app.sh"
-    broken_inner2.write_text("#!/bin/sh\n", encoding="utf-8")
-    broken_inner2.chmod(0o644)
-
-    env = os.environ.copy()
-    env["ADCDC_CACHE_ROOT"] = str(cache)
-    env["TMPDIR"] = str(tmp_path / "temp")
-    env.pop("TEMP", None)
-    env.pop("TMP", None)
-    r = subprocess.run([str(exe)], env=env, capture_output=True, text=True)
-
-    assert r.returncode == 7, r.stderr             # 改试程序目录后成功拉起
-    assert "PD=" + str(dist) in r.stdout
-    log = (dist / "launcher.log").read_text(encoding="utf-8", errors="replace")
-    assert "拉起内层程序失败" in log
-    assert "尝试下一运行位置" in log
-    assert "内层程序退出，code=1" not in log         # 拉起失败不能被冒充成退出码
-    inners = list((dist / "runtime").rglob("app.sh"))
-    assert len(inners) == 1
-
-
-@gcc_required
-def test_native_first_run_extracts_and_launches(tmp_path):
-    launcher_bin = _compile_native(tmp_path)
-    exe, foot, _payload = _make_packaged_exe(tmp_path, launcher_bin)
-    cache = tmp_path / "cache"
-    r = _run(exe, cache, "arg1", "arg2")
-
-    assert r.returncode == 7, r.stderr                 # 退出码透传
-    assert "PD=" + str(tmp_path) in r.stdout           # 分发目录注入
-    assert "ARGS=arg1 arg2" in r.stdout                # argv 透传
-    # 缓存里真的解出了内层程序与嵌套资源
-    inners = list(cache.rglob("app.sh"))
-    assert len(inners) == 1
-    assert inners[0].read_bytes().startswith(b"#!/bin/sh")
-    assert (inners[0].parent / "_internal" / "data.bin").read_bytes() == b"PAYLOAD" * 300
-    # marker 版本 / 指纹与 footer 一致
-    marker = json.loads((inners[0].parent / pylauncher.MARKER_NAME).read_text())
-    assert marker["version"] == foot["version"]
-    assert marker["sha256"] == foot["sha256"]
-
-
-@gcc_required
-def test_native_cache_hit_survives_corrupted_payload(tmp_path):
-    """抹掉 exe 尾部载荷仍能启动 —— 证明二次运行只读缓存、不碰载荷。"""
-    launcher_bin = _compile_native(tmp_path)
-    exe, foot, _payload = _make_packaged_exe(tmp_path, launcher_bin)
-    cache = tmp_path / "cache"
-    assert _run(exe, cache).returncode == 7            # 先填好缓存
-
+    # 抹掉载荷开头一段（zip 结构损坏；偏移之前的 launcher 不受影响）
     data = bytearray(exe.read_bytes())
     for i in range(foot["offset"], foot["offset"] + 64):
         data[i] = 0
     exe.write_bytes(bytes(data))
 
-    r = _run(exe, cache, "again")
-    assert r.returncode == 7
-    assert "ARGS=again" in r.stdout
+    r = _run(exe, run_root, "broken", extra_env={
+        "ADCDC_TEST_DIRS": str(dirs_log), "ADCDC_TEST_OUT": str(out_bin),
+    })
+    assert r.returncode == 1
+    log = (tmp_path / "dist" / "launcher.log").read_text(encoding="utf-8", errors="replace")
+    assert "运行环境解压失败" in log
+    # 只保留第一次运行清理后的空目录
+    if run_root.exists():
+        assert not [p for p in run_root.iterdir()]
 
 
 @gcc_required
-def test_native_version_change_reextracts(tmp_path):
+def test_native_cleanup_only_removes_this_run(tmp_path):
+    """run_root 下与本次运行无关的用户目录 / 文件绝不能被清理误删。"""
     launcher_bin = _compile_native(tmp_path)
-    exe1, _f1, _p1 = _make_packaged_exe(tmp_path / "v1", launcher_bin, version="2026.1201.0100")
-    cache = tmp_path / "cache"
-    first = _run(exe1, cache)
-    assert first.returncode == 7
-    exe2, _f2, _p2 = _make_packaged_exe(tmp_path / "v2", launcher_bin, version="2026.1202.0200")
-    second = _run(exe2, cache)
-    assert second.returncode == 7
-    # 新版本目录存在；旧版本按设计被 cleanup_old 清掉（只保留当前版本）
-    dirs = [p.name for p in cache.iterdir() if p.is_dir()]
-    assert any("2026.1202.0200" in d for d in dirs)
-    assert not any("2026.1201.0100" in d for d in dirs)
-
-
-@gcc_required
-def test_native_cleanup_only_removes_cache_dirs(tmp_path):
-    """第 95 轮：缓存根下的非缓存目录（用户放的重要文件等）绝不能被清理误删。"""
-    launcher_bin = _compile_native(tmp_path)
-    exe, _foot, _payload = _make_packaged_exe(tmp_path, launcher_bin)
-    cache = tmp_path / "cache"
-    assert _run(exe, cache).returncode == 7
-
-    unrelated_dir = cache / "important"
-    unrelated_dir.mkdir()
+    exe, _foot, _payload = _make_packaged_exe(tmp_path / "dist", launcher_bin)
+    run_root = tmp_path / "runs"
+    unrelated_dir = run_root / "important"
+    unrelated_dir.mkdir(parents=True)
     (unrelated_dir / "keep.txt").write_text("do not delete", encoding="utf-8")
-    unrelated_file = cache / "notes.txt"
+    unrelated_file = run_root / "notes.txt"
     unrelated_file.write_text("keep me", encoding="utf-8")
 
-    assert _run(exe, cache).returncode == 7         # 二次启动走 cleanup_old
+    assert _run(exe, run_root).returncode == 7
     assert (unrelated_dir / "keep.txt").read_text(encoding="utf-8") == "do not delete"
     assert unrelated_file.read_text(encoding="utf-8") == "keep me"
+    # 本次运行目录已清理，无关目录仍在
+    remaining = [p.name for p in run_root.iterdir()]
+    assert sorted(remaining) == ["important", "notes.txt"]
 
 
 @gcc_required
 def test_native_rejects_zip_slip(tmp_path):
-    """载荷里带 ../ 越界路径时拒绝解压（防 zip slip 写穿缓存目录）。"""
+    """载荷里带 ../ 越界路径时拒绝解压（防 zip slip 写穿临时目录）。"""
     launcher_bin = _compile_native(tmp_path)
     payload = tmp_path / "payload.zip"
     with zipfile.ZipFile(payload, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -315,11 +253,13 @@ def test_native_rejects_zip_slip(tmp_path):
     exe = tmp_path / "APP"
     shutil.copy2(launcher_bin, exe)
     pylauncher.append_payload(exe, payload, "2026.1218.1000")
-    cache = tmp_path / "cache"
-    r = _run(exe, cache)
+    run_root = tmp_path / "runs"
+    r = _run(exe, run_root)
 
-    # 越界文件绝不能写到缓存根之外
     assert not (tmp_path / "escaped.txt").exists()
-    assert not (cache.parent / "escaped.txt").exists()
+    assert not (run_root.parent / "escaped.txt").exists()
+    assert not (tmp_path / "dist" / "escaped.txt").exists()
     # 内层程序仍可用（跳过坏条目，不因此整体失败）
     assert r.returncode == 7
+    if run_root.exists():
+        assert not [p for p in run_root.iterdir()]

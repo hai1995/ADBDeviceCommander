@@ -3,18 +3,21 @@
  * 与仓库根的 launcher.py 功能等价，但**不含 Python 运行时**：它只是一个几十 KB
  * 的小 exe，追在「运行时载荷 zip + footer」之前，构成用户看到的单个 exe。
  *
- * 每次启动做三件事（第 61 轮设计，第 89 轮用原生壳替换 PyInstaller 外壳）：
+ * 每次启动做三件事（第 61 轮设计，第 89 轮原生壳替换，第 97 轮简化为「每次解压」）：
  *   1. 读 exe 尾部 72 字节 footer（魔数 / 版本 / 载荷偏移 / 载荷长度 / sha256），
  *      自检「偏移 + 长度 + footer == 文件大小」，不完整就直接报错退出；
- *   2. 比对本地缓存目录的 .payload.json（版本 + 指纹 + 主程序是否存在）：
- *      命中则**直接拉起缓存里的内层程序**（只读两个小文件，不碰 14MB 载荷）；
- *      未命中才把 exe 尾部的载荷解压到 staging、写标记、原子改名为缓存目录；
- *   3. 注入 ADCDC_PROGRAM_DIR（分发目录，用户数据落这里而非缓存），拉起内层
- *      程序并原样透传 argv 与退出码。
+ *   2. 在系统临时目录下创建本次启动专属目录 `<TEMP>/ADBDeviceCommander/run/<version>-<8hex>`，
+ *      把 exe 尾部的载荷完整解压进去（不再跨启动缓存 / staging / 改名 / 复用）；
+ *   3. 注入 ADCDC_PROGRAM_DIR（分发目录，config.json / commands.json / logs 都落这里），
+ *      拉起内层程序并原样透传 argv 与退出码；内层退出后删除本次临时目录。
  *
- * 为什么换成原生壳：PyInstaller onefile 外壳自身约 7.9MB（Python 运行时），
+ * 为什么放弃缓存复用（第 97 轮）：第 91–96 轮反复在现场遇到「staging 改名被拒 /
+ * 缓存目录被安全软件干扰 / 内层秒退 code=0」等问题，缓存状态跨启动残留反而扩大
+ * 故障面。改为每次启动解压到独立临时目录，行为与经典 onefile 一致、无残留状态；
+ * 不想承担解压开销的用户直接使用 onedir 目录版（解压一次后直接运行 exe）。
+ *
+ * 为什么用原生壳：PyInstaller onefile 外壳自身约 7.9MB（Python 运行时），
  * 使分发 exe 从 14.6MB 涨到 22.5MB；原生壳只有几十 KB，体积基本回到载荷大小。
- * 且原生 exe 不释放 _MEI 临时目录，行为更接近普通程序，降低带 EDR 机器误判风险。
  *
  * 第三方：miniz v114（public domain）静态内嵌，仅用其 zip reader 解压载荷；
  * 不产生任何额外 DLL 依赖。
@@ -61,13 +64,11 @@
 #define FOOTER_SIZE 72
 #define FOOTER_VERSION_FIELD 16
 #define MANIFEST_NAME "payload.json"
-#define MARKER_NAME ".payload.json"
 #define APP_DIRNAME "ADBDeviceCommander"
 #define ENV_PROGRAM_DIR "ADCDC_PROGRAM_DIR"
-/* 测试 / 企业重定位用的缓存根覆盖（生产环境不设置；等价于 launcher.ensure_runtime 的 root 参数） */
-#define ENV_CACHE_ROOT "ADCDC_CACHE_ROOT"
+/* 测试用的运行临时根目录覆盖（生产环境不设置） */
+#define ENV_RUN_ROOT "ADCDC_RUN_ROOT"
 #define MAX_LOG_BYTES (256 * 1024)
-#define MAX_STAGING_AGE 86400
 
 typedef struct {
     char version[FOOTER_VERSION_FIELD + 1];
@@ -187,16 +188,16 @@ static int make_dirs(const char *path) {
     return 0;
 }
 
-/* 缓存根下只认两类名字：`<version>-<8位十六进制指纹>` 与 `.staging-*`。
- * 清理只删这两类目录，其它一律不碰（防御性白名单）。 */
-static int is_cache_entry_name(const char *name) {
+/* 第 97 轮起：每次运行在系统临时目录下建独立目录 `<version>-<8位hex>`，
+ * 退出后删掉；不再跨启动复用缓存。顶层删除只认这一种命名（防御性白名单），
+ * 其它目录 / 文件（含 "."、".."、用户数据）一律不碰。 */
+static int is_run_entry_name(const char *name) {
     if (!name || !*name) return 0;
     if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) return 0;
-    if (strncmp(name, ".staging-", 9) == 0) return 1;
     size_t n = strlen(name);
     if (n < 10) return 0;
     const char *dash = strrchr(name, '-');
-    if (!dash || (size_t)(dash - name) != n - 9) return 0;
+    if (!dash || dash == name || (size_t)(dash - name) != n - 9) return 0;
     for (int i = 1; i <= 8; ++i) {
         char c = dash[i];
         int hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
@@ -205,9 +206,9 @@ static int is_cache_entry_name(const char *name) {
     return 1;
 }
 
-/* 递归删除目录内部实现（清旧缓存 / staging）。失败静默跳过：删不掉多半是被
- * 运行中的实例占用。仅供顶层带护栏的 remove_tree 调用，自身不做命名检查
- * （缓存目录里面的子目录叫 _internal 等，不能套顶层白名单）。 */
+/* 递归删除目录内部实现（清理本次运行的临时目录）。失败静默跳过：删不掉多半是
+ * 被运行中的实例占用。仅供顶层带护栏的 remove_tree 调用，自身不做命名检查
+ * （运行目录里面的子目录叫 _internal 等，不能套顶层白名单）。 */
 static void remove_tree_inner(const char *path) {
 #ifdef _WIN32
     char pattern[2048];
@@ -250,18 +251,18 @@ static void remove_tree_inner(const char *path) {
 #endif
 }
 
-/* 顶层删除入口（清旧缓存 / staging）。
+/* 顶层删除入口（清理本次运行临时目录）。
  *
- * 硬性护栏：只允许删除 basename 符合缓存命名规则的目录。即使上层传进来
- * `...\runtime\..`（第 95 轮 Windows FindFirstFile 枚举出 ".." 的事故）或
- * 其它误算路径，这里也会直接拒绝——绝不把父目录 / 分发目录清空。 */
+ * 硬性护栏：只允许删除 basename 符合运行目录命名规则（`<version>-<8位hex>`）的目录。
+ * 即使上层传进来 `...\run\..`（第 95 轮 Windows FindFirstFile 枚举出 ".." 的事故）
+ * 或其它误算路径，这里也会直接拒绝——绝不把父目录 / 分发目录清空。 */
 static void remove_tree(const char *path) {
     if (!path || !*path) return;
     const char *base = path;
     for (const char *p = path; *p; ++p) {
         if (*p == '/' || *p == '\\') base = p + 1;
     }
-    if (!is_cache_entry_name(base)) return;
+    if (!is_run_entry_name(base)) return;
     remove_tree_inner(path);
 }
 
@@ -325,56 +326,80 @@ static int read_footer(const char *exe_path, Footer *out) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 缓存目录 / 标记                                                     */
+/* 每次运行独立临时目录（第 97 轮：放弃跨启动缓存复用）                  */
 /* ------------------------------------------------------------------ */
-static void cache_root(char *out, size_t cap) {
-    const char *override = getenv(ENV_CACHE_ROOT);
+static void run_root(char *out, size_t cap) {
+    const char *override = getenv(ENV_RUN_ROOT);
     if (override && *override) {
         snprintf(out, cap, "%s", override);
         return;
     }
 #ifdef _WIN32
-    const char *base = getenv("LOCALAPPDATA");
-    if (!base || !*base) base = getenv("USERPROFILE");
-    if (!base || !*base) base = ".";
-    snprintf(out, cap, "%s" DIR_SEP_STR APP_DIRNAME DIR_SEP_STR "runtime", base);
+    char tmp[MAX_PATH + 1];
+    DWORD n = GetTempPathA((DWORD)sizeof(tmp), tmp);
+    if (n == 0 || n >= sizeof(tmp)) snprintf(tmp, sizeof(tmp), ".");
+    size_t l = strlen(tmp);
+    while (l > 1 && (tmp[l - 1] == '\\' || tmp[l - 1] == '/')) tmp[--l] = '\0';
+    snprintf(out, cap, "%s" DIR_SEP_STR APP_DIRNAME DIR_SEP_STR "run", tmp);
 #else
-    const char *base = getenv("XDG_CACHE_HOME");
-    if (!base || !*base) {
-        const char *home = getenv("HOME");
-        char buf[1024];
-        if (home && *home) snprintf(buf, sizeof(buf), "%s/.cache", home);
-        else snprintf(buf, sizeof(buf), ".cache");
-        snprintf(out, cap, "%s/" APP_DIRNAME "/runtime", buf);
-    } else {
-        snprintf(out, cap, "%s/" APP_DIRNAME "/runtime", base);
-    }
+    const char *tmp = getenv("TMPDIR");
+    if (!tmp || !*tmp) tmp = "/tmp";
+    snprintf(out, cap, "%s/%s/run", tmp, APP_DIRNAME);
 #endif
 }
 
-static void runtime_dir(char *out, size_t cap, const char *root, const Footer *foot) {
-    char prefix[9] = {0};
-    strncpy(prefix, foot->sha_hex, 8);
-    snprintf(out, cap, "%s" DIR_SEP_STR "%s-%s", root, foot->version, prefix);
+/* 为本次启动创建唯一临时目录：`<run_root>/<version>-<8位hex>`。
+ * 每次运行都重新解压、退出后删掉；不再读写任何跨启动缓存 / 标记。 */
+static int make_run_dir(char *out, size_t cap, const Footer *foot) {
+    char root[2048];
+    run_root(root, sizeof(root));
+    if (make_dirs(root) != 0) {
+        char m[2400];
+        snprintf(m, sizeof(m), "临时根目录不可创建（err=%ld）：%s", last_err(), root);
+        log_line(m);
+        return -1;
+    }
+    unsigned seed = (unsigned)time(NULL) ^ ((unsigned)getpid() * 2654435761u);
+#ifdef _WIN32
+    seed ^= (unsigned)GetTickCount();
+#endif
+    for (unsigned attempt = 0; attempt < 32; ++attempt) {
+        unsigned r = (seed + attempt * 2654435761u) & 0xFFFFFFFFu;
+        snprintf(out, cap, "%s" DIR_SEP_STR "%s-%08x", root, foot->version, r);
+        if (dir_exists(out)) continue;
+#ifdef _WIN32
+        int ok = (_mkdir(out) == 0);
+#else
+        int ok = (mkdir(out, 0777) == 0);
+#endif
+        if (ok) return 0;
+        if (errno != EEXIST) {
+            char m[2400];
+            snprintf(m, sizeof(m), "临时运行目录不可创建（err=%ld）：%s", last_err(), out);
+            log_line(m);
+            return -1;
+        }
+    }
+    log_line("无法创建本次运行的临时目录（多次重名）");
+    return -1;
 }
 
-/* 缓存可用则返回内层 exe 路径写入 inner_out，否则返回 0 */
-static int cache_ready(const char *dir, const Footer *foot, char *inner_out, size_t cap) {
-    char marker[2048];
-    snprintf(marker, sizeof(marker), "%s" DIR_SEP_STR MARKER_NAME, dir);
-    FILE *f = fopen(marker, "rb");
-    if (!f) return 0;
-    char buf[4096];
-    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
-    fclose(f);
-    buf[n] = '\0';
-    char v[FOOTER_VERSION_FIELD + 8] = "", sha[80] = "", exe[512] = "";
-    if (!json_get_str(buf, "version", v, sizeof(v))) return 0;
-    if (!json_get_str(buf, "sha256", sha, sizeof(sha))) return 0;
-    if (!json_get_str(buf, "exe", exe, sizeof(exe)) || !exe[0]) return 0;
-    if (strcmp(v, foot->version) != 0 || strcmp(sha, foot->sha_hex) != 0) return 0;
-    snprintf(inner_out, cap, "%s" DIR_SEP_STR "%s", dir, exe);
-    return file_exists(inner_out);
+/* 退出后清理本次运行目录：必须是 run_root 的直接子目录且命中命名白名单。 */
+static void cleanup_run_dir(const char *run_dir) {
+    if (!run_dir || !*run_dir) return;
+    char root[2048];
+    run_root(root, sizeof(root));
+    size_t rl = strlen(root);
+    int inside = strncmp(run_dir, root, rl) == 0 &&
+                 (run_dir[rl] == PATH_SEP || run_dir[rl] == '/');
+    if (!inside) return;
+    const char *base = run_dir + rl + 1;
+    if (!*base || strchr(base, PATH_SEP) || strchr(base, '/')) return;
+    if (!is_run_entry_name(base)) return;
+    remove_tree(run_dir);
+    if (dir_exists(run_dir)) {
+        log_line("清理本次临时目录失败（不影响程序运行，系统会回收临时目录）");
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -412,7 +437,7 @@ static int extract_one(mz_zip_archive *zip, mz_uint i, const char *dest) {
     mz_zip_reader_get_filename(zip, i, raw_name, (mz_uint)sizeof(raw_name));
     if (!safe_entry_name(raw_name)) {
         /* 载荷由 build.py 生成，正常情况下没有这种条目；万一被篡改，
-           跳过这一条而不是让整个程序起不来（越界文件绝不能写出缓存目录）。 */
+           跳过这一条而不是让整个程序起不来（越界文件绝不能写出临时运行目录）。 */
         char msg[512];
         snprintf(msg, sizeof(msg), "载荷含不安全路径，已跳过：%s", raw_name);
         log_line(msg);
@@ -455,14 +480,14 @@ static int extract_one(mz_zip_archive *zip, mz_uint i, const char *dest) {
         return -1;
     }
 #ifndef _WIN32
-    /* zip 不保留可执行位：Linux 开发态跑缓存里的内层程序需要 */
+    /* zip 不保留可执行位：Linux 开发态跑临时目录里的内层程序需要 */
     struct stat st;
     if (stat(full, &st) == 0 && (st.st_mode & 0111) == 0) chmod(full, st.st_mode | 0700);
 #endif
     return 0;
 }
 
-/* 把载荷解到空目录 staging，返回 0 成功；manifest 里记的主程序名写入 exe_name_out */
+/* 把载荷解到空的运行目录，返回 0 成功；manifest 里记的主程序名写入 exe_name_out */
 static int extract_into(const char *exe_path, const Footer *foot, const char *staging,
                         char *exe_name_out, size_t exe_cap) {
     size_t payload_n = 0;
@@ -525,151 +550,6 @@ done:
     return rc;
 }
 
-static int write_marker(const char *dir, const Footer *foot, const char *exe_name) {
-    char path[2048], line[2048];
-    snprintf(path, sizeof(path), "%s" DIR_SEP_STR MARKER_NAME, dir);
-    snprintf(line, sizeof(line),
-             "{\"version\": \"%s\", \"sha256\": \"%s\", \"exe\": \"%s\", \"extracted_at\": %ld}",
-             foot->version, foot->sha_hex, exe_name, (long)time(NULL));
-    FILE *f = fopen(path, "wb");
-    if (!f) return -1;
-    fputs(line, f);
-    fclose(f);
-    return 0;
-}
-
-/* 确保缓存就绪：命中直接返回内层 exe；否则解压到 staging 再原子改名。
- * 每一步失败都落日志（含系统错误码）：现场被安全软件拦截时，launcher.log
- * 必须能说清卡在哪一步，而不是只给一句「解压失败」。 */
-static int ensure_runtime(const char *exe_path, const Footer *foot, const char *root,
-                          char *inner_out, size_t cap) {
-    char target[2048];
-    runtime_dir(target, sizeof(target), root, foot);
-    if (cache_ready(target, foot, inner_out, cap)) return 0;
-
-    log_line("首次运行（或版本已更新），正在解压运行环境…");
-
-    if (make_dirs(root) != 0) {
-        char m[2200];
-        snprintf(m, sizeof(m), "缓存根目录不可创建（err=%ld）：%s", last_err(), root);
-        log_line(m);
-        return -1;
-    }
-    char staging[2048];
-    snprintf(staging, sizeof(staging), "%s" DIR_SEP_STR ".staging-%ld-%ld",
-             root, (long)getpid(), (long)time(NULL));
-    remove_tree(staging);
-    if (make_dirs(staging) != 0) {
-        char m[2200];
-        snprintf(m, sizeof(m), "暂存目录不可创建（err=%ld）：%s", last_err(), staging);
-        log_line(m);
-        return -1;
-    }
-
-    char exe_name[512] = "";
-    int rc = extract_into(exe_path, foot, staging, exe_name, sizeof(exe_name));
-    if (rc == 0 && write_marker(staging, foot, exe_name) != 0) {
-        log_line("写缓存标记失败");
-        rc = -1;
-    }
-
-    if (rc == 0) {
-        /* 原子改名：目标不存在时等价于普通改名；存在则先删再改。
-           改名被拒（部分安全软件专拦「先写 exe 再改名目录」这一特征）时，
-           降级为**直接解压到目标目录**——慢一点、失去原子性（失败最多留下
-           半个目录，cache_ready 校验会兜住），但可用性优先。 */
-        if (dir_exists(target)) remove_tree(target);
-        int moved = 0;
-#ifdef _WIN32
-        if (MoveFileA(staging, target) != 0) {
-            moved = 1;
-        } else {
-            char m[600];
-            snprintf(m, sizeof(m),
-                     "staging 改名失败（err=%ld），改为直接解压到目标目录", last_err());
-            log_line(m);
-        }
-#else
-        if (rename(staging, target) == 0) {
-            moved = 1;
-        } else {
-            log_line("staging 改名失败，改为直接解压到目标目录");
-        }
-#endif
-        if (!moved) {
-            rc = extract_into(exe_path, foot, target, exe_name, sizeof(exe_name));
-            if (rc == 0 && write_marker(target, foot, exe_name) != 0) {
-                log_line("写缓存标记失败");
-                rc = -1;
-            }
-        }
-    }
-    /* 改名成功后 staging 路径已不存在，删除是幂等空操作；直接解压路径则清掉残骸。 */
-    remove_tree(staging);
-    if (rc != 0) return -1;
-
-    if (!cache_ready(target, foot, inner_out, cap)) {
-        log_line("解压完成但缓存校验未通过");
-        return -1;
-    }
-    return 0;
-}
-
-/* 清理其它版本缓存与过期 staging；keep 目录跳过。
- *
- * 第 95 轮现场：Windows 的 FindFirstFileA 会枚举出 "." / ".."，旧实现没有跳过，
- * `remove_tree("...\\runtime\\..")` 直接把整个分发目录清空——用户的 config.json /
- * commands.json / launcher.log / 运行时缓存全部被删，随后拉起内层报 err=3。
- * POSIX 分支早已跳过 . / ..，Windows 分支漏了同一道防线；这次两分支统一加：
- *   1) 跳过 "." / ".."；
- *   2) 只删除名字符合缓存命名规则的目录（is_cache_entry_name），其余不碰。 */
-static void cleanup_old(const char *root, const char *keep) {
-#ifdef _WIN32
-    char pattern[2048];
-    snprintf(pattern, sizeof(pattern), "%s\\*", root);
-    WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA(pattern, &fd);
-    if (h == INVALID_HANDLE_VALUE) return;
-    do {
-        if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
-        if (!is_cache_entry_name(fd.cFileName)) continue;
-        char child[2048];
-        snprintf(child, sizeof(child), "%s\\%s", root, fd.cFileName);
-        if (strcmp(child, keep) == 0) continue;
-        if (strncmp(fd.cFileName, ".staging-", 9) == 0) {
-            /* 别的实例可能正在解压：只删明显过期的 */
-            FILETIME ft = fd.ftLastWriteTime;
-            uint64_t t = ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
-            uint64_t now = ((uint64_t)time(NULL) + 11644473600ULL) * 10000000ULL;
-            if (t && now > t && (now - t) / 10000000ULL < MAX_STAGING_AGE) continue;
-        }
-        remove_tree(child);
-    } while (FindNextFileA(h, &fd));
-    FindClose(h);
-#else
-    DIR *d = opendir(root);
-    if (!d) return;
-    struct dirent *e;
-    while ((e = readdir(d)) != NULL) {
-        /* readdir 会返回 "." 与 ".."：绝不能把它们当子目录删掉，
-           否则 remove_tree("cache/..") 会把整个父目录（分发目录）清空。 */
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        if (!is_cache_entry_name(e->d_name)) continue;
-        char child[4096];
-        snprintf(child, sizeof(child), "%s/%s", root, e->d_name);
-        if (!dir_exists(child)) continue;
-        if (strcmp(child, keep) == 0) continue;
-        if (strncmp(e->d_name, ".staging-", 9) == 0) {
-            struct stat st;
-            if (stat(child, &st) == 0 && time(NULL) - st.st_mtime < MAX_STAGING_AGE) continue;
-        }
-        remove_tree(child);
-    }
-    closedir(d);
-#endif
-}
-
 /* ------------------------------------------------------------------ */
 /* 拉起内层程序                                                        */
 /* ------------------------------------------------------------------ */
@@ -680,15 +560,13 @@ static void cleanup_old(const char *root, const char *keep) {
  *   * CreateProcessA 在某台带 EDR 的机器上被拦时返回 FALSE，旧实现直接
  *     return 1，main 打出的日志是「内层程序退出，code=1」——看起来像 Python
  *     崩了，实际内层一行代码都没执行，而且没有任何错误码可用于定位；
- *   * 只有把两者分开，main 才能在「拉起失败」时继续试下一个运行位置。
- *     （第 93 轮加的防御；第 95 轮复核发现当时现场的直接原因是 Windows
- *     cleanup_old 未跳过 ".." 把缓存父目录删掉，导致内层 exe 消失、报 err=3；
- *     拉起失败区分与三级回退本身仍然保留，作为其它启动异常的兜底。） */
+ *   * 只有把两者分开，日志 / 弹窗才能准确说明是「无法启动（err=）」还是
+ *     「启动后退出（code=）」，不会把 CreateProcess 失败伪装成内层崩了。 */
 static int launch_child(const char *inner, const char *program_dir, char **child_argv,
                         int child_argc, int *launched, long *spawn_err) {
     *launched = 0;
     *spawn_err = 0;
-    /* 把分发目录注入子进程；数数据落这里，不落缓存 */
+    /* 把分发目录注入子进程；用户数据（config.json / commands.json / logs）落这里，不落临时目录 */
 #ifdef _WIN32
     SetEnvironmentVariableA(ENV_PROGRAM_DIR, program_dir);
     /* 拼命令行（每个含空格的参数加引号） */
@@ -805,26 +683,6 @@ static int launch_child(const char *inner, const char *program_dir, char **child
 #endif
 }
 
-/* 往候选位置表里追加一个（去重、忽略空串） */
-static void add_root(char roots[][2048], int *n, int max, const char *root) {
-    if (!root || !*root || *n >= max) return;
-    for (int i = 0; i < *n; ++i) {
-        if (strcmp(roots[i], root) == 0) return;
-    }
-    snprintf(roots[*n], 2048, "%s", root);
-    ++(*n);
-}
-
-/* 去掉路径最后一段，得到所在目录 */
-static void strip_last_component(char *path) {
-    for (size_t i = strlen(path); i > 0; --i) {
-        if (path[i - 1] == PATH_SEP || path[i - 1] == '/') {
-            if (i > 1) path[i - 1] = '\0';
-            break;
-        }
-    }
-}
-
 /* 取当前 exe 的完整路径 */
 static int self_path(char *out, size_t cap) {
 #ifdef _WIN32
@@ -864,101 +722,53 @@ int main(int argc, char **argv) {
              foot.version, foot.size / 1024.0 / 1024.0);
     log_line(msg);
 
-    /* 三个运行位置：用户缓存 → 系统临时目录 → 程序所在目录。
-     * 第 91 轮用于「解压失败」回退；第 93 轮起「拉起失败」也沿同一条链回退。
-     * 第 95 轮复核：之前误判为 EDR 拦截 %LOCALAPPDATA% 执行，真正原因是
-     * Windows cleanup_old 未跳过 ".." 把缓存父目录删空（见 cleanup_old 注释）；
-     * 三级链作为通用兜底保留。 */
-    char roots[3][2048];
-    int nroots = 0;
-    char r[2048];
-    cache_root(r, sizeof(r));
-    add_root(roots, &nroots, 3, r);
-#ifdef _WIN32
-    {
-        const char *tmp = getenv("TEMP");
-        if (!tmp || !*tmp) tmp = getenv("TMP");
-        if (!tmp || !*tmp) tmp = ".";
-        snprintf(r, sizeof(r), "%s" DIR_SEP_STR APP_DIRNAME DIR_SEP_STR "runtime", tmp);
-        add_root(roots, &nroots, 3, r);
+    char run_dir[2048] = "";
+    if (make_run_dir(run_dir, sizeof(run_dir), &foot) != 0) {
+        fail_dialog("启动失败：无法创建临时运行目录。\n"
+                    "请检查系统临时目录（%TEMP%）是否可写，或清理临时文件后重试。\n"
+                    "详情见程序目录下的 launcher.log。");
+        return 1;
     }
-#else
-    {
-        const char *tmp = getenv("TMPDIR");
-        snprintf(r, sizeof(r), "%s/" APP_DIRNAME "/runtime",
-                 tmp && *tmp ? tmp : "/tmp");
-        add_root(roots, &nroots, 3, r);
+    snprintf(msg, sizeof(msg), "本次运行临时目录：%s（每次启动重新解压）", run_dir);
+    log_line(msg);
+    log_line("正在解压运行环境…");
+
+    char exe_name[512] = "";
+    if (extract_into(exe, &foot, run_dir, exe_name, sizeof(exe_name)) != 0) {
+        cleanup_run_dir(run_dir);
+        fail_dialog("启动失败：运行环境解压失败。\n"
+                    "常见原因：临时目录不可写，或安全软件拦截了释放出来的文件。\n"
+                    "可改用目录版（onedir）解压后直接运行；详情见程序目录下的 launcher.log。");
+        return 1;
     }
-#endif
-    snprintf(r, sizeof(r), "%s" DIR_SEP_STR "runtime", g_program_dir);
-    add_root(roots, &nroots, 3, r);
+    char inner[4096];
+    snprintf(inner, sizeof(inner), "%s" DIR_SEP_STR "%s", run_dir, exe_name);
+    snprintf(msg, sizeof(msg), "运行环境就绪：%s", inner);
+    log_line(msg);
+    snprintf(msg, sizeof(msg), "拉起内层程序，program_dir=%s", g_program_dir);
+    log_line(msg);
 
-    int tried_launch = 0;          /* 是否至少成功解压过一次（进入过拉起阶段） */
-    int last_phase_launch = 0;     /* 最后一次失败是否发生在「拉起」阶段 */
-    long last_spawn_err = 0;
-    for (int i = 0; i < nroots; ++i) {
-        char inner[4096] = "";
-        if (ensure_runtime(exe, &foot, roots[i], inner, sizeof(inner)) != 0) {
-            last_phase_launch = 0;
-            last_spawn_err = 0;
-            if (i == 0) {
-                log_line("默认缓存位置不可用，退回系统临时目录");
-            } else if (i == 1) {
-                log_line("临时目录也不可用，退回程序所在目录");
-            }
-            continue;
-        }
-
-        snprintf(msg, sizeof(msg), "运行环境就绪：%s", inner);
+    int launched = 0;
+    long spawn_err = 0;
+    int code = launch_child(inner, g_program_dir, argv + 1, argc - 1,
+                            &launched, &spawn_err);
+    if (!launched) {
+        snprintf(msg, sizeof(msg), "拉起内层程序失败（err=%ld）", spawn_err);
         log_line(msg);
-
-        char parent[4096];
-        snprintf(parent, sizeof(parent), "%s", inner);
-        strip_last_component(parent);
-        cleanup_old(roots[i], parent);
-
-        snprintf(msg, sizeof(msg), "拉起内层程序，program_dir=%s", g_program_dir);
-        log_line(msg);
-
-        int launched = 0;
-        long spawn_err = 0;
-        int code = launch_child(inner, g_program_dir, argv + 1, argc - 1,
-                                &launched, &spawn_err);
-        tried_launch = 1;
-        if (!launched) {
-            /* 关键：内层程序根本没起来（CreateProcess/exec 失败）——记录系统
-             * 错误码并继续尝试下一个运行位置，而不是当成子进程退出 code=1。 */
-            last_phase_launch = 1;
-            last_spawn_err = spawn_err;
-            snprintf(msg, sizeof(msg),
-                     "拉起内层程序失败（err=%ld），尝试下一运行位置", spawn_err);
-            log_line(msg);
-            continue;
-        }
-        last_phase_launch = 0;
-        snprintf(msg, sizeof(msg), "内层程序退出，code=%d", code);
-        log_line(msg);
-        return code;
-    }
-
-    if (tried_launch && last_phase_launch) {
+        cleanup_run_dir(run_dir);
         char dlg[2048];
         snprintf(dlg, sizeof(dlg),
                  "启动失败：内层程序无法启动（系统错误码 %ld）。\n"
-                 "已依次尝试：用户缓存目录、系统临时目录、程序所在目录。\n"
-                 "常见原因：安全软件 / EDR 拦截了释放出来的可执行文件，或该位置不允许执行。\n"
-                 "请将程序复制到普通目录（如 D:\\Apps\\ADB设备指令台）后重试，"
-                 "或把程序目录加入安全软件白名单。\n"
-                 "详情见程序目录下的 launcher.log。",
-                 last_spawn_err);
+                 "常见原因：安全软件拦截了临时目录中释放出来的可执行文件，或该位置不允许执行。\n"
+                 "可改用目录版（onedir）解压后直接运行；详情见程序目录下的 launcher.log。",
+                 spawn_err);
         fail_dialog(dlg);
         return 1;
     }
-    fail_dialog("启动失败：运行环境解压失败。\n"
-                "已依次尝试：用户缓存目录、系统临时目录、程序所在目录，"
-                "均被系统或安全软件拒绝。\n"
-                "详情见程序目录下的 launcher.log。");
-    return 1;
+    snprintf(msg, sizeof(msg), "内层程序退出，code=%d，正在清理本次临时目录", code);
+    log_line(msg);
+    cleanup_run_dir(run_dir);
+    return code;
 }
 
 #ifdef _WIN32

@@ -12,7 +12,7 @@
 ----
     python build.py                 # 单文件 exe（默认）：分发件就是**一个 exe**
     python build.py --onefile       # 同上（写出来更明确）
-    python build.py --launcher      # 两段式（实验）：启动器 + 尾部载荷，首次解压后复用缓存
+    python build.py --launcher      # 两段式（原生启动器）：每次运行解压到独立临时目录，退出即清理
     python build.py --onedir        # 目录模式（exe + _internal 整目录；CI 同步产出目录版包）
     python build.py --console       # 保留控制台窗口（排查「闪一下就没」）
     python build.py --bump          # 打包前先用 tools/bump_version.py 递增版本号
@@ -50,26 +50,29 @@ Framework 的程序集加载器**拒绝加载**带此标记的托管 DLL，于�
 单文件模式**从结构上根除**这个问题：运行时文件由程序**当场创建**，没有也不
 可能有 Zone.Identifier —— .NET 不会再拒绝加载。
 
-启动速度：启动器 + 一次性解压缓存（v2026.1216 起）
+启动方式：原生启动器 + 每次运行独立解压（第 97 轮简化）
 --------------------------------------------------
 旧做法是「整包打进 exe」，PyInstaller onefile 每次启动都要先把 50MB+ / 2000+
 个文件解压到 %TEMP%\\_MEIxxxx\\，这一步完全在 Python 代码之前发生（程序内部任何
 计时都看不到），是「双击 → 窗口出现」的主要成本。
 
-现在改成两段式，分发件仍然是**一个 exe**：
+现在分发件仍然是**一个 exe**：
 
-    ADB设备指令台.exe = 启动器（launcher.py，很小） + [运行时载荷 zip] + [footer]
+    ADB设备指令台.exe = C 原生启动器（几十 KB） + [运行时载荷 zip] + [footer]
 
 * 载荷是真正的应用（onedir 布局），追在 exe 尾部，footer 记录版本号与载荷指纹；
-* 启动器每次启动只读 footer、比对缓存，命中就直接拉起缓存里的程序，
-  **不解压任何东西**；只有「首次运行」或「版本号 / 载荷指纹变了」才解压一次，
-  解到 %LOCALAPPDATA%\\ADBDeviceCommander\\runtime\\<版本>-<指纹>\\；
+* 第 97 轮起**不再跨启动缓存复用**：每次启动在系统临时目录下建独立目录
+  %TEMP%\\ADBDeviceCommander\\run\\<版本>-<8位hex>\\，把载荷解压进去后拉起内层，
+  退出即删除。此前的缓存 / staging / 改名 / 三级回退在安全软件环境反复引发
+  改名被拒、内层秒退 code=0 等现场问题，简化为每次解压后状态只剩一份、无残留；
 * 用户数据（config.json / commands.json / logs）通过环境变量
-  ADCDC_PROGRAM_DIR 指回**分发目录**，不随缓存一起被清掉或换版本；
+  ADCDC_PROGRAM_DIR 指回**分发目录**，不在临时目录里，升级换版本不会丢；
 * 载荷是我们自己解压的，解出来的文件同样没有 Zone.Identifier —— 上面那条
-  .NET 拒绝加载的崩溃依然不会回来。
+  .NET 拒绝加载的崩溃依然不会回来；
+* 不想承担每次启动解压开销的用户，使用同一次发版产出的 onedir 目录版
+  （ADBDeviceCommander_v<版本>_win64_onedir.zip）：解压一次后直接运行 exe。
 
-首次运行仍然要解一次包，所以下面这些「减小解压量」的优化照旧保留：
+每次启动都要解一次包，所以下面这些「减小解压量」的优化照旧保留：
 
 1. **默认不把 numpy 打进包**（`--with-numpy` 可显式打开）。numpy 在
    requirements.txt 里本就是**可选**加速项（PNG filter 还原 / BGR 换位
@@ -372,7 +375,7 @@ def stage_dir(work_dir) -> Path:
 # ---------------------------------------------------------------------------
 # 为什么要分两段：PyInstaller onefile 每次启动都要把整包解到 %TEMP%，那是
 # 「双击 → 窗口出现」的主要成本。把真正的应用打成 onedir 载荷追在 exe 尾部，
-# 由 launcher.py 首次运行时解压到本地缓存、之后直接复用，启动就只剩「启动器
+# 由原生启动器每次运行时解压到独立临时目录、退出即清理（第 97 轮起），启动只剩「启动器
 # 自身解压（很小）+ 读 footer」。
 LAUNCHER_ENTRY = "launcher.py"
 
@@ -510,7 +513,7 @@ def make_payload_zip(app_dir: Path, dest: Path, version: str, exe_name: str) -> 
     主程序条目一律改写为 ASCII 名 PAYLOAD_EXE_NAME：C 启动器在中文 Windows
     上用 ANSI 代码页调文件 API，UTF-8 的「ADB设备指令台.exe」会以 Win32
     错误 1113（ERROR_NO_UNICODE_TRANSLATION）解压失败——第 91 轮现场三处
-    缓存位置全挂在这一个中文名条目上。缓存内的名字用户看不见；对外 exe 名
+    临时运行目录内的名字用户看不见；对外 exe 名
     仍叫「ADB设备指令台.exe」不变。启动器清单/标记里的 exe 名是动态读的，
     不受影响。
     """
@@ -951,9 +954,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
                          "「下载解压出的 DLL 带 Zone.Identifier → .NET 拒绝加载」，"
                          "代价是每次启动都要解压整包；"
                          "native-launcher=两段式（原生启动器，第89轮）：几十 KB 的 C 启动器"
-                         " + 尾部载荷，首次运行解压到本地缓存、之后直接复用，启动快且体积"
-                         "基本等于载荷（不再 +8MB Python 运行时），原生 exe 行为也更不易"
-                         "被 EDR 误判；"
+                         " + 尾部载荷，每次运行解压到独立临时目录、退出即清理，体积"
+                         "基本等于载荷（不再 +8MB Python 运行时）；"
                          "onefile-launcher=两段式（旧 Python 外壳，实验）：启动器体积 +约 8MB，"
                          "在带 EDR 的机器上可能被拦（详见 FIX_NOTES 第 63/89 轮）；"
                          "onedir=目录模式（exe + _internal 整目录打包：解压即用、无运行期解压，"
@@ -963,7 +965,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     # 这里补成同义开关，两条路都能走。
     ap.add_argument("--launcher", dest="mode", action="store_const",
                     const="native-launcher",
-                    help="两段式单文件（原生启动器，推荐）：启动器 + 尾部载荷，首次解压后直接复用缓存")
+                    help="两段式单文件（原生启动器，推荐）：启动器 + 尾部载荷，每次启动解压到独立临时目录、退出即清理")
     ap.add_argument("--native-launcher", dest="mode", action="store_const",
                     const="native-launcher",
                     help="等价于 --mode native-launcher：C 原生启动器（几十 KB，无 Python 运行时）")
