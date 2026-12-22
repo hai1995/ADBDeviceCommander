@@ -2094,3 +2094,28 @@ success: shell success!!
 - `pytest tests/test_ci_native_gate.py tests/test_build.py`：68 passed；`ruff check .` 通过。
 - 说明：GitHub Release 的 `Source code (tar.gz)` 由平台自动生成，API 不提供单独隐藏/删除
   tar.gz 的能力，只能同时保留 zip 与 tar.gz；CI 侧已确保不再上传多余的源码 zip 附件。
+
+---
+
+## 第 101 轮：快捷指令卡短按钮 ⋯ 菜单贴边显示不全修复
+
+### 一、现场
+
+设备指令区里名字很短的命令按钮（如 `冲…`）靠面板左边缘时，点右侧 `⋮` 弹出的
+功能菜单被裁成半截，只剩「制 / 改 / 除」。菜单位置默认 `right:-4px` 相对 kebab
+右对齐，宽度不足 96px 时向左伸出 `.cmd-groups`（`overflow:auto`）的可视边界，
+被滚动容器 / 面板裁掉。
+
+### 二、修复
+
+| 改动 | 文件 | 说明 |
+|---|---|---|
+| 横向边界探测 | `frontend/js/app.js` | 新增 `chipHorizontalBounds()`：从卡片向上找最近一个 `overflow-x` 非 visible 的祖先，取其左右边界（找不到退回视口） |
+| 展开时横向收敛 | `frontend/js/app.js` | `setChipMenu()` 展开时先清掉旧平移量，按菜单自然位置与可视边界计算偏移，写入 `--chip-menu-shift`；收起时清除变量，避免残留影响下一次 |
+| 应用平移量 | `frontend/css/app.css` | `.chip-popup` 增加 `transform: translateX(var(--chip-menu-shift, 0px))`，不改变菜单 DOM 归属与既有层叠 / 上下弹方向逻辑 |
+| 回归测试 | `tests/frontend/chip_menu_layer.test.cjs` | 校验 CSS 平移规则；新增左边缘右移、右边缘左移、空间充足不平移、收起清除平移量 4 项断言 |
+
+### 三、验证
+
+- `node tests/frontend/chip_menu_layer.test.cjs`：37 通过 / 0 失败。
+- 前端全量 `node run-all.cjs`：133 个测试文件，0 失败；`ruff check .` 通过。

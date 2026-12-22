@@ -2987,6 +2987,22 @@
     return null;
   }
 
+  /* 横向可视边界：菜单默认右对齐 kebab，短名字卡片贴左/右边缘时菜单会伸出
+     overflow 祖先（如 .cmd-groups / .panel-left）的边界被裁掉，只剩半截字。
+     取最近一个横向会裁剪的祖先，没找到就退回视口。 */
+  function chipHorizontalBounds(el) {
+    let p = el.parentElement;
+    while (p && p !== document.body) {
+      const cs = getComputedStyle(p);
+      if (/(auto|scroll|hidden)/.test(cs.overflowX)) {
+        const r = p.getBoundingClientRect();
+        if (r.width > 0) return { left: r.left, right: r.right };
+      }
+      p = p.parentElement;
+    }
+    return { left: 0, right: window.innerWidth };
+  }
+
   /* 展开 / 收起卡片的 ⋯ 菜单（复制 / 修改 / 删除）。
 
      两个坑都在这一处收口：
@@ -3006,6 +3022,7 @@
     chip.classList.toggle("chip-menu-open", open);
     if (!open) {
       chip.classList.remove("chip-menu-up");
+      chip.style.removeProperty("--chip-menu-shift");
       // 收起时把焦点一并交还（键盘 Enter 展开后焦点会留在 kebab）。虽然显示
       // 已完全由 .is-open 控制、不再有 :focus-within 僵尸态，清掉焦点仍能让
       // 下一次 Tab 从干净位置开始，也让「显示」与「抬层」同进同退。
@@ -3014,6 +3031,7 @@
     }
     const popup = menu.querySelector(".chip-popup");
     if (!popup) return;
+    chip.style.removeProperty("--chip-menu-shift");   // 先量自然位置，避免上次平移叠加
     const cr = chip.getBoundingClientRect();
     const h = popup.offsetHeight || 96;
     const box = chipClipBox(chip);
@@ -3022,6 +3040,19 @@
     const below = boxBottom - cr.bottom;
     const above = cr.top - boxTop;
     chip.classList.toggle("chip-menu-up", below < h + 8 && above > below);
+    // 横向避让：按菜单位置收敛到可视边界内（留 4px 呼吸边），短按钮靠边时
+    // 不会只剩「制 / 改 / 除」半截。用 CSS 变量平移，不改菜单的 DOM 归属与层级。
+    const pr = popup.getBoundingClientRect();
+    const width = pr.width || popup.offsetWidth || 96;
+    const naturalLeft = pr.width > 0 ? pr.left : cr.right + 2 - width;
+    const naturalRight = pr.width > 0 ? pr.right : cr.right + 2;
+    const bounds = chipHorizontalBounds(chip);
+    const minX = bounds.left + 4;
+    const maxX = Math.max(minX, bounds.right - 4);
+    let shift = 0;
+    if (naturalLeft < minX) shift = minX - naturalLeft;
+    else if (naturalRight > maxX) shift = maxX - naturalRight;
+    if (shift) chip.style.setProperty("--chip-menu-shift", Math.round(shift) + "px");
   }
 
   /* 同一时刻只允许一张卡的 ⋯ 菜单开着：开另一张之前把别家先收掉。

@@ -99,6 +99,8 @@ const watchdog = setTimeout(() => {
       "无 :focus-within 显示规则（否则点击关闭后焦点维持显示、抬层已撤 → 僵尸菜单）");
     ok(/\.cmd-chip \.chip-kebab\.is-open \.chip-popup\s*\{\s*display:\s*flex/.test(css),
       "显示完全由 .is-open 控制");
+    ok(/\.cmd-chip \.chip-popup\s*\{[^}]*transform\s*:\s*translateX\(var\(--chip-menu-shift/.test(css),
+      "菜单支持 --chip-menu-shift 横向平移避让边缘裁剪");
   }
 
   const env = mkEnv();
@@ -197,6 +199,43 @@ const watchdog = setTimeout(() => {
     click(window, kebab);   // 再开，重新量方向
     ok(chip.classList.contains("chip-menu-up"),
       "卡片贴底时改为向上弹（否则菜单被 #cmd-groups 底边裁掉）");
+
+    chip.getBoundingClientRect = saved;
+    click(window, doc.body);
+  }
+
+  console.log("\n[E] 横向避让：短按钮贴左 / 右边缘时菜单不被裁成半截");
+  {
+    const saved = chip.getBoundingClientRect;
+    // 贴左边缘：按钮很窄（40px），菜单 96px 默认右对齐会伸到左边界外
+    chip.getBoundingClientRect = () => ({
+      top: 100, bottom: 120, left: 0, right: 40, width: 40, height: 20,
+    });
+    click(window, kebab);
+    ok(chip.style.getPropertyValue("--chip-menu-shift") === "58px",
+      "贴左边缘时菜单右移 58px 留在可视区（实际 " +
+      chip.style.getPropertyValue("--chip-menu-shift") + "）");
+    click(window, kebab);
+    ok(!chip.style.getPropertyValue("--chip-menu-shift"),
+      "收起菜单后清除横向平移量");
+
+    // 贴右边缘：菜单右沿超出视口 2px，向左收 6px（保留 4px 边距）
+    chip.getBoundingClientRect = () => ({
+      top: 100, bottom: 120, left: 984, right: 1024, width: 40, height: 20,
+    });
+    click(window, kebab);
+    ok(chip.style.getPropertyValue("--chip-menu-shift") === "-6px",
+      "贴右边缘时菜单左移 6px 不越界（实际 " +
+      chip.style.getPropertyValue("--chip-menu-shift") + "）");
+
+    // 空间充足时不平移
+    chip.getBoundingClientRect = () => ({
+      top: 100, bottom: 120, left: 400, right: 520, width: 120, height: 20,
+    });
+    click(window, kebab);   // 先关
+    click(window, kebab);   // 再开重新量
+    ok(!chip.style.getPropertyValue("--chip-menu-shift"),
+      "远离边缘时不做横向平移");
 
     chip.getBoundingClientRect = saved;
     click(window, doc.body);

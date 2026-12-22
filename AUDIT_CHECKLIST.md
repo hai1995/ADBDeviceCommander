@@ -333,4 +333,4 @@
 
 | 2026-12-22 | 99（`adb shell auth` 输出 success 仍误报失败修复）| 第77轮 `_output_reports_success` 仅匹配最后一行原文，真实输出带 ANSI/BOM/控制字符残留或尾部附注行时 `^success` 失配，仍报「命令失败（退出码126）」。修复：清洗 ANSI/不可见控制字符后从末行反向扫描，遇明确失败判失败、遇明确成功判成功、空洞附注行跳过（成功后报错仍失败）。新增 2 项回归，auth 相关 6 项通过，全量 2259 passed / 1 skipped，ruff 全绿 | 本轮提交 |
 
-| 2026-12-22 | 100（CI 产物精简：去除额外源码 zip 附件）| 两份工作流主包构建去掉 `--zip`，不再上传 `ADBDeviceCommander_v<版本>.zip` 源码包；Release 附件仅保留 onefile 主包、onedir 目录版与 `sha256sums.txt`（`latest.json` 仍只指向主包）；GitHub 自动生成的 Source code (zip) 保留，tar.gz 为平台强制附带无法单独移除。README/注释同步，CI 闸门断言改为无 `--zip` 并禁止源码 zip 附件回归 | 本轮提交 |
+| 2026-12-22 | 101（快捷指令卡短按钮 ⋯ 菜单贴边显示不全修复）| 短名字命令按钮靠左/右边缘时，菜单默认右对齐 kebab 会横向伸出 `.cmd-groups` 被裁成「制/改/除」半截。修复：新增 `chipHorizontalBounds()` 探测横向裁剪祖先边界，`setChipMenu()` 展开时按菜单自然位置收敛并写入 `--chip-menu-shift`，CSS 用 `translateX` 平移，收起清除；新增左/右边缘与居中 4 项前端回归，`chip_menu_layer` 37 通过，前端全量 133 文件 0 失败，ruff 通过 | 本轮提交 |

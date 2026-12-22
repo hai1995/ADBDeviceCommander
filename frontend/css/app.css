@@ -2928,6 +2928,9 @@ code { background: var(--surface-2); border: 1px solid var(--line); padding: 1px
   background: linear-gradient(180deg, var(--popup-a) 0%, var(--popup-b) 100%);
   border: 1px solid var(--line-strong);
   border-radius: 8px; padding: 4px; box-shadow: 0 10px 28px rgba(0, 0, 0, .55); z-index: 20;
+  /* 横向平移避让：短按钮靠边时由 JS 计算后写入（负值向左、正值向右），
+     避免菜单伸出滚动容器 / 面板边界被裁成半截 */
+  transform: translateX(var(--chip-menu-shift, 0px));
 }
 .cmd-chip .chip-kebab.is-open .chip-popup { display: flex; }
 .cmd-chip .chip-popup-item {
