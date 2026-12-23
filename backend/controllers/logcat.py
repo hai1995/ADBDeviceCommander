@@ -17,11 +17,32 @@ from core.longpath import long_path
 class LogcatMixin:
     """logcat 实时监控与抓取。"""
 
+    @staticmethod
+    def _logcat_arg_error(serial, buffers=None, level_filter=None):
+        """桥接入口的参数类型校验：返回错误原因或 None。
+
+        前端正常传字符串设备号 + 列表缓冲区，但桥接直调 / 畸形 JSON 可能把
+        serial 传成数组或对象、buffers 传成数字 —— 这些值会在服务层当字典键
+        或 `",".join(...)` 时抛 TypeError，用户只看到「调用后端失败」。
+        """
+        if not isinstance(serial, str) or not serial:
+            return "no_device"
+        if buffers is not None and (
+                not isinstance(buffers, (list, tuple))
+                or any(not isinstance(b, str) for b in buffers)):
+            return "invalid_buffers"
+        if level_filter is not None and (
+                not isinstance(level_filter, (list, tuple, set, frozenset, str))
+                or any(not isinstance(lv, str) for lv in level_filter)):
+            return "invalid_level_filter"
+        return None
+
     def logcat_start(self, serial, buffers, level_filter=None,
                      keyword="", only_exc=False):
         """对单台设备启动实时 logcat 监控。buffers 为缓冲区名列表。"""
-        if not serial:
-            return {"ok": False, "reason": "no_device"}
+        arg_err = self._logcat_arg_error(serial, buffers, level_filter)
+        if arg_err:
+            return {"ok": False, "reason": arg_err}
         ok = self.logcat_monitor.start(
             serial, buffers, level_filter=level_filter,
             keyword=keyword or "", only_exc=bool(only_exc))
@@ -36,7 +57,7 @@ class LogcatMixin:
         return {"ok": True}
 
     def logcat_stop(self, serial):
-        if not serial:
+        if not isinstance(serial, str) or not serial:
             self._push_status("warn", "⚠ 当前没有正在监控的设备")
             return {"ok": False, "reason": "no_device"}
         self.logcat_monitor.stop(serial)
@@ -92,8 +113,9 @@ class LogcatMixin:
         return {"ok": True, "pids": sorted(pids, key=lambda x: (len(x), x))}
 
     def logcat_capture_start(self, serial, save_dir, buffers, level_filter=None):
-        if not serial:
-            return {"ok": False, "reason": "no_device"}
+        arg_err = self._logcat_arg_error(serial, buffers, level_filter)
+        if arg_err:
+            return {"ok": False, "reason": arg_err}
         # 与截图/录屏/录音保持一致：未指定目录时回退到默认保存目录，
         # 避免 save_dir 为 None 时 os.makedirs(None) 抛 TypeError 直接失败。
         save_dir = save_dir or self._default_save_dir()
@@ -133,7 +155,7 @@ class LogcatMixin:
         return "（级别: {}）".format("/".join(picked))
 
     def logcat_capture_stop(self, serial, zip_on_stop=True):
-        if not serial:
+        if not isinstance(serial, str) or not serial:
             return {"ok": False, "reason": "no_device"}
         if not self.logcat_capture.stop(serial, zip_on_stop=zip_on_stop):
             # 没在抓取（设备刚被移除 / 上一轮已经停了）：说一句，而不是让用户

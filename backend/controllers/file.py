@@ -307,9 +307,12 @@ class FileMixin:
         return p.rsplit("/", 1)[0] or "/"
 
     def file_list(self, serial, path):
-        if not serial:
+        if not isinstance(serial, str) or not serial:
             self._push_status("warn", "⚠ 请先在左侧勾选一台设备，再浏览它的文件")
             return {"ok": False, "reason": "no_device"}
+        # 桥接直调可能把非文本路径塞进来，在写 _file_dir / 派 worker 前先挡住
+        if path is not None and not isinstance(path, str):
+            return {"ok": False, "reason": "invalid_path"}
         # 每次列目录用**唯一** worker key + 记录「该设备最新一次请求」：
         #  · 唯一 key：旧实现固定用 "file_<serial>"，上一次 `ls -la` 还没结束时
         #    （大目录 / 慢设备）用户再点进另一个目录，Workers 会按同名去重直接
@@ -403,7 +406,9 @@ class FileMixin:
         被去重挡下时**不再谎报成功**：返回 busy 并给出提示，否则用户点了「新建
         文件夹」却什么都没发生、也没有任何解释。
         """
-        if not serial:
+        # 非字符串 serial 会让 worker key / _file_dir / _file_req 等字典抛
+        # unhashable TypeError（桥接直调 JSON 数组/对象时可达），统一按无设备拒
+        if not isinstance(serial, str) or not serial:
             return {"ok": False, "reason": "no_device"}
         k = key or (f"fileop_{serial}")
         if self.workers.is_running(k):
@@ -618,7 +623,9 @@ class FileMixin:
         try:
             idx = int(index)
             tot = int(total)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            # JSON 的 Infinity / NaN 过桥后 int() 抛 OverflowError / ValueError，
+            # 不能被当成内部异常泄漏给用户（调用方只看到「调用后端失败」）。
             return {"ok": False, "reason": "分片序号非法"}
         if tot <= 0 or idx < 0 or idx >= tot:
             return {"ok": False, "reason": "分片序号非法"}

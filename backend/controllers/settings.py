@@ -743,6 +743,10 @@ class SettingsMixin:
         """`adb disconnect <ip:port>`；也接受 mDNS 序列号原样传入。"""
         if self.state.shutting_down:
             return {"ok": False, "reason": "shutting_down"}
+        # 桥接直调可能传数字/列表等非文本地址，旧实现直接 .strip() 抛
+        # AttributeError；与 wifi_connect 的入参类型防御保持一致。
+        if address is not None and not isinstance(address, str):
+            return {"ok": False, "reason": "地址格式不正确（应为文本形式的 IP 或 IP:端口）"}
         raw = (address or "").strip()
         if not raw:
             return {"ok": False, "reason": "请先选择要断开的无线设备"}

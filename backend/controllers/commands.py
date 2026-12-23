@@ -125,6 +125,11 @@ class CommandMixin:
         """
         if self.state.shutting_down:
             return {"ok": False, "reason": "shutting_down"}
+        # None 视为空列表（历史契约：清空命令库）；int/bool/dict 等非列表值
+        # 会在下面的 enumerate(commands or []) 抛 TypeError，且可能已经写盘，
+        # 在落盘前先挡住，保持一致的错误提示。
+        if commands is not None and not isinstance(commands, (list, tuple)):
+            return {"ok": False, "reason": "命令列表格式不正确"}
         ok, err = save_user_commands(commands)
         if not ok:
             self._push_status("err", f"⚠ 保存命令失败：{err}")
@@ -478,6 +483,8 @@ class CommandMixin:
 
         ws：指令台工作区（子 tab）id，省略即默认工作区。
         """
+        if text is not None and not isinstance(text, str):
+            return {"ok": False, "reason": "命令内容必须是文本"}
         text = (text or "").strip()
         if not text:
             self._push_status("warn", "⚠ 请输入要执行的命令。")
