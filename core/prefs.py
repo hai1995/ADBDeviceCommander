@@ -612,7 +612,10 @@ def sanitize_prefs(raw):
         elif k in INT_KEYS:
             lo, hi = INT_RANGES.get(k, (0, 1 << 30))
             nv = _as_int(v, dv, lo, hi)
-            if nv != v:
+            # 必须按「类型 + 值」严格比较：Python 里 False == 0、0.0 == 0，
+            # 若用 nv != v，配置里把只接受整数的键写成 false / 0.0 会被误判成
+            # 「已是合法整数」而跳过纠正，clean 里留下 bool / float。
+            if not (type(v) is int and v == nv):
                 clean[k] = nv
                 # 同上：'1000' 这种带引号的数字是合法输入（只是写法不同），
                 # 不该报「'1000' 不是 200~10000 的数字，已恢复为 1000」。

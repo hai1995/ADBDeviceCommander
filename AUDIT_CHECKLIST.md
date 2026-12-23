@@ -35,12 +35,12 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 104（编号口径：第 1–104 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-23 |
-| 累计修复缺陷 | 74 项 = 第 1–56 轮 44 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18）+ 第 74 轮安全复审 14 项 + 第 77 轮用户反馈 3 项 + 第 78 轮单设备侧栏 1 项 + 第 79 轮无线连接 1 项 + 第 80 轮元素审查自动刷新 1 项 + 第 81 轮单设备隐藏冗余设备选择 1 项 + 第 82 轮设备掉线根因修复 1 项 + 第 83 轮启动优化 1 项 + 第 84 轮 Monkey 设置持久化与列表自动加载 1 项 + 第 85 轮设备卡指标定时刷新与目录模块精简 1 项 + 第 86 轮顶部胶囊移除与日志条固定单行 1 项 + 第 87 轮设备卡指标采样 subprocess 属性修复 1 项 + 第 88 轮手动刷新指标被 worker 去重吞请求修复 1 项 + 第 89 轮启动器换成 C 原生程序（启动加载优化推进）1 项 + 第 90 轮 CI 主包改用原生启动器 + onefile 回退包（二次启动提速）1 项 + 第 91 轮启动器三级自救（缓存不可用绝不抛错给用户）1 项 + 第 92 轮载荷条目全部 ASCII 化（启动失败根因闭环）1 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-21 |
+| 累计审查轮次 | 105（编号口径：第 1–105 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-23 |
+| 累计修复缺陷 | 85 项 = 第 1–92 轮 74 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18 + 第 74 轮安全复审 14 项 + 第 77–92 轮 27 项）+ 第 102 轮 4 项 + 第 103 轮 2 项 + 第 104 轮 1 项 + 第 105 轮 4 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-23 |
 | 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`、`999449b`、`bc6a115`、`90778a6`、`0dfbfc9`、`00752a6`、`c8d7282`、`a86c1d7`（详见 git log；其中 `e3cc5ce`/`a5aed26` 为 CI 自动发版提交） | 2026-12-18 |
 | 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已逐文件覆盖**；第6/7轮新增性能维度） | — |
 | 待审查 / 部分审查模块 | 无 | — |
-| 最近一次全量测试 | Python `2322 passed / 1 skipped`（第103轮新增桥接层参数防线 / `_target_serials` 守卫共 19 项回归）；前端 133 个文件、0 失败（第104轮新增设置页留白 5 项断言） | 2026-12-23 |
+| 最近一次全量测试 | Python `2327 passed / 1 skipped`（第105轮新增畸形输入边界 5 项回归）；前端 133 个文件、0 失败（第105轮新增畸形 `cmd_history` 补全回归） | 2026-12-23 |
 | 最近一次静态检查 | `pyflakes build.py tests/test_build.py tests/test_ci_native_gate.py` 全绿；`ruff check build.py tests/test_ci_native_gate.py` 全绿、新增测试代码全绿（`tests/test_build.py` 23 处 UP031 为基线遗留，本轮未扩大改动范围）；build/release 两份 YAML 已更新并通过 CI 闸门测试 | 2026-12-21 |
 | CI 状态 | ✅ 无遗留异常：第89轮「启动器换成 C 原生程序」——提交 `dfabf77` 的 build run `617` 首次失败（Windows job「编译原生启动器（MSVC x64）」链接缺 4 个符号：`S_ISREG`/`S_ISDIR`、MSVC 用 `_getpid`、`/SUBSYSTEM:WINDOWS` 需 WinMain 入口、中文弹窗需 MessageBoxW——gcc 环境测不出）；修复提交 `30a541a` 补齐 MSVC 兼容性后，build run `618` 全绿——「测试（Python 3.11 + 前端 jsdom）」「打包（Windows x64）」两个 job 均 success、无失败步骤。此前 `f7b3bc4`→run `616`/release `123`、`27642fc`→run `615`、`1b2f56a`→run `614` 全绿。本行随文档提交单独记录，其触发的 run 不再回溯登记（代码未变）。历史失败 run 中：`49980735759`(release) 为 `test_auto_report_once_per_run` 竞态已修复；`49970265691` 为历史前端用例失败当前不复现；`617` 为本轮 MSVC 兼容问题已修复；更早 cancelled 均为 concurrency 取代（非失败） | 2026-12-21 |
 ---
@@ -61,7 +61,7 @@
 | `clipboard.py` | 剪贴板 / 脚本拼接 | 中 | ✅ | 第2轮通读：PowerShell 单引号 doubling、AppleScript 反斜杠/双引号转义、全走 argv；PNG 解码有压缩炸弹上限+尺寸校验前置+filter 还原正确 |
 | `logcat.py` | 日志解析 / 时间 | 中 | ✅ | 第3轮通读：过滤用 `in` 子串匹配非正则（无 ReDoS）、异常判定有便宜预筛、固定正则在 constants |
 | `diag.py` | 诊断包收集写盘 | 中 | ✅ | 第5轮通读：zip 成员名全为固定常量 F_*（无穿越）、`safe_name(serial)`+`unique_path` 防覆盖、finally 清理临时目录；B104 为 `0.0.0.0` 字符串误报 |
-| `prefs.py` | 配置读写 / 反序列化 | 中 | ✅ | `json.load`，无危险反序列化 |
+| `prefs.py` | 配置读写 / 反序列化 | 中 | 🔧 | `json.load`，无危险反序列化；第105轮修 `sanitize_prefs` 对 `false`/`0.0` 等零值等价非法类型跳过纠正（改为类型+值严格比较） |
 | `runtime_log.py` | 日志脱敏 | 中 | ✅ | 覆盖 PAT/token/password/Bearer |
 | `apk.py` | APK 安装逻辑 | 中 | ✅ | 第2轮通读：纯参数拼装+输出解析，无 zip 解压/路径操作，成功判定不依赖 returncode；第52轮复审：Failure 正则、独立 Success 行判定、体积格式化无新问题 |
 | `ui_dump.py` | UI XML 解析 | 中 | 🔧 | 第2轮通读：XML 有字节/节点/深度三闸+DOCTYPE 剥离；MD5 指纹改 `usedforsecurity=False` 消除 HIGH 告警。第7轮性能深挖：修复 XPath 同级消歧 O(n²)（PERF-002），400→1600 节点提速 26~63x，输出逐字不变 |
@@ -106,7 +106,7 @@
 | `main.py` | 启动入口 | 中 | ✅ | 第4轮通读：崩溃日志 `_prune_crash_logs` 内部目录+前缀过滤、删除全程 `contextlib.suppress` 静默兜底；启动预检在窗口创建前 |
 | `build.py` / `tools/*.py` | 构建 / 打包 / 推送 | 中 | 🔧 | 第4轮通读：push_github.py 令牌打码链路完整（明文/base64/URL 凭据/chmod 600）；package.py 有自收录防护；bump_version/check_native_dll 为本地工具无不可信输入。发现并清理本地 remote URL 明文 token（AUDIT-003）|
 | `native/*.cpp` / `*.h` | C++ 原生 sink | 高 | ✅ | 第3轮审查内存边界：convert_to_pcm16 索引 n*src_ch 内、memcpy 长度由分配保证、Lock 失败丢弃、无溢出 |
-| `frontend/js/app.js` | 前端主逻辑 | 高 | ✅ | innerHTML 均走 `escHtml`/`textContent` |
+| `frontend/js/app.js` | 前端主逻辑 | 高 | 🔧 | innerHTML 均走 `escHtml`/`textContent`；第105轮修 `_loadCmdHistory` 未过滤非字符串元素导致 Tab 补全抛 TypeError（补全整个失效） |
 | `frontend/index.html` / `app.css` | 页面 / 样式 | 低 | 🔧 | 静态资源，低危；第104轮修 `.about` 滚动容器左内边距为 0 导致标题旋转菱形左尖角被裁（用户反馈） |
 
 ---
@@ -208,6 +208,13 @@
 |----|------|------|------|----------|
 | UI-104-01 | 低 | ✅ 已修复（104轮） | `frontend/css/app.css`、`tests/frontend/about_subtab_manual.test.cjs` | 关于/设置页 `.about` 是 `overflow: auto` 滚动容器但左侧内边距为 0；`.about h2::before` 为 10px 方块旋转 45°，左尖角外溢约 2.07px 且带 12px 光晕，被裁剪边界切掉左角、显示成平边。补四周内边距 `6px 12px 8px 14px`（右侧 12px 给 10px 滚动条留位）并给 `h2` 加 `margin: 0 0 8px`，菱形与光晕完整、标题与读数行留白舒展；新增 5 项 CSS 回归断言。 |
 
+### 第105轮 畸形输入边界容错（AUD/UI-105）
+
+| ID | 级别 | 状态 | 位置 | 问题摘要 |
+|----|------|------|------|----------|
+| UI-105-01 | 中 | ✅ 已修复（105轮） | `frontend/js/app.js`、`tests/frontend/cmd_tab_complete.test.cjs` | `cmd_history` 配置若混入非字符串元素（手改坏 / 旧数据里的数字、null、对象），`_loadCmdHistory` 原样收下；`_collectCmdCompletions` 遍历历史时对每条 `(h || "").trim()` 抛 `TypeError`，整个命令名 Tab 补全失效并被 `window.onerror` 当异常上报。改为加载时过滤仅保留非空字符串并 trim、限长 `CMD_HIST_MAX`，与 `file_fav_paths` / `lc_presets` 的容错口径一致；测试新增 jsdom `VirtualConsole` 收集 `jsdomError` 的畸形历史回归（修复前失败、修复后通过） |
+| AUD-105-01 | 中 | ✅ 已修复（105轮） | `core/wireless.py`、`core/prefs.py`、`backend/controllers/settings.py`、`backend/controllers/perf.py`、`backend/perf_service.py`、`tests/test_core_wireless.py`、`tests/test_core_prefs.py`、`tests/test_backend_rpc_validation.py` | 四类畸形输入边界：① 无线端口先 `int()` 后限长，5000 位数字串在 Python 3.11+ 触发 `int_max_str_digits` 的 `ValueError`，用户拿不到「端口号必须是 1~65535 的整数」提示；改为先校验 `str` + `isdigit` + 长度 ≤5 再转，`is_wireless_serial` 非字符串返回 `False` 而非 `":" in serial` 抛 `TypeError`；② `sanitize_prefs` 用 `nv != v` 判断整型键是否被纠正，`False == 0`、`0.0 == 0` 让 `cmd_timeout: false` / `mirror_view_w: 0.0` 被误判合法并跳过纠正与告警，改为 `type(v) is int and v == nv` 严格比较；③ `runtime_log_recent` / `wifi_enable` / `perf` 间隔与游标 / `PerfMonitor.snapshot` 只捕 `(TypeError, ValueError)`，JSON `1e999` 解析出的 `Infinity` 在 `int()` 抛 `OverflowError` 穿透成桥接层「参数格式不正确」，违背各入口「非数字回退默认」的契约，统一补齐捕获并新增专用 RPC 回归 |
+
 ---
 
 ## 四、待办清单（下一轮目标）
@@ -266,6 +273,7 @@
 | 2026-12-23 | 维护归档（滚动窗口第 2 次搬运）| 按 `docs/archive/README.md` 约定对 `AUDIT_CHECKLIST.md` / `FIX_NOTES.md` 做第 2 次滚动归档：`FIX_NOTES` 第 56–76 轮全文搬入 `docs/archive/FIX_NOTES-rounds-56-76.md`，主文件保留头部快速索引与第 88–103 轮全文；`AUDIT_CHECKLIST` 台账第 74–82 轮明细与更新日志第 56、73、75–93 轮搬入 `docs/archive/AUDIT_CHECKLIST-rounds-74-93.md`，主文件保留第 84–92 轮台账与第 94–103 轮更新日志。全程只搬运、不改写历史正文；归档目录仍由 `build.py` / `tools/package.py` 排除表挡在源码分发包之外。 | 本轮提交 |
 
 | 2026-12-23 | 104（设置页标题菱形裁切与留白修复）| 用户反馈「设置页边距过小、菱形显示不完整」：`.about` 滚动容器左内边距 0 裁掉 `.about h2::before` 旋转菱形的左尖角（外溢约 2.07px）与 12px 光晕；补 `padding: 6px 12px 8px 14px` 与 `h2` 下边距 8px，Chromium 渲染对比确认四角完整，前端新增 5 项 CSS 回归断言。全量 Python + 前端 133 文件 + pyflakes/ruff 全绿 | 本轮提交 |
+| 2026-12-23 | 105（畸形输入边界容错：前端配置 / 无线端口 / 配置清洗 / 数值 Infinity）| 转向畸形输入与数值边界复审：① `cmd_history` 混入非字符串元素时 `_collectCmdCompletions` 的 `.trim()` 抛 TypeError，Tab 命令补全整体失效，改为加载时过滤清洗（新增 jsdom 异常监听回归）；② `core.wireless` 超长端口串触发 `int_max_str_digits` ValueError、非字符串序列号 `":" in serial` 抛 TypeError，改为先限长/判类型；③ `sanitize_prefs` 对 `false`/`0.0` 这类与整数相等的非法类型漏纠正、漏告警，改严格类型+值比较；④ `runtime_log_recent` / `wifi_enable` / perf 间隔与游标 / `PerfMonitor.snapshot` 补齐 `OverflowError` 捕获，`1e999→∞` 不再穿透成「参数格式不正确」。全量 Python `2327 passed / 1 skipped`、前端 133 文件 0 失败、pyflakes/ruff 全绿 | 本轮提交 |
 
 > 第 1–55 轮的更新日志已归档到 `docs/archive/AUDIT_CHECKLIST-rounds-01-56.md` §二；
 > 第 56、73、75–93 轮更新日志与第 74–82 轮台账已归档到 `docs/archive/AUDIT_CHECKLIST-rounds-74-93.md`。

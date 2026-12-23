@@ -54,7 +54,9 @@ class PerfMixin:
         """
         try:
             ms = int(interval_ms)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            # OverflowError：interval_ms=Infinity（JSON 1e999）时 int() 抛它，
+            # 与非法文本一样回退默认间隔，而不是穿透成「参数格式不正确」。
             ms = int(DEFAULT_INTERVAL * 1000)
         sec = ms / 1000.0
         return min(PERF_MAX_INTERVAL, max(PERF_MIN_INTERVAL, sec))
@@ -221,7 +223,7 @@ class PerfMixin:
         for s, mon in sessions.items():
             try:
                 cursor = since.get(s, 0) if isinstance(since, dict) else int(since or 0)
-            except (TypeError, ValueError, AttributeError):
+            except (TypeError, ValueError, OverflowError, AttributeError):
                 cursor = 0
             snap = mon.snapshot(cursor)
             running = running or bool(snap.get("running"))

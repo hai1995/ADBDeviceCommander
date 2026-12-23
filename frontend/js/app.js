@@ -384,11 +384,19 @@
     cmdHistoryLoaded = true;
     // 启动时从 booted.settings.cmd_history 读（config.json 落盘，下次启动恢复）。
     // 用 Array.isArray 兼容未来可能升级成数组（现在是 JSON 字符串也 parse）。
+    // 手改坏 / 旧数据里的非字符串元素（数字 / null / 对象）必须过滤：补全候选
+    // 遍历历史时会对每条做 .trim()，一个数字就会抛 TypeError 让 Tab 补全整个失效，
+    // 还会被 window.onerror 当异常上报。与 file_fav_paths / lc_presets 同样容错。
+    const clean = (arr) => arr
+      .filter((x) => typeof x === "string")
+      .map((x) => x.trim())
+      .filter(Boolean)
+      .slice(-CMD_HIST_MAX);
     try {
-      if (Array.isArray(s)) cmdHistory = s.slice(-CMD_HIST_MAX);
+      if (Array.isArray(s)) cmdHistory = clean(s);
       else if (typeof s === "string" && s.trim()) {
         const arr = JSON.parse(s);
-        if (Array.isArray(arr)) cmdHistory = arr.slice(-CMD_HIST_MAX);
+        if (Array.isArray(arr)) cmdHistory = clean(arr);
       }
     } catch (e) {}
   }

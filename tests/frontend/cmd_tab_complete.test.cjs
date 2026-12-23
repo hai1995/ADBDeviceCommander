@@ -9,7 +9,7 @@
 */
 const fs = require("fs");
 const path = require("path");
-const { JSDOM } = require("jsdom");
+const { JSDOM, VirtualConsole } = require("jsdom");
 
 const ROOT = path.join(__dirname, "..", "..");
 const html = fs.readFileSync(path.join(ROOT, "frontend/index.html"), "utf8");
@@ -37,14 +37,21 @@ async function waitFor(fn, ms = 3000, label = "") {
 /** 假后端：cmd_complete 按 opts.completions 返回；cmd_cwd 返回 opts.cwd。 */
 function mkEnv(opts) {
   opts = opts || {};
+  // 收集 jsdom 内部未捕获异常（事件监听器里抛的错不会冒泡到 dispatchEvent 调用方，
+  // 只会进 virtualConsole 的 jsdomError —— 不收集的话测试会误判「没抛错」）。
+  const jsdomErrors = [];
+  const vc = new VirtualConsole();
+  vc.forwardTo(console);
+  vc.on("jsdomError", (e) => jsdomErrors.push(String((e && e.message) || e)));
   const dom = new JSDOM(html, {
     runScripts: "outside-only", pretendToBeVisual: true, url: "http://localhost/",
+    virtualConsole: vc,
   });
   const { window } = dom;
   const calls = [];
   const batches = [
     [{ kind: "booted", payload: { version: "v-test", warnings: [], commands: [],
-      settings: {} } }],
+      settings: opts.settings || {} } }],
   ];
   if (opts.extraEvents && opts.extraEvents.length) batches.push(opts.extraEvents);
   const impl = {
@@ -67,7 +74,7 @@ function mkEnv(opts) {
   }) };
   Object.defineProperty(window.document, "readyState", { value: "complete", configurable: true });
   window.eval(js);
-  return { window, doc: window.document, calls };
+  return { window, doc: window.document, calls, jsdomErrors };
 }
 
 function tabKey(w, input) {
@@ -220,6 +227,22 @@ function typeInto(w, input, value) {
       key: "Escape", bubbles: true, cancelable: true,
     }));
     ok(input.value === "", "Esc 清空输入");
+  }
+
+  console.log("\n[9] 畸形 cmd_history（含非字符串元素）不致 Tab 补全抛错");
+  {
+    const { window, doc, jsdomErrors } = mkEnv({
+      settings: { cmd_history: JSON.stringify([123, null, "adb devices", { a: 1 }, "adb shell ls"]) },
+    });
+    const input = doc.getElementById("cmd-input");
+    await waitFor(() => doc.getElementById("cmd-prompt").title !== "当前工作目录", 3000, "boot-hist");
+    typeInto(window, input, "a");
+    tabKey(window, input);
+    await sleep(30);
+    ok(jsdomErrors.length === 0,
+      "畸形 cmd_history 下按 Tab 无未捕获异常" + (jsdomErrors.length ? "（实际：" + jsdomErrors[0] + "）" : ""));
+    ok(input.value === "adb",
+      "Tab 仍能正常补全出命令名（实际：" + JSON.stringify(input.value) + "）");
   }
 
   clearTimeout(watchdog);

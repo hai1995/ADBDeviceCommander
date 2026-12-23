@@ -90,7 +90,6 @@ def test_logcat_stop_rejects_non_string_serial(api, bad_serial):
     ("perf_list_packages", ({"a": 1},)),
     ("perf_start", (True,)),
     ("perf_stop", ([1],)),
-    ("runtime_log_recent", (float("inf"),)),
     ("toggle_device", ({"a": 1}, True)),
     ("wifi_enable", (float("inf"),)),
     ("ui_dump", ([1],)),
@@ -101,6 +100,20 @@ def test_bridge_contains_malformed_arg_errors(api, method, args):
     res = getattr(api, method)(*args)
     assert isinstance(res, dict) and res.get("ok") is False, (method, res)
     assert res.get("reason"), (method, res)
+
+
+def test_runtime_log_recent_non_finite_limit_falls_back(api):
+    """limit=Infinity（JSON 1e999）应回退默认条数，而不是抛 OverflowError
+    被桥接层吞成「参数格式不正确」——本方法契约是非数字回退默认。"""
+    res = api.runtime_log_recent(float("inf"))
+    assert res.get("ok") is True and isinstance(res.get("lines"), list), res
+
+
+def test_wifi_enable_non_finite_port_falls_back_to_default(api):
+    """port=Infinity 应回退默认端口并继续走设备校验，而不是参数错误。"""
+    res = api.wifi_enable(None, float("inf"))
+    assert res.get("reason") != "参数格式不正确", res
+    assert res.get("ok") is False and "设备" in res.get("reason", ""), res
 
 
 def test_bridge_logs_malformed_arg_error(api, monkeypatch):

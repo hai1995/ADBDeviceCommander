@@ -168,6 +168,25 @@ def test_sanitize_string_false_is_not_true():
     assert clean["keep_input"] is True
 
 
+def test_sanitize_int_zero_valued_wrong_types_are_corrected():
+    """`False` / `0.0` 与 0 值相等，不能被 `nv != v` 误判成「已是合法整数」。
+
+    手改 config.json 把 "cmd_timeout" 写成 false（或 0.0）时，旧实现因
+    0 == False / 0 == 0.0 跳过纠正，clean 里仍留着 bool / float——类型契约
+    破了且不给 warning。带引号的 "0" 是等价写法，纠正成 int 但不打扰用户。
+    """
+    clean, warnings = prefs.sanitize_prefs({"cmd_timeout": False, "mirror_view_w": 0.0})
+    assert clean["cmd_timeout"] == 0 and type(clean["cmd_timeout"]) is int
+    assert clean["mirror_view_w"] == 0 and type(clean["mirror_view_w"]) is int
+    assert len(warnings) == 2
+    assert any("cmd_timeout" in w for w in warnings)
+    assert any("mirror_view_w" in w for w in warnings)
+    clean, warnings = prefs.sanitize_prefs({"cmd_timeout": 0})
+    assert clean["cmd_timeout"] == 0 and type(clean["cmd_timeout"]) is int and warnings == []
+    clean, warnings = prefs.sanitize_prefs({"cmd_timeout": "0"})
+    assert clean["cmd_timeout"] == 0 and type(clean["cmd_timeout"]) is int and warnings == []
+
+
 def test_sanitize_keeps_missing_keys_absent():
     """缺失键不回填（= 界面 HTML 默认勾选驱动），保持既有语义。"""
     clean, warnings = prefs.sanitize_prefs({})

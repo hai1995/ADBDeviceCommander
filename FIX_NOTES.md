@@ -1059,3 +1059,43 @@ success: shell success!!
 - Chromium 实渲染前后截图对比：修复前菱形左角为平边，修复后四角完整、光晕不被裁切，层级留白与其他卡片页一致。
 - 前端专项 `about_subtab_manual.test.cjs`：18 通过 / 0 失败；全量 133 个测试文件 0 失败。
 - 静态检查：`pyflakes backend core tools tests`、`ruff check .` 全绿；Python 全量 `2322 passed / 1 skipped`。
+
+## 第 105 轮：畸形输入边界容错（2026-12-23）
+
+### 一、根因
+
+第 103 轮在 js_api 桥接层加了统一参数兜底后，异常不再穿透到前端，但各入口自身
+「非数字回退默认」的契约仍有四处被畸形输入绕过：
+
+1. **前端 `cmd_history` 非字符串元素**：`_loadCmdHistory` 只做 `slice(-CMD_HIST_MAX)`，
+   未校验元素类型。手改坏或旧数据里混入数字 / null / 对象后，
+   `_collectCmdCompletions` 遍历历史时 `(h || "").trim()` 抛 `TypeError`，
+   命令名 Tab 补全整体失效，并被 `window.onerror` 当异常上报。
+2. **`core/wireless.py` 超长端口 / 非字符串序列号**：`_valid_port` 先 `int(text)` 后比范围，
+   5000 位数字串在 Python 3.11+ 触发 `int_max_str_digits` 的 `ValueError`，调用方拿不到
+   「端口号必须是 1~65535 的整数」这句有效提示；`is_wireless_serial` 对数字/列表执行
+   `":" in serial` 直接抛 `TypeError`。
+3. **`core/prefs.py` 零值等价非法类型**：`sanitize_prefs` 用 `nv != v` 判断整型键是否被
+   纠正，但 Python 中 `False == 0`、`0.0 == 0`，于是 `cmd_timeout: false`、
+   `mirror_view_w: 0.0` 被当作「已是合法整数」跳过纠正与告警，clean 里留下 bool / float。
+4. **后端数值入口漏捕 `OverflowError`**：JSON `1e999` 会被解析成 `Infinity`，
+   `runtime_log_recent(limit)`、`wifi_enable(port)`、`_perf_interval(interval_ms)`、
+   `perf_poll(since)`、`PerfMonitor.snapshot(since)` 只捕获 `(TypeError, ValueError)`，
+   `int(inf)` 的 `OverflowError` 穿透成桥接层「参数格式不正确」，
+   违背这些入口「非数字一律回退默认值」的既有契约。
+
+### 二、修复清单
+
+| 改动 | 文件 | 说明 |
+|---|---|---|
+| 前端历史过滤 | `frontend/js/app.js` | `_loadCmdHistory` 新增 `clean`：仅保留非空字符串、trim 并限长 `CMD_HIST_MAX`；数组与 JSON 字符串两条路径都走清洗 |
+| 无线地址校验 | `core/wireless.py` | `_valid_port` 先校验 `isinstance(text, str)`、`isdigit()`、长度 ≤5 再 `int()`；`is_wireless_serial` 非字符串直接返回 `False` |
+| 配置类型严格比较 | `core/prefs.py` | `INT_KEYS` 分支改为 `type(v) is int and v == nv`，`False`/`0.0` 等被纠正为 int 并按原规则记 warning；`"0"` 这类字符串写法仍按合法输入处理不告警 |
+| 非有限数回退默认 | `backend/controllers/settings.py`、`backend/controllers/perf.py`、`backend/perf_service.py` | `runtime_log_recent`、`wifi_enable`、`_perf_interval`、`perf_poll`、`PerfMonitor.snapshot` 统一把 `OverflowError` 加入捕获列表，按各自默认值回退 |
+| 回归测试 | `tests/frontend/cmd_tab_complete.test.cjs`、`tests/test_core_wireless.py`、`tests/test_core_prefs.py`、`tests/test_backend_rpc_validation.py` | 前端用 jsdom `VirtualConsole` 捕获 `jsdomError`，断言畸形历史下 Tab 补全无未捕获异常且仍能补出 `adb`；后端新增超长端口（IPv4/IPv6）、非字符串序列号、零值非法类型、非有限数 RPC 共 5 项回归，并从桥接兜底参数化列表移除已修复的 `runtime_log_recent` |
+
+### 三、验证
+
+- 定向测试：`tests/test_core_wireless.py` + `tests/test_core_prefs.py` 117 passed / 1 skipped；`tests/test_backend_rpc_validation.py` 61 passed；`cmd_tab_complete.test.cjs` 31 通过 / 0 失败（修复前新增用例失败）。
+- 静态检查：`pyflakes backend core tools tests`、`ruff check .` 全绿。
+- 全量 Python：`2327 passed / 1 skipped`；前端 133 个测试文件 0 失败。

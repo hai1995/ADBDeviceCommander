@@ -795,7 +795,7 @@ class PerfMonitor:
         """返回 seq > since 的增量样本 + 会话信息。"""
         try:
             since = int(since or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             since = 0
         with self._lock:
             total = len(self._samples)

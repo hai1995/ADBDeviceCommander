@@ -297,3 +297,34 @@ def test_parse_connect_output_keeps_mdns_case():
     res = w.parse_connect_output("already connected to %s\n" % name)
     assert res["ok"] is True
     assert res["address"] == name, res
+
+
+def test_normalize_endpoint_oversized_port_does_not_crash():
+    """超长端口串（手滑粘贴 / 自动化输入）不能抛 int_max_str_digits ValueError。
+
+    旧实现直接 int(text)：Python 3.11+ 对 >4300 位十进制串抛 ValueError，
+    被桥接层兜成「参数格式不正确」，用户看不到「端口号必须是 1~65535」这句
+    真正有用的提示；split_endpoint 则直接崩。先限长 5 位（最大 65535）即可。
+    """
+    long_port = "9" * 5000
+    addr, err = w.normalize_endpoint("192.168.1.5:" + long_port)
+    assert addr == ""
+    assert "端口" in err
+    host, port = w.split_endpoint("192.168.1.5:" + long_port)
+    assert host == "192.168.1.5" and port == w.DEFAULT_PORT
+
+
+def test_normalize_endpoint_ipv6_oversized_port_does_not_crash():
+    long_port = "9" * 5000
+    addr, err = w.normalize_endpoint("[fe80::1]:" + long_port)
+    assert addr == ""
+    assert "端口" in err
+
+
+def test_is_wireless_serial_non_string_returns_false():
+    """非字符串（桥接直调 / 畸形数据）返回 False，而不是抛 TypeError。"""
+    assert w.is_wireless_serial(None) is False
+    assert w.is_wireless_serial(123) is False
+    assert w.is_wireless_serial(["1.2.3.4:5555"]) is False
+    assert w.is_wireless_serial({}) is False
+    assert w.is_wireless_serial("192.168.1.5:5555") is True

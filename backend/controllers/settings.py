@@ -386,7 +386,9 @@ class SettingsMixin:
         """
         try:
             n = int(limit)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            # OverflowError：JSON 里的 1e999 会被解析成 Infinity，int(inf) 抛它，
+            # 漏捕获会穿透成「参数格式不正确」；本方法契约是非数字一律回退默认。
             n = 400
         n = max(0, min(n, _rlog._MAX_RECORDS))
         lines = _rlog.recent(n)
@@ -816,7 +818,8 @@ class SettingsMixin:
             return {"ok": False, "reason": "shutting_down"}
         try:
             p = int(port) if port not in (None, "") else self._wifi_default_port()
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            # OverflowError：port=Infinity 时 int() 抛它；与非法文本一样回退默认端口。
             p = self._wifi_default_port()
         if not 1024 <= p <= 65535:
             return {"ok": False, "reason": "端口号必须是 1024~65535 的整数"}

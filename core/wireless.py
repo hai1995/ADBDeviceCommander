@@ -46,14 +46,22 @@ _MDNS_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,252}\Z")
 
 def is_wireless_serial(serial) -> bool:
     """序列号是否代表一台网络设备（`ip:port` 或 mDNS 服务名）。"""
-    s = (serial or "")
-    if ":" in s:
+    if not isinstance(serial, str):
+        # 桥接直调 / 畸形数据可能传数字、列表：不是文本就不算网络设备，
+        # 返回 False 而不是在 `":" in serial` 处抛 TypeError。
+        return False
+    if ":" in serial:
         return True
-    return any(m in s for m in _MDNS_MARKERS)
+    return any(m in serial for m in _MDNS_MARKERS)
 
 
 def _valid_port(text):
-    if not text or not text.isdigit():
+    if not isinstance(text, str) or not text or not text.isdigit():
+        return None
+    # 先限长再 int()：合法端口最多 5 位（65535）。超长数字串（手滑粘贴 /
+    # 畸形输入）在 Python 3.11+ 会触发 int_max_str_digits 的 ValueError，
+    # 调用方拿不到「端口号必须是 1~65535 的整数」这句有效提示。
+    if len(text) > 5:
         return None
     n = int(text)
     return n if 1 <= n <= 65535 else None
