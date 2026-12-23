@@ -110,6 +110,31 @@ function mkEnv() {
     ok(/\.manual-body\s*\{[^}]*\}/.test(css), "存在 .manual-body 规则");
   }
 
+  console.log("\n[E] CSS：关于/设置页留白保证标题菱形不被 overflow 裁切");
+  {
+    const rule = (sel) => {
+      const esc = sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const m = css.match(new RegExp(esc + "\\s*\\{([^}]*)\\}"));
+      return m ? m[1] : "";
+    };
+    const px = (v) => parseFloat(v) || 0;
+    const about = rule(".about");
+    // padding: 上 [右 下] 左；四值时左为第 4 项，两值时左为第 2 项
+    const pad = (about.match(/padding\s*:\s*([^;]+)/) || [])[1];
+    const parts = pad ? pad.trim().split(/\s+/).map(px) : [];
+    const padLeft = parts.length === 4 ? parts[3] : parts.length === 2 ? parts[1] : parts[0] || 0;
+    const diamond = rule(".about h2::before");
+    const h2 = rule(".about h2");
+    // 10px 方块旋转 45° 后左尖角外溢 10*(√2-1)/2 ≈ 2.07px，另有 12px 光晕
+    ok(/overflow\s*:\s*auto/.test(about), ".about 是滚动容器（会裁切边框外内容）");
+    ok(padLeft >= 8, ".about 左侧内边距 >= 8px，菱形与光晕有完整留白（实际 " + padLeft + "px）");
+    ok(/width\s*:\s*10px/.test(diamond) && /rotate\(45deg\)/.test(diamond),
+      ".about h2::before 保留 10px 旋转菱形");
+    const margin = (h2.match(/margin\s*:\s*([^;]+)/) || [])[1];
+    const mb = margin ? margin.trim().split(/\s+/).map(px)[2] || 0 : 0;
+    ok(mb >= 6, ".about h2 与读数行之间留有下边距（实际 " + mb + "px）");
+  }
+
   console.log("\n[结果] " + pass + " 通过 / " + fail + " 失败");
   process.exit(fail ? 1 : 0);
 })();

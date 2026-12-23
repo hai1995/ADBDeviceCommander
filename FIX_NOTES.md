@@ -1034,3 +1034,28 @@ success: shell success!!
 - 2664 次畸形参数调用：未处理异常 0（修复前 99）。
 - 静态检查：`pyflakes backend core tools tests`、`ruff check .` 全绿。
 - 全量 Python：2322 passed / 1 skipped；前端：133 个测试文件、0 失败。
+
+## 第 104 轮：设置页标题菱形裁切与留白修复（用户反馈 · 2026-12-23）
+
+### 一、根因
+
+用户反馈「设置页的界面显示有点不对，其边距过小了点，现在那个菱形显示不完整」。
+设置（关于）页 `.about` 是 `overflow: auto` 的滚动容器，原先仅设 `padding-right: 8px`，
+左/上内边距均为 0；而 `.about h2::before` 是 10px×10px 方块 `transform: rotate(45deg)`，
+旋转后水平包围盒为 14.14px，**左尖角向左溢出约 2.07px**，外加 `box-shadow: 0 0 12px` 光晕，
+均落在滚动容器的裁剪边界之外——实际渲染中菱形左尖角被切平，光晕被截断，标题也紧贴上方子 tab 与下方读数行。
+
+### 二、修复清单
+
+| 改动 | 文件 | 说明 |
+|---|---|---|
+| 补齐滚动容器留白 | `frontend/css/app.css` | `.about` 改为 `padding: 6px 12px 8px 14px`：左 14px 容纳菱形外溢与光晕，上 6px 留出呼吸空间，右 12px 给 10px 滚动条留位 |
+| 标题与读数行间距 | `frontend/css/app.css` | `.about h2` 增加 `margin: 0 0 8px`，避免「ADB 设备指令台」与「版本」行贴得太紧 |
+| 布局回归 | `tests/frontend/about_subtab_manual.test.cjs` | 新增 `[E]` 段 5 项断言：校验 `.about` 为滚动容器、左内边距 ≥ 8px、菱形尺寸与 45° 旋转保留、`h2` 下边距 ≥ 6px |
+| 审计与修复记录 | `AUDIT_CHECKLIST.md`、`FIX_NOTES.md` | 更新至第 104 轮，矩阵前端行转 🔧，新增台账 UI-104-01 与更新日志 |
+
+### 三、验证
+
+- Chromium 实渲染前后截图对比：修复前菱形左角为平边，修复后四角完整、光晕不被裁切，层级留白与其他卡片页一致。
+- 前端专项 `about_subtab_manual.test.cjs`：18 通过 / 0 失败；全量 133 个测试文件 0 失败。
+- 静态检查：`pyflakes backend core tools tests`、`ruff check .` 全绿；Python 全量 `2322 passed / 1 skipped`。

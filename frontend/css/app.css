@@ -2501,7 +2501,13 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
 
 /* ---------------- 关于 ----------------
    关于页铺满内容区；参数行 = 仪器读数行（等宽数值 + 拉宽字距的键名）。 */
-.about { width: 100%; max-width: none; margin: 0; min-height: 0; flex: 1; overflow: auto; padding-right: 8px; }
+/* 关于/设置页是 overflow:auto 滚动容器：标题菱形（10px 方块旋转 45°，
+   左尖角外溢约 2px）加 12px 光晕若贴着左边界会被裁掉，故四周留足内边距；
+   右侧 12px 同时给 10px 滚动条留位。 */
+.about {
+  width: 100%; max-width: none; margin: 0; min-height: 0; flex: 1;
+  overflow: auto; padding: 6px 12px 8px 14px;
+}
 /* 关于页子 tab（概览 / 使用说明）：与主 tab 同一套视觉语言，只是更小、做二级。 */
 .about-subtabs { display: flex; gap: 8px; flex: none; margin-bottom: 10px; }
 .about-subtab {
@@ -2534,7 +2540,7 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
 }
 .about h2 {
   font: 700 var(--fs-xl)/1.2 var(--font-display); letter-spacing: .06em; color: var(--text);
-  display: flex; align-items: center; gap: 12px;
+  display: flex; align-items: center; gap: 12px; margin: 0 0 8px;
 }
 .about h2::before {
   content: ""; width: 10px; height: 10px; flex: none;
