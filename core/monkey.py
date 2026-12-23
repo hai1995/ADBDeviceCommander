@@ -103,7 +103,14 @@ def normalize(packages=None, event_count=None, throttle=None, seed=None,
       那样「只填运行时间」而不是被迫填一个事件数；无任何时长又不填事件数才报错。
     * 任一参数非法即返回 ``(None, 错误说明)``，调用方据此拒绝下发。
     """
-    packages = list(packages or [])
+    # 桥接/脚本直调可能把单个包名当字符串传进来；按单元素列表处理，避免
+    # `list("com.foo")` 把包名拆成字符后报出「包名不合法：.」这种误导。
+    if isinstance(packages, str):
+        packages = [packages]
+    try:
+        packages = list(packages or [])
+    except TypeError:
+        return None, "应用列表格式不正确（应为包名列表）"
     if len(packages) > MAX_PACKAGES:
         return None, f"最多指定 {MAX_PACKAGES} 个应用"
     clean_pkgs = []
@@ -155,6 +162,10 @@ def normalize(packages=None, event_count=None, throttle=None, seed=None,
         vb = LOG_LEVELS[lvl]
 
     clean_pct = {}
+    # 手改 config.json / 桥接直调可能把 pct 写成字符串或列表；旧实现直接
+    # pct.get() 抛 AttributeError，用户只看到后端内部错误而不是可操作的提示。
+    if pct and not isinstance(pct, dict):
+        return None, "事件百分比格式不正确（应为对象）"
     pct = pct or {}
     total = 0
     for key in PCT_TYPES:

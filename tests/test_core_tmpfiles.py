@@ -210,3 +210,13 @@ def test_sweep_workdirs_skips_files_and_other_prefixes(tmp_path):
         min_age_s=0, directory=str(tmp_path), now=time.time())
     assert stat2["removed"] == 0, stat2
     assert os.path.isdir(target), "符号链接的目标绝不能被删"
+
+
+def test_boot_sweep_cleans_chunk_upload_parts(tmp_path):
+    """分片上传的 adc_up_*.part 中转文件属于本程序，崩溃残留后启动清理要收掉。"""
+    chunk = _mk(tmp_path, "adc_up_t1_1a2b3c4d.part", age_s=7200)
+    plain = _mk(tmp_path, "my_report.part", age_s=7200)
+    stat = tmpfiles.boot_sweep(directory=str(tmp_path), now=time.time())
+    assert stat["removed"] == 1, stat
+    assert not os.path.exists(chunk)
+    assert os.path.exists(plain), "非本程序前缀的文件不能碰"

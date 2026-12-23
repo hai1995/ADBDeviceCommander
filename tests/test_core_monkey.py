@@ -152,3 +152,17 @@ def test_duration_rejects_out_of_range():
     assert p is None and "定时" in err
     p, err = monkey.normalize(packages=[], event_count=10, duration="abc")
     assert p is None and "定时" in err
+
+
+def test_normalize_rejects_non_mapping_pct():
+    """手改 config.json / 桥接直调把 pct 写成文本时返回可读错误，不抛 AttributeError。"""
+    for bad in ("touch=10", 10, ["touch"]):
+        p, err = monkey.normalize(packages=[], event_count=100, pct=bad)
+        assert p is None and "百分比" in err, (bad, p, err)
+
+
+def test_normalize_accepts_single_package_string():
+    """单个包名以字符串传入时按单元素列表处理，不拆成字符后误报。"""
+    p, err = monkey.normalize(packages="com.foo.bar", event_count=10)
+    assert err is None and p["packages"] == ["com.foo.bar"], (p, err)
+    assert monkey.build(p) == "monkey -p com.foo.bar 10"

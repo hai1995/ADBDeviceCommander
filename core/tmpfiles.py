@@ -37,6 +37,10 @@ from core.longpath import long_path, path_isfile
 # 而用户既不知道文件名也不知道它们在哪，只能等系统清理工具。
 VIEW_PREFIX = "adb_view_"
 UPLOAD_PREFIX = "adb_up_"
+# 分片上传（file_upload_chunk）的中转文件前缀 adc_up_<tag>_<hash>.part：
+# 正常路径由 finally / 取消清理删除，但进程被强杀 / 崩溃时会残留；旧版
+# DEFAULT_PREFIXES 只收了 adb_up_，导致分片上传的 .part 永远没人清。
+CHUNK_UPLOAD_PREFIX = "adc_up_"
 DEVAUDIO_PREFIX = "adb_devaudio_"
 SCRCPY_LOG_PREFIX = "adc_scrcpy_"
 SHOT_PREFIX = "adc_shot_"     # 关闭「自动保存文件」时的截图（仅预览/剪贴板用，见 screen_service）
@@ -53,8 +57,8 @@ SEG_WORKDIR_PREFIX = "adc_seg_"
 # 所有「录制工作目录」前缀：sweep_workdirs 的默认清理集合。集中在一处，新增
 # 录制路径时只需加在这里，不会出现「建了工作目录却没人清」的 TEMP 堆积。
 WORKDIR_PREFIXES = (MF_WORKDIR_PREFIX, SEG_WORKDIR_PREFIX)
-DEFAULT_PREFIXES = (VIEW_PREFIX, UPLOAD_PREFIX, DEVAUDIO_PREFIX,
-                    SCRCPY_LOG_PREFIX, SHOT_PREFIX)
+DEFAULT_PREFIXES = (VIEW_PREFIX, UPLOAD_PREFIX, CHUNK_UPLOAD_PREFIX,
+                    DEVAUDIO_PREFIX, SCRCPY_LOG_PREFIX, SHOT_PREFIX)
 
 
 def _candidates(directory, prefixes):
