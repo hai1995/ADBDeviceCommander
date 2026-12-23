@@ -510,6 +510,10 @@ class SettingsMixin:
                 "version": info["version"]})
 
     def _target_serials(self, serial):
+        # 共享入口：非文本 serial 一律视为未指定合法设备，避免畸形 JSON
+        # 顺着 adb 参数 / 用户提示文案往下漏（如「✗ inf 开启无线调试失败」）。
+        if serial is not None and not isinstance(serial, str):
+            return []
         if serial:
             return [serial]
         return self.devices.selected_serials()

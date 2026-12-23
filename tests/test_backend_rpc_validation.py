@@ -75,3 +75,49 @@ def test_logcat_start_rejects_bad_level_filter(api, bad_level):
 def test_logcat_stop_rejects_non_string_serial(api, bad_serial):
     res = api.logcat_stop(bad_serial)
     assert res == {"ok": False, "reason": "no_device"}, res
+
+
+# ---- 第 103 轮：桥接层统一参数防线，覆盖 15 个 mixin 的漏网入口 ----
+@pytest.mark.parametrize("method,args", [
+    ("device_info", ({"serial": "A1"},)),
+    ("device_overview", ([1],)),
+    ("appmgr_list", (True,)),
+    ("appmgr_action", ({"a": 1}, "uninstall", "com.x")),
+    ("file_transfer_cancel", ({"a": 1},)),
+    ("file_upload_path", (True, float("inf"), "/sdcard/a.bin")),
+    ("logcat_pidof", (1, ["com.x"])),
+    ("mirror_start", ([1],)),
+    ("perf_list_packages", ({"a": 1},)),
+    ("perf_start", (True,)),
+    ("perf_stop", ([1],)),
+    ("runtime_log_recent", (float("inf"),)),
+    ("toggle_device", ({"a": 1}, True)),
+    ("wifi_enable", (float("inf"),)),
+    ("ui_dump", ([1],)),
+    ("screenshot_data", (True,)),
+    ("update_open", ({"a": 1},)),
+])
+def test_bridge_contains_malformed_arg_errors(api, method, args):
+    res = getattr(api, method)(*args)
+    assert isinstance(res, dict) and res.get("ok") is False, (method, res)
+    assert res.get("reason"), (method, res)
+
+
+def test_bridge_logs_malformed_arg_error(api, monkeypatch):
+    seen = []
+    monkeypatch.setattr("backend.controllers.base._rlog.error",
+                        lambda *a, **k: seen.append((a, k)))
+    res = api.device_info({"serial": "A1"})
+    assert res == {"ok": False, "reason": "参数格式不正确"}, res
+    assert seen and seen[0][1].get("method") == "device_info"
+
+
+def test_bridge_keeps_system_exception_semantics(monkeypatch):
+    """底层系统异常仍按原语义上抛，不被参数防线吞掉。"""
+    def boom(self):
+        raise OSError("adb 进程异常")
+
+    monkeypatch.setattr(WebApi, "get_manual", boom)
+    api = WebApi(auto_update=False, session_factory=lambda **kw: None)
+    with pytest.raises(OSError, match="adb 进程异常"):
+        api.get_manual()

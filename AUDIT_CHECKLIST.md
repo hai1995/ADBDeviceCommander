@@ -35,12 +35,12 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 102（编号口径：第 1–102 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-23 |
+| 累计审查轮次 | 103（编号口径：第 1–103 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-23 |
 | 累计修复缺陷 | 74 项 = 第 1–56 轮 44 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18）+ 第 74 轮安全复审 14 项 + 第 77 轮用户反馈 3 项 + 第 78 轮单设备侧栏 1 项 + 第 79 轮无线连接 1 项 + 第 80 轮元素审查自动刷新 1 项 + 第 81 轮单设备隐藏冗余设备选择 1 项 + 第 82 轮设备掉线根因修复 1 项 + 第 83 轮启动优化 1 项 + 第 84 轮 Monkey 设置持久化与列表自动加载 1 项 + 第 85 轮设备卡指标定时刷新与目录模块精简 1 项 + 第 86 轮顶部胶囊移除与日志条固定单行 1 项 + 第 87 轮设备卡指标采样 subprocess 属性修复 1 项 + 第 88 轮手动刷新指标被 worker 去重吞请求修复 1 项 + 第 89 轮启动器换成 C 原生程序（启动加载优化推进）1 项 + 第 90 轮 CI 主包改用原生启动器 + onefile 回退包（二次启动提速）1 项 + 第 91 轮启动器三级自救（缓存不可用绝不抛错给用户）1 项 + 第 92 轮载荷条目全部 ASCII 化（启动失败根因闭环）1 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-21 |
 | 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`、`999449b`、`bc6a115`、`90778a6`、`0dfbfc9`、`00752a6`、`c8d7282`、`a86c1d7`（详见 git log；其中 `e3cc5ce`/`a5aed26` 为 CI 自动发版提交） | 2026-12-18 |
 | 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已逐文件覆盖**；第6/7轮新增性能维度） | — |
 | 待审查 / 部分审查模块 | 无 | — |
-| 最近一次全量测试 | Python `2303 passed / 1 skipped`（第102轮新增 RPC 边界类型校验 / Monkey 参数 / 临时文件清理共 44 项回归）；前端 133 个文件、0 失败（第102轮新增阈值属性转义 3 断言） | 2026-12-23 |
+| 最近一次全量测试 | Python `2322 passed / 1 skipped`（第103轮新增桥接层参数防线 / `_target_serials` 守卫共 19 项回归）；前端 133 个文件、0 失败 | 2026-12-23 |
 | 最近一次静态检查 | `pyflakes build.py tests/test_build.py tests/test_ci_native_gate.py` 全绿；`ruff check build.py tests/test_ci_native_gate.py` 全绿、新增测试代码全绿（`tests/test_build.py` 23 处 UP031 为基线遗留，本轮未扩大改动范围）；build/release 两份 YAML 已更新并通过 CI 闸门测试 | 2026-12-21 |
 | CI 状态 | ✅ 无遗留异常：第89轮「启动器换成 C 原生程序」——提交 `dfabf77` 的 build run `617` 首次失败（Windows job「编译原生启动器（MSVC x64）」链接缺 4 个符号：`S_ISREG`/`S_ISDIR`、MSVC 用 `_getpid`、`/SUBSYSTEM:WINDOWS` 需 WinMain 入口、中文弹窗需 MessageBoxW——gcc 环境测不出）；修复提交 `30a541a` 补齐 MSVC 兼容性后，build run `618` 全绿——「测试（Python 3.11 + 前端 jsdom）」「打包（Windows x64）」两个 job 均 success、无失败步骤。此前 `f7b3bc4`→run `616`/release `123`、`27642fc`→run `615`、`1b2f56a`→run `614` 全绿。本行随文档提交单独记录，其触发的 run 不再回溯登记（代码未变）。历史失败 run 中：`49980735759`(release) 为 `test_auto_report_once_per_run` 竞态已修复；`49970265691` 为历史前端用例失败当前不复现；`617` 为本轮 MSVC 兼容问题已修复；更早 cancelled 均为 concurrency 取代（非失败） | 2026-12-21 |
 ---
@@ -336,3 +336,5 @@
 | 2026-12-22 | 101（快捷指令卡短按钮 ⋯ 菜单贴边显示不全修复）| 短名字命令按钮靠左/右边缘时，菜单默认右对齐 kebab 会横向伸出 `.cmd-groups` 被裁成「制/改/除」半截。修复：新增 `chipHorizontalBounds()` 探测横向裁剪祖先边界，`setChipMenu()` 展开时按菜单自然位置收敛并写入 `--chip-menu-shift`，CSS 用 `translateX` 平移，收起清除；新增左/右边缘与居中 4 项前端回归，`chip_menu_layer` 37 通过，前端全量 133 文件 0 失败，ruff 通过 | 本轮提交 |
 
 | 2026-12-23 | 102（RPC 边界类型校验 + 分片上传残留清理 + CI 复核）| 复核远程 36 次 CI/CD 记录：HEAD `f1f6c5c` 的 build run `51006474349` 全绿，历史失败 `50985521186`（单测）与 `50979872942`（pyflakes）已在后续提交修复，无遗留未修复异常；删除冗余远程分支 `trae/agent-5RIofM`（无独有提交），保持单 main 分支。代码审查修复：① `core.monkey.normalize` 对非字典 `pct` 抛 AttributeError、单包字符串被拆成字符，改为可读错误 / 单元素归一；② RPC 边界（`run_custom` / `save_commands` / `file_list` / `_file_op` / `file_upload_chunk` / `wifi_disconnect` / `logcat_start` / `logcat_capture_start` / `logcat_stop` / `logcat_capture_stop`）对畸形 JSON 参数做类型校验，避免未捕获 TypeError/AttributeError/OverflowError；③ `core/tmpfiles` 补上分片上传 `adc_up_*.part` 清理前缀，防崩溃残留；④ 前端阈值弹窗 `min`/`max`/`value` 属性经 `escAttr` 转义。新增 `tests/test_backend_rpc_validation.py` 及 Monkey / tmpfiles / 前端阈值回归，全量 Python + 前端 133 文件 + pyflakes/ruff 全绿 | 本轮提交 |
+
+| 2026-12-23 | 103（js_api 桥接层统一参数防线）| 复核远程 39 次 CI/CD 记录与分支：仅 `main`，HEAD `9a0d3ab` 的 build run `51258514572` 两 job 全绿，无遗留未修复异常。对 102 个公开 RPC 做 2664 次畸形参数全量探测，发现 22 个入口仍把 AttributeError / TypeError / OverflowError 抛过桥接层（第 102 轮逐入口修补未穷尽）。修复：① `WebApiBase._wrap_api` 增加参数异常兜底（仅 AttributeError / OverflowError / TypeError / ValueError → `{"ok": False, "reason": "参数格式不正确"}`，保留 `_rlog.error` 完整日志；系统级异常仍 log + re-raise，不改原语义）；② `_target_serials` 拒绝非文本 serial，消除 `wifi_enable(inf)` 一类把畸形值写进用户提示文案的路径。新增 19 项回归（含异常日志与系统异常透传断言），2664 次畸形调用未处理异常归零；全量 Python `2322 passed / 1 skipped`，前端 133 文件 0 失败，pyflakes/ruff 全绿 | 本轮提交 |

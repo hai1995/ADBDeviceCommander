@@ -2146,3 +2146,31 @@ success: shell success!!
 ### 三、验证
 
 - 新增回归 88 项全过；全量 Python + 前端 133 文件 0 失败；pyflakes / ruff 全绿。
+
+---
+
+## 第 103 轮：js_api 桥接层统一参数防线
+
+### 一、复核与问题定位
+
+- 远程 39 次 workflow run、分支仅 `main`；HEAD `9a0d3ab` 对应 build run
+  `51258514572` 两 job 全绿，无遗留未修复异常。
+- 对 102 个公开 RPC 方法枚举逐个参数位置注入畸形 JSON 值（None / 布尔 /
+  数字 / Infinity / 列表 / 字典 / 字节 / 元组），共 2664 次调用。修复前有 99 处
+  未处理异常，集中在 22 个入口：serial 未做文本校验（`.strip()`）、字典键未校验
+  （unhashable）、数值与路径参数未做有限性/类型校验。第 102 轮的逐入口修补无法
+  穷尽 15 个领域 mixin 的全部方法。
+
+### 二、修复清单
+
+| 改动 | 文件 | 说明 |
+|---|---|---|
+| 桥接层参数兜底 | `backend/controllers/base.py` | `_wrap_api` 捕获 `AttributeError` / `OverflowError` / `TypeError` / `ValueError` 后记 `_rlog.error` 并返回 `{"ok": False, "reason": "参数格式不正确"}`；其余系统级异常保持 log + re-raise 原语义 |
+| 共享目标序列号守卫 | `backend/controllers/settings.py` | `_target_serials` 拒绝非文本 serial（返回空列表），避免 `inf` 等畸形值进入 adb 参数或用户可见报错文案 |
+| 回归测试 | `tests/test_backend_rpc_validation.py` | 新增 17 个代表性入口的畸形参数用例、异常日志断言、系统异常透传断言，共 19 项 |
+
+### 三、验证
+
+- 2664 次畸形参数调用：未处理异常 0（修复前 99）。
+- 静态检查：`pyflakes backend core tools tests`、`ruff check .` 全绿。
+- 全量 Python：2322 passed / 1 skipped；前端：133 个测试文件、0 失败。

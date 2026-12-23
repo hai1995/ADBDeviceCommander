@@ -283,6 +283,13 @@ class WebApiBase:
             arg_text = self._api_arg_text(args, kwargs)
             try:
                 res = fn(*args, **kwargs)
+            except (AttributeError, OverflowError, TypeError, ValueError) as exc:
+                # 桥接层最后一道参数防线：js_api 可被手工 JSON / 自动化脚本直调，
+                # 畸形参数在下游 .strip() / dict 键 / os.stat() / int() 处会抛
+                # 这些异常。15 个领域 mixin 共 100+ 入口，逐处补类型判断必漏，
+                # 故在统一包装器收敛成可读失败，仍完整记录异常供排查。
+                _rlog.error("api", exc, method=name, args=arg_text)
+                return {"ok": False, "reason": "参数格式不正确"}
             except Exception as exc:  # log + re-raise：保持原调用语义
                 _rlog.error("api", exc, method=name, args=arg_text)
                 raise
