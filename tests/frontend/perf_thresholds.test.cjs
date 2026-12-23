@@ -267,6 +267,22 @@ const hidden = (doc) => doc.getElementById("perf-th-modal").classList.contains("
        "阈值改为 55 后同一读数立刻切红");
   }
 
+  console.log("\n[7] 阈值属性转义（畸形 config.json 不得注入 DOM 属性）");
+  {
+    const evil = '1" onmouseover="alert(1)';
+    const payload = { ...DEFAULT_PAYLOAD, items: ITEMS.map((i, idx) => idx === 0
+      ? { ...i, value: evil, min: evil, max: evil } : i) };
+    const { window, calls } = mkEnv({ payload });
+    const doc = window.document;
+    await waitFor(() => calls.some((c) => c.fn === "perf_thresholds"), 3000, "阈值下发");
+    click(doc, "perf-th");
+    await waitFor(() => rows(doc).length === 4, 3000, "四行渲染");
+    const inp = rows(doc)[0].querySelector(".th-val");
+    ok(!inp.hasAttribute("onmouseover"), "值里的引号被转义，没有注入事件属性");
+    ok(inp.getAttribute("min") === evil && inp.getAttribute("max") === evil,
+       "min/max 原样转义后回填，不破坏属性边界");
+  }
+
   console.log("\n" + "=".repeat(46));
   console.log(`结果：${pass} 通过 / ${fail} 失败`);
   clearTimeout(watchdog);

@@ -2119,3 +2119,30 @@ success: shell success!!
 
 - `node tests/frontend/chip_menu_layer.test.cjs`：37 通过 / 0 失败。
 - 前端全量 `node run-all.cjs`：133 个测试文件，0 失败；`ruff check .` 通过。
+
+---
+
+## 第 102 轮：CI/CD 遗留异常复核 + RPC 边界类型校验 + 分片中转清理
+
+### 一、CI/CD 与分支复核
+
+- 远程 36 次 workflow run：HEAD `f1f6c5c` 对应 build run `51006474349` 全绿；
+  失败 run `50985521186`（`test_device_info_returns_busy_when_adb_io_lock_held`）
+  与 `50979872942`（`test_main_boot.py` 未用导入）均为历史提交，已在
+  `870ecea` / `ac64bcd` 之后的提交修复，当前 HEAD 不复现。
+- 远程冗余分支 `trae/agent-5RIofM` 是 main 的祖先（无独有提交），已删除，
+  仅保留 `main` 单分支。
+
+### 二、修复清单
+
+| 改动 | 文件 | 说明 |
+|---|---|---|
+| Monkey 参数校验 | `core/monkey.py` | `pct` 非字典返回可读错误；单包字符串按单元素列表归一，不再按字符拆包 |
+| RPC 边界类型校验 | `backend/controllers/commands.py`、`file.py`、`settings.py`、`logcat.py` | 畸形 JSON 参数（数字/列表/对象/Infinity）在入口返回 `ok=False`，不再抛 TypeError / AttributeError / OverflowError 到桥接层 |
+| 分片上传中转清理 | `core/tmpfiles.py` | `DEFAULT_PREFIXES` 补 `adc_up_`（`file_upload_chunk` 的 `.part` 前缀），崩溃残留可在启动清理时收掉 |
+| 阈值属性转义 | `frontend/js/app.js` | `renderPerfThresholdRows()` 的 `min`/`max`/`value` 经 `escAttr` 转义，防畸形配置注入 DOM 属性 |
+| 回归测试 | `tests/test_backend_rpc_validation.py`、`tests/test_core_monkey.py`、`tests/test_core_tmpfiles.py`、`tests/frontend/perf_thresholds.test.cjs` | 覆盖全部新增校验与清理路径 |
+
+### 三、验证
+
+- 新增回归 88 项全过；全量 Python + 前端 133 文件 0 失败；pyflakes / ruff 全绿。

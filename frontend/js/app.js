@@ -7279,8 +7279,8 @@
         + '<span class="th-name">' + escHtml(it.title) + "</span>"
         + '<span class="th-op">' + opTxt + "</span>"
         + '<span class="th-val-wrap">'
-        + '<input type="number" class="inp th-val" step="any" min="' + (it.min ?? "")
-        + '" max="' + (it.max ?? "") + '" value="' + (val === null || val === undefined ? "" : val) + '">'
+        + '<input type="number" class="inp th-val" step="any" min="' + escAttr(it.min ?? "")
+        + '" max="' + escAttr(it.max ?? "") + '" value="' + escAttr(val === null || val === undefined ? "" : val) + '">'
         + '<span class="th-unit">' + escHtml(it.unit || "") + "</span></span>"
         + '<span class="th-hint">' + escHtml(it.hint || "") + "</span>"
         + "</label>";
