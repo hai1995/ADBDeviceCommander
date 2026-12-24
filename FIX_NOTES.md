@@ -1132,3 +1132,39 @@ success: shell success!!
 - 专项 `test_monotonic_deadlines.py` 5 passed；Logcat 相关 6 个测试文件共 103 passed。
 - 静态检查：`pyflakes backend core tools tests`、`ruff check .` 全绿。
 - 全量 Python：`2332 passed / 1 skipped`；前端 133 个测试文件 0 失败。
+
+
+## 第 107 轮：批量拖拽上传卡死根治（2026-12-24）
+
+### 一、现场与根因
+
+用户反馈「文件拖动上传依旧会卡死程序」，附 `runtime-2026-12-24.log`。日志中没有任何
+`file_upload_chunk` 慢调用或失败记录，说明卡死发生在前端拖放阶段，未进入后端 RPC。
+
+jsdom 复现（120 个 2MB 文件）定位三处叠加根因：
+
+1. **全局无拖拽默认行为拦截**：只有 `#file-table-wrap` 上绑了 `dragover/drop`；
+   拖到窗口其他位置（标题栏、侧栏、空白边距、其他页签）松手时，WebView2 会执行系统
+   默认拖放（导航到 `file://` 或尝试打开二进制文件），窗口表现为卡死/页面被替换。
+2. **批量上传无并发上限**：`uploadFiles` 对 `accepted` 里每个文件立即调用 `submitUpload`，
+   120 个文件同时产生 120 个 FileReader 与 120 个大 base64 字符串过桥调用，JS/桥线程
+   与内存被打满。
+3. **drop 回调同步 O(N²) 渲染**：每个任务入队都 `setUploadTask → renderUploadQueue`
+   全量重建队列 DOM；120 个文件仅同步入队就耗时 1069ms（真实 WebView2 DOM 更重）。
+
+### 二、修复清单
+
+| 改动 | 文件 | 说明 |
+|---|---|---|
+| 全局拖拽兜底 | `frontend/js/app.js` | `window` 层对含 `Files` 的 dragover/drop 一律 `preventDefault`；落点在文件区外只提示「请把文件拖到文件列表区域再松手」，不上传 |
+| 串行上传闸门 | `frontend/js/app.js` | 新增 `queueUploadTask` / `pumpUploadQueue`（`UPLOAD_MAX_ACTIVE=1`），同一时刻只允许 1 条分片通道在途；重试与首次上传共用队列；排队项显示「排队中」并可取消 |
+| 批量单次渲染 | `frontend/js/app.js` | `uploadFiles` 先批量入队，再统一调用一次 `renderUploadQueue()`，同步耗时从 O(N²) 降为 O(N) |
+| 分片降至 1MB | `frontend/js/app.js` | `UPLOAD_CHUNK_SIZE` 4MB→1MB，单次过桥 base64 从 ~5.6MB 降到 ~1.4MB，减小 WebView2 JSON 序列化峰值 |
+| 排队态样式 | `frontend/css/app.css` | `.upload-item.upload-queued` 复用进行中强调色 |
+| 稳定性回归 | `tests/frontend/file_upload_drop_stability.test.cjs` | 15 项断言：窗口层默认行为拦截、区外落点提示、120 文件 drop 同步 <250ms、桥接并发 ≤1、1MB 分片切分、排队中取消不上传、无未捕获异常 |
+
+### 三、验证
+
+- 新增专项 15 通过 / 0 失败；jsdom 实测 120 文件 drop 同步耗时 1069ms → 60ms，并发峰值 1。
+- 全量前端 134 个测试文件 0 失败；Python `2332 passed / 1 skipped`。
+- 静态检查：`pyflakes backend core tools tests`、`ruff check .` 全绿。

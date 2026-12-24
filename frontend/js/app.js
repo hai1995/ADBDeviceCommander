@@ -8993,6 +8993,31 @@
       markBtnBusy(els.fileUploadBtn, false);
     }
   }
+  /* 拖拽上传串行闸门：一次拖入几十上百个文件时，若对每个文件立刻起 submitUpload，
+     会同时存在 N 个 FileReader 与 N 个 1~5MB base64 过桥调用，WebView2 的 JS/桥
+     线程和内存被打满，表现为整个程序卡死。这里把待提交任务排队，同一时刻只允许
+     一条分片通道在途；入队前不逐个 renderUploadQueue，避免 O(N²) 全量 DOM 重建
+     在 drop 回调里同步阻塞主线程。 */
+  const UPLOAD_MAX_ACTIVE = 1;
+  const uploadPending = [];
+  let uploadActive = 0;
+  function queueUploadTask(task) {
+    task.status = "queued";
+    task.percent = 0;
+    uploadPending.push(task);
+  }
+  function pumpUploadQueue() {
+    while (uploadActive < UPLOAD_MAX_ACTIVE && uploadPending.length) {
+      const task = uploadPending.shift();
+      if (!task || !uploadTasks[task.id]) continue;
+      if (task.status === "cancelled" || task.status === "removed") continue;
+      uploadActive += 1;
+      Promise.resolve(submitUpload(task)).catch(() => {}).finally(() => {
+        uploadActive -= 1;
+        pumpUploadQueue();
+      });
+    }
+  }
   /* 失败既要落到队列项（可重试），也要发一条状态栏/toast：历史行为约定是
      「上传失败一定说的出来」，只进队列容易被顶栏跑马灯没看到的用户漏掉。 */
   function failUpload(id, why, toast) {
@@ -9013,7 +9038,8 @@
       return;
     }
     els.uploadQueue.hidden = false;
-    const active = tasks.filter((t) => t.status === "uploading" || t.status === "reading").length;
+    const active = tasks.filter((t) => t.status === "uploading" || t.status === "reading"
+      || t.status === "queued").length;
     if (els.uploadQueueCount) {
       els.uploadQueueCount.textContent = "（" + tasks.length + " 项" + (active ? " · " + active + " 进行中" : "") + "）";
     }
@@ -9029,7 +9055,7 @@
       const glyph = t.status === "done" ? "✓"
         : t.status === "failed" ? "✗"
         : t.status === "cancelled" ? "⊘"
-        : t.status === "reading" ? "…" : arrow;
+        : (t.status === "reading" || t.status === "queued") ? "…" : arrow;
       // 状态徽标：颜色由 .upload-item.upload-* 决定，图形只表达方向/结果。
       const badge = document.createElement("span");
       badge.className = "upload-badge";
@@ -9053,10 +9079,11 @@
       const pct = t.status === "done" ? 100 : Math.max(0, Math.min(99, rawPct));
       // 传输中却一直没有新百分比：切成不确定态（见 touchUploadStale）
       const inFlight = (t.status === "uploading" || t.status === "reading"
-        || t.status === "downloading");
+        || t.status === "queued" || t.status === "downloading");
       const stale = (t.status === "uploading" || t.status === "downloading") && !!t.stale;
       if (stale) row.classList.add("upload-stale");
-      meta.textContent = (t.status === "reading") ? "读取中"
+      meta.textContent = (t.status === "queued") ? "排队中"
+        : (t.status === "reading") ? "读取中"
         : (t.status === "done") ? "完成"
         : (t.status === "failed") ? "失败"
         : (t.status === "cancelled") ? "已取消"
@@ -9071,7 +9098,7 @@
       // 铺满，否则把「还在传、只是没上报」误读成「快传完了」。
       fill.style.width = (t.status === "done" ? 100
         : (t.status === "failed" || t.status === "reading"
-           || t.status === "cancelled") ? 0 : pct) + "%";
+           || t.status === "queued" || t.status === "cancelled") ? 0 : pct) + "%";
       bar.appendChild(fill);
       row.appendChild(bar);
 
@@ -9284,8 +9311,10 @@
      APK 那一趟是 1.9 亿字符的 JSON，实测 54.5 秒，期间 WebView 的 JS 线程被
      独占：点顶部 tab 完全没反应，还会踩爆 callApi 的 15s 超时。切成 4MB 一片
      逐片读、逐片送，每片只占用十几毫秒，界面全程可交互（后端把分片追加进
-     %TEMP% 的中转文件，最后一片到齐再 adb push）。 */
-  const UPLOAD_CHUNK_SIZE = 4 * 1024 * 1024;
+     %TEMP% 的中转文件，最后一片到齐再 adb push）。实测 4MB 一片的 base64 有
+     5.6MB，批量拖入时 WebView2 桥的序列化/内存压力仍会顶住窗口；压到 1MB 后
+     每片仅 ~1.4MB，配合串行上传队列可保证拖动大量文件时界面始终可响应。 */
+  const UPLOAD_CHUNK_SIZE = 1 * 1024 * 1024;
   /* 分片过桥占进度条的前 30%，剩下的留给真正的 adb push（后端推来的百分比按
      30%~100% 映射，见 onFileUploadEvent）。 */
   const UPLOAD_STAGING_PCT = 30;
@@ -9431,10 +9460,13 @@
         serial: fileSerial, dir: filePath, startedAt: Date.now(),
         order: uploadSeq, status: "reading", percent: 0, error: "", localPath: "",
       };
-      submitUpload(uploadTasks[id]);
+      queueUploadTask(uploadTasks[id]);
       if ((f.size || 0) >= DROP_BIG_FILE_WARN) big++;
       n++;
     });
+    // 整批只重建一次队列 DOM，再启动串行上传闸门。
+    renderUploadQueue();
+    pumpUploadQueue();
     if (n) {
       pushStatus("info", "⬆ 已提交上传 " + n + " 个文件" +
         (big ? "（其中 " + big + " 个较大，拖拽需经浏览器中转，改用「上传」按钮更快更稳）" : ""));
@@ -9550,7 +9582,7 @@
           // 下载项按原路径重下；上传路径直传项让后端按原路径重推；拖拽项复用 File。
           if (t.kind === "down") submitDownload(t);
           else if (t.localPath) submitUploadByPath(t);
-          else submitUpload(t);
+          else { queueUploadTask(t); renderUploadQueue(); pumpUploadQueue(); }
         } else if (btn.dataset.uact === "cancel") {
           // 真取消：让后端杀掉 adb 进程并清理半成品；界面立即标记已取消，
           // 不等后端事件（后端 cancelled 事件到达时也只是幂等更新）。
@@ -13097,6 +13129,31 @@
       dz.addEventListener("drop", (e) => {
         e.preventDefault(); e.stopPropagation();
         els.fileDropOverlay.classList.remove("show");
+        const dt = e.dataTransfer;
+        if (dt && dt.files && dt.files.length) uploadFiles(dt.files);
+      });
+      /* 全局拖拽兜底：WebView2 对未 preventDefault 的外部文件拖放会执行系统默认
+         行为（导航到 file:// / 尝试打开二进制文件），落点不在文件区时窗口会像是
+         卡住甚至页面被替换。窗口任意位置一律拦下默认动作；只有落在文件区才上传，
+         其余位置给一句明确提示，避免误把文件传到设备。 */
+      const hasDroppedFiles = (dt) =>
+        !!dt && Array.from(dt.types || []).includes("Files");
+      window.addEventListener("dragover", (e) => {
+        if (!hasDroppedFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        try { e.dataTransfer.dropEffect = "copy"; } catch (_) {}
+      });
+      window.addEventListener("drop", (e) => {
+        if (!hasDroppedFiles(e.dataTransfer)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        els.fileDropOverlay.classList.remove("show");
+        const inZone = e.target === dz || dz.contains(e.target);
+        if (!inZone) {
+          pushStatus("warn", "⚠ 请把文件拖到「文件管理」的文件列表区域再松手，才能上传到当前目录");
+          return;
+        }
         const dt = e.dataTransfer;
         if (dt && dt.files && dt.files.length) uploadFiles(dt.files);
       });

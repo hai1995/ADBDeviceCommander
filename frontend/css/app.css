@@ -2391,7 +2391,7 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
 }
 .upload-item:hover { background: rgba(126, 166, 204, .09); }
 .upload-item.upload-uploading, .upload-item.upload-reading,
-.upload-item.upload-downloading { border-left-color: var(--accent); }
+.upload-item.upload-queued, .upload-item.upload-downloading { border-left-color: var(--accent); }
 .upload-item.upload-done { border-left-color: var(--ok); }
 .upload-item.upload-failed { border-left-color: var(--err); }
 .upload-item.upload-cancelled { border-left-color: var(--muted); }
@@ -2405,6 +2405,7 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
 }
 .upload-item.upload-uploading .upload-badge,
 .upload-item.upload-reading .upload-badge,
+.upload-item.upload-queued .upload-badge,
 .upload-item.upload-downloading .upload-badge {
   color: var(--accent); background: var(--accent-soft);
   border-color: rgba(52, 224, 234, .32);
