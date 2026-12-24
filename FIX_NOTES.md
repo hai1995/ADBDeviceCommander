@@ -1168,3 +1168,33 @@ jsdom 复现（120 个 2MB 文件）定位三处叠加根因：
 - 新增专项 15 通过 / 0 失败；jsdom 实测 120 文件 drop 同步耗时 1069ms → 60ms，并发峰值 1。
 - 全量前端 134 个测试文件 0 失败；Python `2332 passed / 1 skipped`。
 - 静态检查：`pyflakes backend core tools tests`、`ruff check .` 全绿。
+
+
+## 第 108 轮：手动上传完成自动刷新文件列表（2026-12-24）
+
+### 一、根因
+
+用户反馈「文件区手动选择上传，待上传完毕后，列表没有自动刷新」。链路核查发现两处断点：
+
+1. **后端尾斜杠导致合并刷新被丢弃**：`file_list` 把用户输入路径原样记进
+   `_file_dir[serial]`（可能是 `/sdcard/`），而 `_schedule_file_refresh` 传入的
+   `remote` 经 `_parent_dir()` 去尾斜杠得到 `/sdcard`；`_fire_file_refresh` 用
+   `cur != target` 裸字符串比较，判定「用户已切走目录」后直接 `return`，上传后的
+   刷新整笔跳过。
+2. **前端完成事件无刷新兜底**：`onFileUploadEvent` 收到 `done` 只更新队列状态，
+   完全依赖后端 0.4s 合并定时器；若该定时器落在 ADB 重启窗口
+   （`wait_adb_idle` 放弃）或与目录切换竞态，列表就停在上传前的旧内容。
+
+### 二、修复清单
+
+| 改动 | 文件 | 说明 |
+|---|---|---|
+| 目录归一化 | `backend/controllers/file.py` | 新增 `_norm_dir`（去尾斜杠），`file_list` 存 `_file_dir` 与 `_fire_file_refresh` 比对均归一化 |
+| 完成自动刷新 | `frontend/js/app.js` | 新增 `scheduleAutoFileRefresh`：`done` 事件后 350ms 尾部去抖调用 `file_list(当前设备, 当前路径)`；同批多个文件合并为一次；校验上传目录与当前浏览目录一致、设备未切换，不打断用户已切走的浏览；失败/取消不触发 |
+| 回归测试 | `tests/frontend/file_upload_auto_refresh.test.cjs`、`tests/test_backend_controller.py` | 前端 9 项（done 自动刷新并渲染最新条目、同批去抖、切走不打扰、失败/取消不刷新、尾斜杠目录）+ 后端 2 项（归一化存储、尾斜杠比对刷新） |
+
+### 三、验证
+
+- 新增前端 9 通过 / 0 失败，后端 2 项回归通过。
+- 全量前端 135 个测试文件 0 失败；Python `2334 passed / 1 skipped`。
+- 静态检查：`pyflakes backend core tools tests`、`ruff check .` 全绿。
