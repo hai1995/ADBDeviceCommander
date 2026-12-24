@@ -300,6 +300,11 @@ class FileMixin:
         return {"ok": False, "reason": why or "unsupported"}
 
     @staticmethod
+    def _norm_dir(path):
+        """目录路径归一化（去尾斜杠）：用于「当前浏览目录」与「上传目标父目录」比较。"""
+        return (path or "/").rstrip("/") or "/"
+
+    @staticmethod
     def _parent_dir(path):
         p = (path or "/").rstrip("/")
         if "/" not in p:
@@ -323,7 +328,9 @@ class FileMixin:
         self._file_req[serial] = seq
         # 记住「这台设备当前看的是哪个目录」：批量上传的合并刷新据此判断
         # 用户是否已经切走（切走了就别再把他弹回旧目录）。
-        self._file_dir[serial] = path
+        # 归一化保存：_parent_dir(remote) 会去尾斜杠，若这里原样存 "/sdcard/"，
+        # _fire_file_refresh 的目录比较会误判「用户已切走」而丢弃上传后的自动刷新。
+        self._file_dir[serial] = self._norm_dir(path)
         self.workers.spawn(f"filelist_{serial}_{seq:d}",
                            self._run_file_op, self._do_file_list,
                            serial, path, seq)
@@ -388,7 +395,7 @@ class FileMixin:
         # 用户在这 0.4 秒里点进了别的目录：这次刷新只会把界面弹回上传时的
         # 目录（而文件其实已经传好了）。直接丢弃，别打断他的浏览。
         cur = self._file_dir.get(serial)
-        if cur and cur != target:
+        if cur and self._norm_dir(cur) != self._norm_dir(target):
             return
         try:
             self.file_list(serial, target)

@@ -6149,3 +6149,21 @@ def test_bat_custom_command_uses_own_console(monkeypatch):
     assert api.session.calls == [], "批处理不得塞进 PowerShell 会话（stdin 是管道）"
     out = [p.get("text", "") for p in _events_by_kind(api).get("console", [])]
     assert any("hello from bat" in t for t in out), out
+
+
+def test_file_list_normalizes_stored_dir(monkeypatch):
+    """file_list 记录当前目录时去掉尾斜杠，避免与上传父目录比较失败。"""
+    api = _make_api()
+    monkeypatch.setattr(api.workers, "spawn", lambda *a, **kw: None)
+    assert api.file_list("A1", "/sdcard/") == {"ok": True}
+    assert api._file_dir["A1"] == "/sdcard"
+
+
+def test_fire_file_refresh_matches_trailing_slash_dir(monkeypatch):
+    """当前目录带尾斜杠（用户手动输入 /sdcard/）时，上传后的自动刷新不得被跳过。"""
+    api = _make_api()
+    seen = []
+    monkeypatch.setattr(api, "file_list", lambda serial, path: seen.append((serial, path)))
+    api._file_dir["A1"] = "/sdcard/"
+    api._fire_file_refresh("A1", "/sdcard")
+    assert seen == [("A1", "/sdcard")], seen

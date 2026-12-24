@@ -9264,6 +9264,27 @@
     }, UPLOAD_STALE_MS);
   }
 
+  /* 上传完成自动刷新当前目录：后端虽然有 0.4s 合并刷新，但 ADB 重启窗口、
+     目录切换竞态或尾斜杠路径都可能让它静默跳过。前端收到 done 事件后再补一次
+     尾部去抖刷新（350ms 合并同批多个文件，只发一次 file_list），保证「只要有
+     上传完成，列表就取到最新设备文件」。只在上传目标目录仍是当前浏览目录、
+     且设备未切换时刷新，不打断用户已经切走的浏览。 */
+  let autoFileRefreshTimer = null;
+  function scheduleAutoFileRefresh(task) {
+    if (!task) return;
+    if (task.serial && fileSerial && task.serial !== fileSerial) return;
+    const dir = task.dir || (task.remote
+      ? (task.remote.replace(/\/[^/]*$/, "") || "/") : "");
+    if (dir && filePath && !sameDir(dir, filePath)) return;
+    if (autoFileRefreshTimer) clearTimeout(autoFileRefreshTimer);
+    autoFileRefreshTimer = setTimeout(() => {
+      autoFileRefreshTimer = null;
+      if (!fileSerial) return;
+      if (dir && filePath && !sameDir(dir, filePath)) return;
+      Promise.resolve(callApi(api.file_list(fileSerial, filePath))).catch(() => {});
+    }, 350);
+  }
+
   /* 后端 file_upload 事件：按 task_id 更新对应项，不认识的直接忽略（可能是别的
      会话残留 / 已被用户移除的项）。 */
   function onFileUploadEvent(p) {
@@ -9281,6 +9302,7 @@
       setUploadTask(id, { status: "uploading", percent: pct });
     } else if (p.status === "done") {
       setUploadTask(id, { status: "done", percent: 100, error: "" });
+      scheduleAutoFileRefresh(uploadTasks[id]);
     } else if (p.status === "cancelled") {
       setUploadTask(id, { status: "cancelled", error: "" });
     } else if (p.status === "failed") {
