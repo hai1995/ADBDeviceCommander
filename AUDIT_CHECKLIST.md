@@ -35,12 +35,12 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 105（编号口径：第 1–105 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-23 |
-| 累计修复缺陷 | 85 项 = 第 1–92 轮 74 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18 + 第 74 轮安全复审 14 项 + 第 77–92 轮 27 项）+ 第 102 轮 4 项 + 第 103 轮 2 项 + 第 104 轮 1 项 + 第 105 轮 4 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-23 |
+| 累计审查轮次 | 106（编号口径：第 1–106 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-23 |
+| 累计修复缺陷 | 85 项 = 第 1–92 轮 74 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18 + 第 74 轮安全复审 14 项 + 第 77–92 轮 27 项）+ 第 102 轮 4 项 + 第 103 轮 2 项 + 第 104 轮 1 项 + 第 105 轮 4 项 + 第 106 轮 1 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-23 |
 | 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`、`999449b`、`bc6a115`、`90778a6`、`0dfbfc9`、`00752a6`、`c8d7282`、`a86c1d7`（详见 git log；其中 `e3cc5ce`/`a5aed26` 为 CI 自动发版提交） | 2026-12-18 |
 | 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已逐文件覆盖**；第6/7轮新增性能维度） | — |
 | 待审查 / 部分审查模块 | 无 | — |
-| 最近一次全量测试 | Python `2327 passed / 1 skipped`（第105轮新增畸形输入边界 5 项回归）；前端 133 个文件、0 失败（第105轮新增畸形 `cmd_history` 补全回归） | 2026-12-23 |
+| 最近一次全量测试 | Python `2332 passed / 1 skipped`（第106轮新增时钟跳变单调超时 5 项回归）；前端 133 个文件、0 失败 | 2026-12-23 |
 | 最近一次静态检查 | `pyflakes build.py tests/test_build.py tests/test_ci_native_gate.py` 全绿；`ruff check build.py tests/test_ci_native_gate.py` 全绿、新增测试代码全绿（`tests/test_build.py` 23 处 UP031 为基线遗留，本轮未扩大改动范围）；build/release 两份 YAML 已更新并通过 CI 闸门测试 | 2026-12-21 |
 | CI 状态 | ✅ 无遗留异常：第89轮「启动器换成 C 原生程序」——提交 `dfabf77` 的 build run `617` 首次失败（Windows job「编译原生启动器（MSVC x64）」链接缺 4 个符号：`S_ISREG`/`S_ISDIR`、MSVC 用 `_getpid`、`/SUBSYSTEM:WINDOWS` 需 WinMain 入口、中文弹窗需 MessageBoxW——gcc 环境测不出）；修复提交 `30a541a` 补齐 MSVC 兼容性后，build run `618` 全绿——「测试（Python 3.11 + 前端 jsdom）」「打包（Windows x64）」两个 job 均 success、无失败步骤。此前 `f7b3bc4`→run `616`/release `123`、`27642fc`→run `615`、`1b2f56a`→run `614` 全绿。本行随文档提交单独记录，其触发的 run 不再回溯登记（代码未变）。历史失败 run 中：`49980735759`(release) 为 `test_auto_report_once_per_run` 竞态已修复；`49970265691` 为历史前端用例失败当前不复现；`617` 为本轮 MSVC 兼容问题已修复；更早 cancelled 均为 concurrency 取代（非失败） | 2026-12-21 |
 ---
@@ -78,14 +78,14 @@
 | `file_service.py` | 文件操作 | 高 | 🔧 | `shq()` POSIX 转义规范；第47轮修重复下载返回上次净化名旧文件（AUD-047-02） |
 | `perf_service.py` | 性能监控脚本 | 高 | 🔧 | 本轮修复 `_PKG_RE` 锚点 |
 | `controller.py` | 主控 / 退出判定 | 高 | 🔧 | 本轮修复 `_EXIT_RE` 锚点 |
-| `screen_service.py` | 截图 / 录屏 | 高 | ✅ | 第3轮通读：文件名全 `safe_name` 净化、用户指定保存目录（桌面应用预期）、图片走 imgbytes 净化 |
-| `logcat_service.py` | 日志抓取 | 中 | ✅ | 第3轮通读：argv 执行、行缓冲落盘、path 来自目录对话框+安全文件名、无 ReDoS；第52轮复审：停止窗口、重连续写去重/缺口、写盘异常收尾均无误（写盘失败由 `except` 内 `break` 直接结束抓取，不会进入重启循环） |
+| `screen_service.py` | 截图 / 录屏 | 高 | 🔧 | 第3轮通读：文件名全 `safe_name` 净化、用户指定保存目录（桌面应用预期）、图片走 imgbytes 净化；第106轮修 `_wait_device_back` 等待超时改用单调时钟 |
+| `logcat_service.py` | 日志抓取 | 中 | 🔧 | 第3轮通读：argv 执行、行缓冲落盘、path 来自目录对话框+安全文件名、无 ReDoS；第52轮复审：停止窗口、重连续写去重/缺口、写盘异常收尾均无误（写盘失败由 `except` 内 `break` 直接结束抓取，不会进入重启循环）；第106轮修重连等待、退避与消费循环相对计时改用单调时钟 |
 | `scrcpy_service.py` | 投屏 | 中 | 🔧 | 第2轮通读：argv 传序列号、日志名 `safe_name` 净化、启动/关闭竞态有锁与 `_pending`/`_spawning` 状态机；第51轮修「摘掉 `_spawning` 后、登记 `_procs` 前关窗」竞态会漏收刚起的进程（AUD-051-01） |
 | `mirror_service.py` | 镜像 | 中 | ✅ | 第2轮通读：进程调用全 argv、超时 kill 防孤儿；帧服务绑 127.0.0.1 且校验来源、URL 参数 quote |
 | `mf_capture_service.py` / `mf_native.py` | 录屏（MediaFoundation）| 中 | ✅ | 第3轮通读：跨卷用 copy2、设备数据按 PNG 签名校验、缓冲区索引有边界检查 |
 | `device_service.py` / `device_proc.py` | 设备管理 | 中 | 🔧 | 第5轮通读：subprocess 全 argv 列表、启停服务有超时；第48轮修「adb 客户端失败被当成设备全掉线」与「自愈 start-server 误杀忙 server」；第49轮修「空→超时」误确认掉线、墙钟定时导致并发/连轴轮询（AUD-048/049）；第53轮：失联宽限改为时间制，手动刷新不再消耗宽限（AUD-053-01）；第55轮：重启 ADB 期间暂停自动轮询，避免轮询/自愈与命令的 kill/start 抢 server（AUD-055-01） |
 | `audio_service.py` | 音频 | 低 | ✅ | 第5轮通读：Popen tinycap 全 argv、DEVNULL 防管道阻塞、wait 回收僵尸、孤儿进程显式 kill、`safe_name(serial)`+`gettempdir()` 临时文件、wav 头校验+失败残片清理 |
-| `bus.py` / `state.py` / `workers.py` | 基础设施 | 低 | ✅ | 第5轮通读：纯信号总线/状态容器/线程池封装，无外部不可信输入 |
+| `bus.py` / `state.py` / `workers.py` | 基础设施 | 低 | 🔧 | 第5轮通读：纯信号总线/状态容器/线程池封装，无外部不可信输入；第106轮 `Workers.shutdown` 相对超时改用单调时钟 |
 
 ### backend/controllers（API 控制器）
 
@@ -215,6 +215,12 @@
 | UI-105-01 | 中 | ✅ 已修复（105轮） | `frontend/js/app.js`、`tests/frontend/cmd_tab_complete.test.cjs` | `cmd_history` 配置若混入非字符串元素（手改坏 / 旧数据里的数字、null、对象），`_loadCmdHistory` 原样收下；`_collectCmdCompletions` 遍历历史时对每条 `(h || "").trim()` 抛 `TypeError`，整个命令名 Tab 补全失效并被 `window.onerror` 当异常上报。改为加载时过滤仅保留非空字符串并 trim、限长 `CMD_HIST_MAX`，与 `file_fav_paths` / `lc_presets` 的容错口径一致；测试新增 jsdom `VirtualConsole` 收集 `jsdomError` 的畸形历史回归（修复前失败、修复后通过） |
 | AUD-105-01 | 中 | ✅ 已修复（105轮） | `core/wireless.py`、`core/prefs.py`、`backend/controllers/settings.py`、`backend/controllers/perf.py`、`backend/perf_service.py`、`tests/test_core_wireless.py`、`tests/test_core_prefs.py`、`tests/test_backend_rpc_validation.py` | 四类畸形输入边界：① 无线端口先 `int()` 后限长，5000 位数字串在 Python 3.11+ 触发 `int_max_str_digits` 的 `ValueError`，用户拿不到「端口号必须是 1~65535 的整数」提示；改为先校验 `str` + `isdigit` + 长度 ≤5 再转，`is_wireless_serial` 非字符串返回 `False` 而非 `":" in serial` 抛 `TypeError`；② `sanitize_prefs` 用 `nv != v` 判断整型键是否被纠正，`False == 0`、`0.0 == 0` 让 `cmd_timeout: false` / `mirror_view_w: 0.0` 被误判合法并跳过纠正与告警，改为 `type(v) is int and v == nv` 严格比较；③ `runtime_log_recent` / `wifi_enable` / `perf` 间隔与游标 / `PerfMonitor.snapshot` 只捕 `(TypeError, ValueError)`，JSON `1e999` 解析出的 `Infinity` 在 `int()` 抛 `OverflowError` 穿透成桥接层「参数格式不正确」，违背各入口「非数字回退默认」的契约，统一补齐捕获并新增专用 RPC 回归 |
 
+### 第106轮 相对超时改用单调时钟（AUD-106）
+
+| ID | 级别 | 状态 | 位置 | 问题摘要 |
+|----|------|------|------|----------|
+| AUD-106-01 | 中 | ✅ 已修复（106轮） | `backend/workers.py`、`backend/controllers/commands.py`、`backend/controllers/update.py`、`backend/screen_service.py`、`backend/logcat_service.py`、`core/win_theme.py`、`tests/test_monotonic_deadlines.py` | 相对超时用墙钟 `time.time()` 计算 deadline / 差值：NTP 校准回拨会让命令 delay、更新等待、设备重启等待、Logcat 重连、worker 关闭死等或使 Logcat 展示滑窗永不重置（日志被永久节流），前跳则让等待提前结束（12h 更新轮询退化为满速空转，可能触发 GitHub 匿名限流）。统一改用 `time.monotonic()`，事件时间戳 / 跨进程 `started_host` 等绝对时刻仍保留墙钟；新增 5 项墙钟 ±1h 跳变回归，验证修复前会死等 / 提前返回的行为已消失 |
+
 ---
 
 ## 四、待办清单（下一轮目标）
@@ -274,6 +280,7 @@
 
 | 2026-12-23 | 104（设置页标题菱形裁切与留白修复）| 用户反馈「设置页边距过小、菱形显示不完整」：`.about` 滚动容器左内边距 0 裁掉 `.about h2::before` 旋转菱形的左尖角（外溢约 2.07px）与 12px 光晕；补 `padding: 6px 12px 8px 14px` 与 `h2` 下边距 8px，Chromium 渲染对比确认四角完整，前端新增 5 项 CSS 回归断言。全量 Python + 前端 133 文件 + pyflakes/ruff 全绿 | 本轮提交 |
 | 2026-12-23 | 105（畸形输入边界容错：前端配置 / 无线端口 / 配置清洗 / 数值 Infinity）| 转向畸形输入与数值边界复审：① `cmd_history` 混入非字符串元素时 `_collectCmdCompletions` 的 `.trim()` 抛 TypeError，Tab 命令补全整体失效，改为加载时过滤清洗（新增 jsdom 异常监听回归）；② `core.wireless` 超长端口串触发 `int_max_str_digits` ValueError、非字符串序列号 `":" in serial` 抛 TypeError，改为先限长/判类型；③ `sanitize_prefs` 对 `false`/`0.0` 这类与整数相等的非法类型漏纠正、漏告警，改严格类型+值比较；④ `runtime_log_recent` / `wifi_enable` / perf 间隔与游标 / `PerfMonitor.snapshot` 补齐 `OverflowError` 捕获，`1e999→∞` 不再穿透成「参数格式不正确」。全量 Python `2327 passed / 1 skipped`、前端 133 文件 0 失败、pyflakes/ruff 全绿 | 本轮提交 |
+| 2026-12-23 | 106（相对超时统一改用单调时钟，防 NTP 校时死等/提前放弃）| 承接第49轮「设备轮询改 monotonic」未覆盖的剩余相对超时路径：命令间 delay、更新检查 12h 等待、设备重启等待、Logcat 重连与消费滑窗、窗口关闭 worker 收尾、原生主题等待仍用墙钟 `time.time()` 计算差值；NTP 回拨会死等（命令卡住 / 关闭挂起 / Logcat 永不超时 / 滑窗永不重置致日志被永久节流），前跳会让等待提前结束（delay 被跳过 / 更新满速空转打更新源触发限流）。统一切换到 `time.monotonic()`，保留事件时间戳等必须墙钟的语义；新增 5 项墙钟跳变回归（只在被测模块替换 time 引用，不扰动全局时钟）。全量 Python `2332 passed / 1 skipped`、前端 133 文件 0 失败、pyflakes/ruff 全绿 | 本轮提交 |
 
 > 第 1–55 轮的更新日志已归档到 `docs/archive/AUDIT_CHECKLIST-rounds-01-56.md` §二；
 > 第 56、73、75–93 轮更新日志与第 74–82 轮台账已归档到 `docs/archive/AUDIT_CHECKLIST-rounds-74-93.md`。

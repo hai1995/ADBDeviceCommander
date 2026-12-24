@@ -266,9 +266,9 @@ def attach(native=None, timeout=4.0, interval=0.12, pid=None,
         mode = _resolve_system_mode()
     if mode not in ("dark", "light"):
         mode = "dark"
-    deadline = time.time() + max(0.1, float(timeout))
+    deadline = time.monotonic() + max(0.1, float(timeout))
     last = {"ok": False, "reason": "no_window"}
-    while time.time() < deadline:
+    while time.monotonic() < deadline:
         hwnd = 0
         try:
             hwnd = _hwnd_of(native)

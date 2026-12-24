@@ -926,8 +926,8 @@ class CommandMixin:
         """
         # 按当前线程所属工作区取会话（不创建：延时期间不该顺手拉起一个 shell）
         sess = self._ws_session(self._ws_cur(), create=False)
-        deadline = time.time() + seconds
-        while time.time() < deadline:
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
             if self.state.shutting_down:
                 return
             if sess is not None and getattr(sess, "aborted", False):

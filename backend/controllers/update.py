@@ -217,9 +217,9 @@ class UpdateMixin:
         提前打断，而这里是 12 小时级的等待 —— 一旦 aborted 长期为真，整个循环
         会退化成满速空转（每轮都立刻返回 → 立刻又检查 → 再立刻返回）。
         """
-        deadline = time.time() + max(0.0, float(seconds))
+        deadline = time.monotonic() + max(0.0, float(seconds))
         while not self.state.shutting_down:
-            left = deadline - time.time()
+            left = deadline - time.monotonic()
             if left <= 0:
                 return
             time.sleep(min(0.5, left))

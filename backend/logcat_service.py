@@ -352,7 +352,9 @@ class LogcatMonitor:
             self.bus.push("logcat",
                           {"serial": serial, "status": "running",
                            "buffers": buffers})
-        batch, last = [], time.time()
+        # 消费循环内所有 now / t0 / done_at 仅用于相对时长比较，统一走单调时钟：
+        # 墙钟被 NTP 校准回拨时，滑窗差值会变负导致节流窗口永不重置。
+        batch, last = [], time.monotonic()
         # 未产出任何日志行时收集到的「非日志行」（adb 的报错正是这个形态：
         # `error: device 'xxx' not found` / `adb: device offline`）。平时它们只是
         # 被原样丢给前端当纯文本；设备掉线时，这是唯一能说清原因的东西。
@@ -375,12 +377,12 @@ class LogcatMonitor:
             "on": bool(pkg_pids),
             "busy": False,          # 解析线程在跑
             "due": False,           # 到点待解析
-            "done_at": time.time(), # 上一次解析完成的时刻
+            "done_at": time.monotonic(), # 上一次解析完成的时刻
         }
         # 启动爆发期：先用定长窗口接住历史 dump，只留最近的若干行。
         # deque(maxlen) 让淘汰从 O(n) 的头删变成 O(1)；丢弃计数仍在 append 前
         # 显式累加（deque 自动淘汰没有回调，计数语义必须与旧版一致）。
-        t0 = time.time()
+        t0 = time.monotonic()
         boot_buf = collections.deque(maxlen=BOOT_KEEP_LINES)
         boot_dropped = 0
         in_boot = True
@@ -433,7 +435,7 @@ class LogcatMonitor:
             while True:
                 if stop_ev.is_set():
                     break
-                now = time.time()
+                now = time.monotonic()
                 # pkg: 的 pid 会随应用重启变化，按墙钟定期重解析。必须放在循环
                 # 顶部：早前放在「队列超时（这段没有新日志）」分支里，日志持续
                 # 不断时那个分支永远进不去，pid 就一直停在启动时那一份 —— 应用
@@ -445,7 +447,7 @@ class LogcatMonitor:
                 # 引用赋值原子），解析期间沿用上一份 pid（最多旧一个周期）。
                 if (pkg_state["on"] and not pkg_state["busy"]
                         and (pkg_state["due"]
-                             or time.time() - pkg_state["done_at"]
+                             or time.monotonic() - pkg_state["done_at"]
                              >= PKG_PID_REFRESH_S)):
                     pkg_state["due"] = False
                     pkg_state["busy"] = True
@@ -460,7 +462,7 @@ class LogcatMonitor:
                 except queue.Empty:
                     # 这段时间没有新日志：把攒下的行按时推出去（爆发期则按时
                     # 结束，避免尾部历史行等不到「下一行」而滞留）。
-                    now = time.time()
+                    now = time.monotonic()
                     if in_boot:
                         if now - t0 >= BOOT_WINDOW_SEC:
                             _end_boot(now)
@@ -485,17 +487,17 @@ class LogcatMonitor:
                     if len(boot_buf) >= BOOT_KEEP_LINES:
                         boot_dropped += 1
                     boot_buf.append(item)
-                    if time.time() - t0 >= BOOT_WINDOW_SEC:
+                    if time.monotonic() - t0 >= BOOT_WINDOW_SEC:
                         # 爆发期结束：把攒下的最近若干行作为第一批推给前端
                         # （设备安静时由上面的超时分支负责收尾）
-                        _end_boot(time.time())
+                        _end_boot(time.monotonic())
                     continue
 
                 # ---- 展示行数软上限（滑动 1s 窗口）----
                 # total/exc 仍按「收到的全部过滤行」计数（与启动爆发期丢弃历史
                 # 日志的语义一致：计数反映设备侧活动量，视图是节流后的样本，
                 # 丢弃量由状态栏提示补偿）。
-                now = time.time()
+                now = time.monotonic()
                 if now - win_start >= 1.0:
                     win_start, win_pushed = now, 0
                 if win_pushed >= LOGCAT_DISPLAY_MAX_LPS:
@@ -621,7 +623,7 @@ class LogcatMonitor:
             # 先放结果、再记完成时刻、最后解忙 —— 消费循环只在 not busy 时
             # 读 pids，顺序保证它看到的是配套的（pids, done_at）组合。
             state["pids"] = pids
-            state["done_at"] = time.time()
+            state["done_at"] = time.monotonic()
             state["busy"] = False
 
     @staticmethod
@@ -840,7 +842,7 @@ class LogcatCapture:
     # 重连等待：设备掉线后轮询直到重连 / 用户停止 / 超时。
     # 返回 "ok"（设备回来了）/ "stopped"（用户中途点了停止）/ "timeout"（窗口耗尽）。
     def _wait_reconnect(self, serial):
-        deadline = time.time() + LOGCAT_CAP_RECONNECT_MAX_S
+        deadline = time.monotonic() + LOGCAT_CAP_RECONNECT_MAX_S
         with self._lock:
             wake = self._reconn_wake.setdefault(serial, threading.Event())
         _rlog.event("logcat", "reconnect_wait", serial=serial,
@@ -857,7 +859,7 @@ class LogcatCapture:
                 if device_present(self.adb_path, serial):
                     _rlog.event("logcat", "reconnect_ok", serial=serial)
                     return "ok"
-            if time.time() >= deadline:
+            if time.monotonic() >= deadline:
                 _rlog.event("logcat", "reconnect_timeout", level="WARNING",
                             serial=serial)
                 return "timeout"
@@ -1281,14 +1283,14 @@ class LogcatCapture:
                 # 也不能太长：stop() 在 set 之后才被 clear 掉的情况会丢掉那次唤醒。
                 with self._lock:
                     wake = self._reconn_wake.setdefault(serial, threading.Event())
-                deadline = time.time() + min(
+                deadline = time.monotonic() + min(
                     LOGCAT_CAP_RESTART_BACKOFF_S * (2 ** (restarts - 1)),
                     LOGCAT_CAP_RESTART_BACKOFF_MAX_S)
                 while True:
                     with self._lock:
                         if serial in self._stopreq:
                             break
-                    left = deadline - time.time()
+                    left = deadline - time.monotonic()
                     if left <= 0:
                         break
                     wake.wait(min(0.2, left))

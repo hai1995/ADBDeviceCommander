@@ -91,13 +91,13 @@ class Workers:
         """
         with self._lock:
             targets = list(self._named.values()) + list(self._anon)
-        deadline = time.time() + timeout
+        deadline = time.monotonic() + timeout
         _rlog.event("worker", "shutdown_begin", level="DEBUG",
                     targets=len(targets), timeout_s=timeout)
         for t in targets:
             if not t.is_alive():
                 continue
-            remain = deadline - time.time()
+            remain = deadline - time.monotonic()
             if remain <= 0:
                 break
             t.join(min(remain, 0.5))

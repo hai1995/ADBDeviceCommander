@@ -1099,3 +1099,36 @@ success: shell success!!
 - 定向测试：`tests/test_core_wireless.py` + `tests/test_core_prefs.py` 117 passed / 1 skipped；`tests/test_backend_rpc_validation.py` 61 passed；`cmd_tab_complete.test.cjs` 31 通过 / 0 失败（修复前新增用例失败）。
 - 静态检查：`pyflakes backend core tools tests`、`ruff check .` 全绿。
 - 全量 Python：`2327 passed / 1 skipped`；前端 133 个测试文件 0 失败。
+
+
+## 第 106 轮：相对超时统一改用单调时钟（2026-12-23）
+
+### 一、根因
+
+第 49 轮已把设备轮询与互斥/定时改为 `time.monotonic()`，但若干**相对超时**路径仍用
+`time.time()` 计算 deadline 或时间差。墙钟并非单调：NTP 校准或用户手动改时间时，
+
+- **时钟回拨**：`while time.time() < deadline` 永不结束 → 命令间 delay 卡死、
+  等设备重启 / Logcat 重连永不超时（抓取线程挂死）、窗口关闭时 `Workers.shutdown`
+  长等待；Logcat 消费循环的「滑动 1s 展示窗口」差值变负后永不重置，后续日志被
+  永久按上限节流丢弃，界面看起来像 Logcat 停住。
+- **时钟前跳**：12 小时级 `_update_sleep` 立刻到期 → 更新检查循环退化成满速空转，
+  反复打更新源并可能触发 GitHub 匿名 60 次/小时限流；命令 delay 被跳过。
+
+### 二、修复清单
+
+| 改动 | 文件 | 说明 |
+|---|---|---|
+| 关闭收尾超时 | `backend/workers.py` | `shutdown()` deadline / remain 改 `time.monotonic()` |
+| 命令延时等待 | `backend/controllers/commands.py` | `_interruptible_sleep()` 改单调时钟，保留 50ms 中断步长 |
+| 更新轮询等待 | `backend/controllers/update.py` | `_update_sleep()` 改单调时钟，保留 `shutting_down` 提前退出 |
+| 设备重启等待 | `backend/screen_service.py` | `_wait_device_back()` deadline / next_poll / remain 改单调时钟 |
+| Logcat 重连与消费滑窗 | `backend/logcat_service.py` | `_wait_reconnect()`、退避等待、`_monitor()` 内 10 处相对计时（爆发窗口 / pid 刷新 / 批量 flush / 展示滑窗 / 丢弃提示节流）及 `_pkg_refresh_worker` 的 `done_at` 全部改单调时钟；事件时间戳与跨进程 `started_host` 仍保留墙钟 |
+| 主题窗口等待 | `core/win_theme.py` | `apply()` 相对 timeout 改单调时钟 |
+| 时钟跳变回归 | `tests/test_monotonic_deadlines.py` | 新增 5 项回归：只在被测模块替换 `time` 引用（保留真实 monotonic/sleep）模拟墙钟 ±1h 跳变，覆盖 delay、更新等待、设备重启、Logcat 重连与 worker 关闭 |
+
+### 三、验证
+
+- 专项 `test_monotonic_deadlines.py` 5 passed；Logcat 相关 6 个测试文件共 103 passed。
+- 静态检查：`pyflakes backend core tools tests`、`ruff check .` 全绿。
+- 全量 Python：`2332 passed / 1 skipped`；前端 133 个测试文件 0 失败。

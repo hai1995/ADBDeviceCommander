@@ -1468,14 +1468,14 @@ class VideoRecorder:
         should_abort：可选回调，返回 True 时立刻放弃等待（用于「等待重启续录」
         期间用户点了停止——不能让他等满整个窗口才看到收尾）。
         """
-        deadline = time.time() + max(1, max_wait_s)
+        deadline = time.monotonic() + max(1, max_wait_s)
         next_poll = 0.0
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             if should_abort is not None:
                 with contextlib.suppress(Exception):
                     if should_abort():
                         return False
-            now = time.time()
+            now = time.monotonic()
             if now >= next_poll:
                 with contextlib.suppress(Exception):
                     r = subprocess.run(  # noqa: PLW1510  失败不致命，调用方自行核对 returncode
@@ -1486,7 +1486,7 @@ class VideoRecorder:
                 next_poll = now + max(0.5, interval_s)
             # 分小片睡，让 should_abort 能及时生效（否则最坏要等一个
             # interval 才能响应「用户已点停止」）
-            remain = deadline - time.time()
+            remain = deadline - time.monotonic()
             if remain <= 0:
                 break
             time.sleep(min(0.5, remain))
