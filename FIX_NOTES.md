@@ -1253,3 +1253,69 @@ Python `2341 passed / 1 skipped`、前端 135 文件 0 失败、`pyflakes`/`ruff
 
 需要重新打包（含 v40 native DLL）并在真机复测；收尾运行日志里的
 `record.av_drift` 残差应收敛在几百毫秒内。
+
+
+## 第 110 轮：音频时钟直驱视频时间轴（native v41，2026-12-25）
+
+### 一、v40 真机复测结果
+
+用户复测成片 `record_f44b169a_20261225_155000_p1.mp4`：
+
+```
+视频 h264 1920x1080 848 帧，时长 106.896s
+音频 aac  48000Hz 双声道 5656 包，时长 120.661s
+残差 13.9s（较 v39 的 54.3s 大幅收窄，但仍有明显音画不同步）
+```
+
+逐 10s 帧率分布：8.7 / 9.5 / **20.6** / 7.0 / 6.9 / 6.5 / 5.1 / 5.4 / 5.5 /
+5.7 / **3.9** / 5.0 fps。平均帧长 125.8ms，比真实 142.3ms 少 16.5ms/帧。
+
+### 二、为什么 v40 仍不收敛
+
+v40 的 `[0.4, 6]×名义`（13.3~200ms）与增益式位置回拉（`ahead/25`）仍以
+**名义帧率**为基准。真机帧率在 3.9~20.6fps 间宽幅波动时：
+
+* 后段真实帧间隔达 256ms（3.9fps）被 200ms 上限顶死，每帧欠 56ms；
+* 中段帧率回升时，回拉增益要几十帧才能把累计偏差吃掉，还没收敛又进入下一次卡顿；
+* 结果残差在 20~60s 间一度扩大到 25s，收尾仍留 13.9s。
+
+调窗口和增益只能缓解，无法在任意帧率波动下保证收敛。
+
+### 三、修复（v41）
+
+放弃「名义帧率 × 系数 + 增益调参」，**直接以连续音频时钟为视频时间轴**：
+
+```cpp
+LONGLONG dur_now = video_frame_dur_hns_;
+if (video_frame_count_ >= 5 && audio_ref > 0) {
+    const LONGLONG dur_min = nominal / 10;    // 3.33ms@30fps，仅防非正值
+    const LONGLONG dur_cap = 2 * 10000000LL;  // 单帧最多 2s，防异常时间戳
+    dur_now = audio_ref - video_ts_hns_;
+    if (dur_now < dur_min) dur_now = dur_min;
+    if (dur_now > dur_cap) dur_now = dur_cap;
+    video_frame_dur_hns_ = dur_now;
+}
+rel_ts = video_ts_hns_;
+dur = dur_now;
+video_ts_hns_ += dur_now;
+```
+
+麦克风音频按真实墙钟连续采集，`audio_ref` 就是最直接的真实经过时间；每帧把
+视频时间戳一步贴到 `audio_ref`，无名义帧率天花板、无增益滞后。前 5 帧（音频
+排空未就绪）仍用名义帧长冷启动，约 0.17s 误差在第 6 帧自动吃回。纯视频
+（无音轨、`audio_ref=0`）逻辑一行未动。构建指纹升为
+`mf-20261225-audioclock-v41`，`native/README.md` 同步。
+
+### 四、验证
+
+删除 `test_native_av_sync_v40.py`，新增 `tests/test_native_av_sync_v41.py` 10 项
+回归：先用 v39/v40 参数在按物证逐段帧率构造的非均匀到达序列上复现大幅残差，
+再验证 v41 在两份真机物证（7.9fps / 7.0fps）、30/50/3/2fps、0.3s 音频队列
+滞后与「前 10s 2fps + 后 110s 30fps」突发卡顿下均把残差压到 0.2s 内，且
+帧长严格为正、单调；守卫 cpp 常量防回退。native 守卫 51 项全绿；全量 Python
+`2344 passed / 1 skipped`、前端 135 文件 0 失败、`pyflakes`/`ruff` 全绿。
+
+### 五、后续
+
+重新打包（含 v41 native DLL）真机复测；收尾日志 `record.av_drift` 应收敛到
+音频排队列延迟量级（几百毫秒内）。

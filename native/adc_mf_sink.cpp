@@ -178,7 +178,7 @@
 // 直接用它会有台阶）；②在速度校准之外加「绝对位置回拉」：与音频时钟的偏差按
 // ~25 帧吃掉、单帧最多 1/3 名义帧长，相邻 sample 仍严格递增。纯视频（无音轨）
 // 走原累加逻辑，一行未动。
-static const char* const kBuildId = "mf-20261225-lowfps-avsync-v40";
+static const char* const kBuildId = "mf-20261225-audioclock-v41";
 
 extern "C" const char* adc_build_id(void) { return kBuildId; }
 
@@ -1315,46 +1315,23 @@ private:
                     if (extra > 0) audio_ref += extra;
                 }
             }
-            // [低帧率根治 v40] 真机物证：85.707s 音频只配到 674 帧/31.384s
-            // 视频（实际约 7.9fps），每帧间隔被钳死在名义 30fps 的 1.4 倍
-            // (46.67ms≈21.4fps)，视频时间轴永远追不上音频时钟，整段被 2.7×
-            // 快放、音画差 54.3s。帧长上限必须允许真实低帧率（这里放到 6×
-            // 名义≈5fps@30fps）；下限对称放宽到 0.4×名义（≈75fps@30fps），
-            // 否则真机 50fps 时真实帧长 20ms < 0.7×名义(23.3ms) 会把时间轴拉长。
-            // 窗口 [0.4, 6]×名义 均为正值且相邻帧严格递增，满足 sink 单调性要求。
-            const LONGLONG dur_min = nominal * 4 / 10;
-            const LONGLONG dur_max = nominal * 6;
-            if (video_frame_count_ >= 5 && audio_ref > 0) {
-                // 与视频同时段的音频真实时长(100ns)——已排除前置音频，无抖动标尺
-                LONGLONG observed = audio_ref / video_frame_count_;  // 实测平均帧长
-                if (observed < dur_min) observed = dur_min;
-                if (observed > dur_max) observed = dur_max;
-                LONGLONG step = nominal / 25;
-                LONGLONG delta = observed - video_frame_dur_hns_;
-                if (delta > step) delta = step;
-                if (delta < -step) delta = -step;
-                video_frame_dur_hns_ += delta;
-            }
+            // [音画同步 v41] 直接用连续音频时钟驱动视频时间轴，取消名义帧率窗口：
+            // v39 的「速度校准 + 位置回拉」与 v40 的 [0.4,6]×名义窗口仍以名义帧率
+            // 为基准。真机二次物证 record_f44b169a：848 帧视频 106.896s 配 120.661s
+            // 音频（实际 7.03fps，后段跌到 3.9fps），残差仍有 13.9s —— 帧长窗口和
+            // 回拉增益在宽范围低帧率下都无法收敛。麦克风音频按真实墙钟连续采集，
+            // audio_ref 即最可信的经过时间；每帧把 dur_now 设为「audio_ref - 当前
+            // 视频时间轴」，一步贴合，严格递增且无名义帧率天花板。前 5 帧（音频
+            // 排空未就绪）仍用名义帧长冷启动，其 ~0.17s 误差在第 6 帧自动吃回。
+            // 纯视频（无音轨、audio_ref=0）路径仍走名义帧长累加，逻辑未动。
             LONGLONG dur_now = video_frame_dur_hns_;
             if (video_frame_count_ >= 5 && audio_ref > 0) {
-                // [音画同步 v39·绝对位置回拉] 上面那条只校准「速度」：ts 是帧长的
-                // 累加，一旦某段时间帧到得比音频慢（录制开始同时抓 -b all 历史
-                // 日志 / USB 被打满 / 设备卡顿 / 续流空档），observed 会被抬高、
-                // 时间轴被拉长，而且**永远拉不回来**——校准只改后续帧长，已经多走
-                // 的时长没有任何机制收回。真机物证：用户 97.5s 视频配 89.5s 音频
-                // （音频一路领先、越到后面越早），正是「后段音画不同步」。
-                // 这里在「速度」之外再加一层「位置」修正：与音频时钟的偏差按约
-                // 25 帧的节奏吃掉，单帧最多改名义帧长的 1/3（相邻 sample 仍严格
-                // 递增、不会重叠或回退，避开 sink 的 E_UNEXPECTED 粘滞错误）；
-                // 偏差越小修正越轻，回到原位后立即恢复成校准帧长。
-                LONGLONG ahead = video_ts_hns_ - audio_ref;   // 正=时间轴走长了
-                LONGLONG fix = ahead / 25;
-                const LONGLONG fix_lim = nominal;   // [v40] 单帧最多改 1×名义帧长
-                if (fix > fix_lim) fix = fix_lim;
-                if (fix < -fix_lim) fix = -fix_lim;
-                dur_now -= fix;
+                const LONGLONG dur_min = nominal / 10;    // 3.33ms@30fps，仅防非正值
+                const LONGLONG dur_cap = 2 * 10000000LL;  // 单帧最多 2s，防异常时间戳
+                dur_now = audio_ref - video_ts_hns_;
                 if (dur_now < dur_min) dur_now = dur_min;
-                if (dur_now > dur_max) dur_now = dur_max;
+                if (dur_now > dur_cap) dur_now = dur_cap;
+                video_frame_dur_hns_ = dur_now;
             }
             rel_ts = video_ts_hns_;
             dur = dur_now;                      // sample duration 同步为实际帧长

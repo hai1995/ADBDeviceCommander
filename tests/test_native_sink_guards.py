@@ -655,12 +655,11 @@ def test_video_frame_dur_calibrated_from_synced_audio_only():
     assert "audio_ref = sync_audio_hns_;" in code, "连续时钟以同步段音频为基准"
     assert "audio_frames_" not in code, "禁止用全局 audio_frames_(含前置音频)"
     assert "audio_real" not in code
-    assert "observed = audio_ref / video_frame_count_" in code
-    # 钳制上下界 + 步长限制（sink 单调性保证）；v40 放宽上限到 6×名义以容纳真机低帧率
-    assert "const LONGLONG dur_min = nominal * 4 / 10;" in code, "帧长下限钳制"
-    assert "const LONGLONG dur_max = nominal * 6;" in code, "帧长上限须容纳低帧率"
-    assert "LONGLONG step = nominal / 25;" in code, "每帧步长限制"
-    assert "video_frame_dur_hns_ += delta;" in code, "渐进校准而非跳变"
+    # v41：直接以连续音频时钟对齐视频时间轴，取消名义帧率窗口与增益调参
+    assert "dur_now = audio_ref - video_ts_hns_;" in code, "须按音频时钟一步对齐"
+    assert "const LONGLONG dur_min = nominal / 10;" in code, "仅保留防非正值下限"
+    assert "const LONGLONG dur_cap = 2 * 10000000LL;" in code, "仅保留异常时间戳上限"
+    assert "video_frame_dur_hns_ = dur_now;" in code, "记录实际帧长供冷启动/诊断"
     # 冷启动保护：前几帧音频未写入时不校准
     assert "video_frame_count_ >= 5" in code
 
@@ -739,7 +738,7 @@ def test_finalize_stops_producer_then_drains_bounded():
     assert "drain_audio_queued() == 0" in code, "队列见底即提前退出"
 
 
-def test_build_id_v40():
+def test_build_id_v41():
     """native 指纹升到 v39，真机据此确认整包含 v24~v39 全部录制/收尾/同步修复。
 
     v39 native 真语义改动（音画绝对同步）：v15/v16 的帧长校准只调「速度」，
@@ -753,14 +752,13 @@ def test_build_id_v40():
     v32 adb 自愈守卫；v31 stop_all 两阶段收尾；v30 IDR 打 CleanPoint。
     """
     src = _cpp()
-    assert 'kBuildId = "mf-20261225-lowfps-avsync-v40"' in src, "native 指纹须为 v40"
+    assert 'kBuildId = "mf-20261225-audioclock-v41"' in src, "native 指纹须为 v41"
     # 绝对位置回拉的两个关键成分必须同时在（缺一则退化回 v16 的「只调速度」）
     code = "\n".join(ln.split("//")[0] for ln in src.splitlines())
-    assert "LONGLONG ahead = video_ts_hns_ - audio_ref;" in code
     assert "last_drain_qpc_ = qpc_now_hns();" in code
-    # v40 低帧率修复：位置回拉幅度与帧长上限同步放宽，否则真机 8fps 时仍锁死
-    assert "const LONGLONG fix_lim = nominal;" in code, "位置回拉幅度须放宽"
-    assert "dur_now > dur_max" in code, "dur_now 须按放宽后的上限钳制"
+    # v41 音频时钟直驱：不再出现 v39/v40 的名义帧率钳制与增益参数
+    assert "dur_now = audio_ref - video_ts_hns_;" in code
+    assert "const LONGLONG dur_cap = 2 * 10000000LL;" in code
     # 收尾残差探针（真机验证用）：导出缺失时 Python 侧降级为不记录，但一旦被
     # 误删，用户下次反馈就无法确认同步修复是否生效。
     assert "adc_session_sync_drift" in src

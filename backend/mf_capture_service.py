@@ -1432,7 +1432,7 @@ class MFCaptureService:
             return {s: sess.stats() for s, sess in self._sessions.items()}
 
     def sync_drifts(self):
-        """[音画同步 v40] 各会话「视频时间轴 - 音频时钟」的残差（毫秒，正=视频偏长）。
+        """[音画同步 v41] 各会话「视频时间轴 - 音频时钟」的残差（毫秒，正=视频偏长）。
 
         收尾前调用（stop_all 会清空会话表），由 controller 记进运行日志：真机据此
         确认「绝对位置回拉」是否把偏差压住（修复前会随录制时长涨到数秒），不必用
