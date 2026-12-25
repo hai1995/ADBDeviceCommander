@@ -1,6 +1,17 @@
 # 修复说明
 
-- **`adb shell auth` 明明 success 仍误报失败（最新一轮，第 99 轮，用户反馈）**：
+- **录制日志缺失：收窄开关默认关闭 + 醒目风险说明 + 开头日志覆盖（最新一轮，第 111 轮，用户反馈）**：
+  开发反馈「录制出来的日志缺失」。核实第 71 轮引入的「录制中收窄 logcat」默认开启，
+  以设备端 `-b main -b system -b crash` + `*:I` 在设备侧就丢弃 V/D 级别与
+  events/radio/kernel 缓冲（事后无法补回）；且 logcat 在 native 首帧之后才拉起，
+  录制开头 8~23s 同样没有日志。本轮把 `rec_logcat_narrow` 与后端默认口径都改为
+  **全量**（`-b all` + 全级别），开关标签与常驻琥珀色警示块 `#rec-narrow-warn`
+  明确告知会丢什么、何时才该开；logcat 提前至 `start_all` 前跟流（`-T 1` 不回放历史），
+  启动失败或抛异常时撤销抓取并清掉孤立 txt；全量/收窄都在文件首行写明口径，
+  配合 v41 音频时钟直驱与收尾等待落盘，保证「音画同步 / logcat 完整 / 产物完整」。
+  详见第 111 轮正文。
+
+- **`adb shell auth` 明明 success 仍误报失败（第 99 轮，用户反馈）**：
   第 77 轮只按「最后一条非空输出行 + 未清洗原文」匹配成功，真实现场里输出行可能
   夹带 ANSI 转义 / BOM / 零宽字符，或 success 后面还跟着不可见的控制残留 /
   PowerShell 附注行，导致 `^success` 锚点失配再次误报「命令失败（退出码 126）」。
@@ -1319,3 +1330,59 @@ video_ts_hns_ += dur_now;
 
 重新打包（含 v41 native DLL）真机复测；收尾日志 `record.av_drift` 应收敛到
 音频排队列延迟量级（几百毫秒内）。
+
+---
+
+## 第 111 轮：录制日志完整性与收窄开关默认关闭（2026-12-25）
+
+### 一、用户反馈与定位
+
+开发反馈「录制出来的日志缺失」。核对开关链路后确认是**口径性丢失**而非偶发漏写：
+
+- `core/prefs.py` 的 `rec_logcat_narrow` 默认 `True`，前端 `#rec-logcat-narrow` 默认勾选；
+- `backend/controllers/record.py` 据此走 `-b main -b system -b crash` + 设备端 `*:I`：
+  **V/D 级别**（应用自研调试日志多在 D）与 **events / radio / kernel** 缓冲
+  （Activity/窗口/输入事件、Modem、驱动与内核日志）在设备侧即被丢弃，
+  `_logcat_cmd` 把 `*:I` 当 `adb logcat` 尾部参数，USB 上根本没传，事后无法补回；
+- 另有一处与开关无关的开头缺口：`_mf_record_start_locked` 等 `mf_capture.start_all`
+  拿到首帧（真机 8~23s）后才启动 logcat，那段日志永远不在文件里。
+
+### 二、修复
+
+1. **默认全量、收窄改为显式 opt-in**：`core/prefs.py` 的 `rec_logcat_narrow`
+   改为 `False`，`backend/controllers/record.py` 的 `logcat_narrow=None` 取
+   `False`（`-b all` + 无设备端过滤 + 本机 `level_filter=None`）；
+   只有显式 `logcat_narrow=True` 才走原收窄口径。
+2. **界面醒目风险说明**：`#rec-logcat-narrow` 去掉 `checked`，标签改为
+   「录制中收窄 logcat（省 USB / 减设备负担，会导致日志缺失）」并加琥珀色
+   警示边 `.rec-narrow-opt`；`.rec-opts` 下方常驻 `#rec-narrow-warn`，
+   明确列出会丢 `V / D` 与 `events / radio / kernel`、「事后无法补回」、
+   以及「仅在车机被日志拖慢或画面断续时才建议勾选；反馈问题时请注明收窄口径」。
+   开关 title 与录制页说明同步更新。
+3. **覆盖录制开头的日志**：把 logcat 抓取提到 `mf_capture.start_all` 之前拉起
+   （`-T 1` 只跟流、不回放历史缓冲，Popen 一次几乎不占 USB），抓到的
+   `early_caps` 登记进 `_rec_session["logcat_captures"]`，无论全量或收窄都从
+   点击「开始录屏」那一刻起覆盖。
+4. **失败撤销不留孤儿**：`start_all` 返回失败或**直接抛异常**时，统一经
+   `_abort_early_logcat_caps` 停抓取、等 worker 落盘并删除本次新建的 txt；
+   后者尤其必要——异常发生在 `_rec_session` 赋值之前，外层
+   `_cancel_half_started_rec` 看不到这批抓取。
+5. **产物口径可自证**：全量抓取也在文件首行写 `[logcat]` 说明
+   （「全部缓冲区 + 全级别，从点击开始录制时起跟流」）；收窄时仍写明具体丢弃范围。
+   配合已有的 v41 音频时钟直驱、`_stop_logcat_captures` 等落盘、
+   `_logcat_coverage_notes` 覆盖度告警，构成「音画同步 / logcat 完整 / 产物完整」闭环。
+
+### 三、验证
+
+新增 3 项后端回归（默认全量 + 抓取早于 `start_all` + 显式收窄；`start_all`
+返回失败撤销抓取与 txt；`start_all` 抛异常撤销抓取与 txt），更新
+`test_backend_record_mf_path.py` 的异常撤销模拟点（由 logcat 改为 overlay，
+因 logcat 已提前至 `start_all` 之前）；前端更新 4 处旧「默认收窄」断言并新增
+风险说明块与标签文案断言。全量 Python `2346 passed / 1 skipped`、
+前端 135 文件 0 失败、`pyflakes` / `ruff` 全绿。
+
+### 四、后续
+
+若用户在真机开启全量后仍遇到车机明显变慢或画面断续，可显式勾选收窄开关降
+USB 负载，并据实注明日志口径；后续可评估更细粒度的分级过滤方案（如仅保留
+高噪声 tag 的级别压制），在不牺牲关键调试日志的前提下压低流量。

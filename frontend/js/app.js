@@ -2116,7 +2116,7 @@
     }
     // ---- 录屏（指针位置 / 触摸圆点默认开启，缺省时保持 HTML 勾选）----
     if (els.recLogcat && typeof s.rec_logcat === "boolean") els.recLogcat.checked = s.rec_logcat;
-    // 录制期间收窄 logcat：默认开启（缺省时保持 HTML 勾选）
+    // 录制期间收窄 logcat：默认关闭（缺省时保持 HTML 未勾选，保证配套日志完整）
     if (els.recLogcatNarrow && typeof s.rec_logcat_narrow === "boolean") {
       els.recLogcatNarrow.checked = s.rec_logcat_narrow;
     }
@@ -12330,9 +12330,10 @@
     }
     // 录屏各开关一律即时记忆（config.json），下次启动沿用以往配置。
     // 同步 logcat 不再给级别 / 缓冲区逐项勾选，只留「录制中收窄」一个总开关：
-    // 默认收窄（main/system/crash + I 及以上），因为录屏 + 麦克风 + 全量 logcat
-    // 三者共用一条 USB，全量会在录制开始那一刻把车机历史缓冲区整段灌过来、
-    // 把设备与画面流一起拖慢；需要全量排障时取消勾选即可回到 -b all + 全级别。
+    // 默认**不勾选**（全量 -b all + 全级别），保证开发拿到的配套日志完整；
+    // `-T 1` 已避免录制开始回放历史缓冲，v41 音频时钟直驱对帧率波动鲁棒。
+    // 只有车机被实时日志明显拖慢时才由用户显式勾选收窄（设备端丢 V/D 与
+    // events/radio/kernel，事后无法补回；界面有常驻警示说明）。
     [["recLogcat", "rec_logcat"], ["recLogcatNarrow", "rec_logcat_narrow"],
      ["recMic", "rec_mic"], ["recZip", "rec_zip"],
      ["recPointerLocation", "rec_pointer_location"],

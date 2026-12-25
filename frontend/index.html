@@ -462,7 +462,7 @@
 <div class="tool-card" id="rec-card">
           <div class="tool-h" id="rec-h">设备录屏</div>
           <div class="tool-body" id="rec-body">
-            <div class="tool-desc">对受控设备各录一段 MP4（adb screenrecord）。需要复盘时勾上「同步录制 logcat」——录制期间默认<b>收窄</b>抓取（main/system/crash + I 及以上），避免录屏、麦克风、日志三者抢同一条 USB 把车机拖慢；需要全量日志时取消「录制中收窄 logcat」即可。</div>
+            <div class="tool-desc">对受控设备各录一段 MP4（adb screenrecord）。需要复盘时勾上「同步录制 logcat」——默认<b>全量</b>抓取（全部缓冲区 + 全级别），保证日志完整；仅当录屏时车机被日志拖慢才勾选「录制中收窄 logcat」降负载（会导致日志缺失，见下方警示）。</div>
             <div class="tool-row">
               <!-- 三个按钮都带「录制」二字：「停止」「取消」单独挂在这里，脱离上下文会被
                    误读成「停止刷新」「取消选择」。名字本身就要说清动作落在什么上。 -->
@@ -493,12 +493,10 @@
                  播放的声音，默认关闭，需用户显式勾选。 -->
             <div class="rec-opts">
               <label class="chk"><input type="checkbox" id="rec-logcat" checked>同步录制 logcat</label>
-              <!-- 录制期间收窄 logcat（默认开启）：录屏 + 麦克风 + 全量 logcat 三者
-                   共用一条 USB，`-b all` 还会在开始那一刻把车机几十 MB 历史缓冲区
-                   整段灌过来 —— 车机操作会明显变慢，画面流也可能被挤断续。
-                   开启后抓取改为 main/system/crash + 仅 I 及以上（设备端过滤，
-                   真省 USB 流量）；需要全量就取消勾选。 -->
-              <label class="chk" title="同时开着录屏 / 录音 / 抓日志时，三者共用一条 USB。开启本项后，录制期间的日志只抓 main/system/crash 三个缓冲区、且仅 I 及以上级别（设备端过滤，USB 流量显著下降，车机操作更跟手）。代价是 V/D 级别与 events/radio/kernel 缓冲区不会写进日志文件 —— 需要全量排障时取消勾选即可"><input type="checkbox" id="rec-logcat-narrow" checked>录制中收窄 logcat（省 USB / 减设备负担）</label>
+              <!-- 录制期间收窄 logcat（默认关闭）：只在车机被日志拖慢时由用户显式
+                   勾选。开启后设备端直接丢 V/D 与 events/radio/kernel，事后无法补回，
+                   故默认全量并在下方给出醒目风险说明（见 rec-narrow-warn）。 -->
+              <label class="chk rec-narrow-opt" title="⚠ 仅在车机明显变慢 / 画面卡顿时勾选：开启后设备端即丢弃 V/D 级别与 events/radio/kernel 缓冲区，日志会缺失且无法事后补回。默认不勾选，录制配套日志为全量"><input type="checkbox" id="rec-logcat-narrow">录制中收窄 logcat（省 USB / 减设备负担，会导致日志缺失）</label>
               <label class="chk" title="录制本机麦克风的说话声（不是电脑正在播放的声音），使用系统默认输入设备。仅 Windows；桌面程序不会弹权限申请窗口，这是正常现象——只需系统「隐私和安全性 → 麦克风 → 让桌面应用访问麦克风」总开关打开即可。若成片无声，多为默认输入设备被虚拟麦克风（钉钉/录屏软件创建）占用，请到「声音设置 → 输入」改用真实麦克风"><input type="checkbox" id="rec-mic">同步录制电脑麦克风</label>
               <label class="chk"><input type="checkbox" id="rec-zip" checked>结束录制后自动压缩为 zip</label>
               <!-- 可视化回放辅助（默认开启）：回顾录像时能直观看到「手点了哪儿」。
@@ -509,7 +507,18 @@
               <label class="chk"><input type="checkbox" id="rec-show-touches" checked>触摸圆点（触摸时屏幕出圆点）</label>
               <label class="chk" title="需在「设置 → 配置」里先打开「自动打开」总闸才生效；勾选后录制结束自动打开保存目录"><input type="checkbox" id="auto-open-rec">结束后打开文件夹</label>
             </div>
-            <div class="tool-desc dim">logcat 走落盘抓取：<b>录制中收窄 logcat</b> 开启时（默认）只抓 <b>main / system / crash</b> 三个缓冲区、<b>仅 I 及以上级别</b>（设备端过滤，USB 流量与车机 logd 负载都显著下降）；关掉则回到<b>全部缓冲区</b>（main / system / events / crash / radio …）＋ <b>全部级别</b>（V/D/I/W/E/F）。两种口径都不截断，结束录制时随视频一并打包（若勾选压缩）；收窄抓取的日志文件开头会写明口径，事后翻日志不会误以为「少了条目」。<b>电脑麦克风</b>录的是<b>本机麦克风</b>的说话声，不是电脑正在播放的声音（系统声音回环暂不支持），使用<b>系统默认输入设备</b>；仅 Windows 可用。<b>桌面程序不会弹出「允许访问麦克风」的申请窗口，这是正常的</b>（那是应用商店应用的机制）——只需确认系统「隐私和安全性 → 麦克风 → 让桌面应用访问麦克风」总开关为开。<b>若录出的视频没有声音</b>，最常见原因是默认输入设备被<b>虚拟麦克风</b>（钉钉、EV录屏等软件会创建）占用，请到系统「声音设置 → 输入」把真实麦克风设为默认；画面与麦克风语音由 Windows 系统媒体基础（Media Foundation）同源合成，<b>无需安装 ffmpeg</b>；录屏依赖随包的 native 录制组件，仅在 Windows 上可用，组件缺失时程序会明确报错。指针位置 / 触摸圆点为设备系统 overlay（settings put system pointer_location / show_touches），停止录屏时自动恢复设备原设置。取消录制 = 停止并删除本次已产生的文件（不打包）。</div>
+            <!-- 收窄开关的风险说明常驻可见（默认关闭）：开发反馈「录制日志缺失」
+                 就是默认收窄造成的，必须让勾选前就看清会丢什么、何时才该开。 -->
+            <div class="rec-narrow-warn" id="rec-narrow-warn" role="note">
+              <b>⚠ 关于「录制中收窄 logcat」（默认不勾选）：</b>
+              默认录制配套日志为<b>全量</b>（全部缓冲区 + V/D/I/W/E/F），保证开发排障不缺条目。
+              一旦勾选，<b>设备端</b>会直接丢弃 <code>V / D</code> 级别与
+              <code>events / radio / kernel</code> 缓冲区 —— 应用调试日志、Activity/输入事件、
+              驱动与 Modem 日志都不会写进文件，<b>事后无法补回</b>。
+              仅在录制时车机明显变慢或画面断续、需要压低 USB 负载时才建议勾选；
+              若已勾选，反馈问题时请注明本次日志是收窄口径。
+            </div>
+            <div class="tool-desc dim">logcat 走落盘抓取：默认<b>全量</b>（<b>全部缓冲区</b> main / system / events / crash / radio … ＋ <b>全部级别</b> V/D/I/W/E/F），且从点击「开始录屏」时即跟流（不回放录制前历史，也不漏录制开头）；勾选<b>录制中收窄 logcat</b> 才改为 <b>main / system / crash</b> 三个缓冲区、<b>仅 I 及以上级别</b>（设备端过滤，USB 流量与车机 logd 负载下降，但日志会缺失，详见上方警示）。两种口径都会随视频一并打包（若勾选压缩），且日志文件开头写明本次口径，事后翻日志不会误以为「少了条目」。<b>电脑麦克风</b>录的是<b>本机麦克风</b>的说话声，不是电脑正在播放的声音（系统声音回环暂不支持），使用<b>系统默认输入设备</b>；仅 Windows 可用。<b>桌面程序不会弹出「允许访问麦克风」的申请窗口，这是正常的</b>（那是应用商店应用的机制）——只需确认系统「隐私和安全性 → 麦克风 → 让桌面应用访问麦克风」总开关为开。<b>若录出的视频没有声音</b>，最常见原因是默认输入设备被<b>虚拟麦克风</b>（钉钉、EV录屏等软件会创建）占用，请到系统「声音设置 → 输入」把真实麦克风设为默认；画面与麦克风语音由 Windows 系统媒体基础（Media Foundation）同源合成，<b>无需安装 ffmpeg</b>；录屏依赖随包的 native 录制组件，仅在 Windows 上可用，组件缺失时程序会明确报错。指针位置 / 触摸圆点为设备系统 overlay（settings put system pointer_location / show_touches），停止录屏时自动恢复设备原设置。取消录制 = 停止并删除本次已产生的文件（不打包）。</div>
             <!-- 录制时长 / 自动续流说明（常驻，放在操作区块**下方**）：
                  Android 的 screenrecord 单段硬上限就是 180 秒，不传 --time-limit
                  时到点是被系统掐断的。这段话必须常驻 —— 用户往往录到一半才发现

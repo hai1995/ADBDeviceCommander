@@ -28,11 +28,10 @@ from core.constants import LOGCAT_COVERAGE_WARN_S, unique_path
 from core.logcat import read_time_bounds
 from core.longpath import long_path, path_exists, path_isfile
 
-# [录制期间收窄 logcat] 收窄口径：只抓排障最常用的三个缓冲区，设备端只放
-# I 及以上级别。丢弃的是 events / radio / kernel 三个大缓冲与 V/D 量级最大的
-# 两档日志 —— 它们正是把 USB 带宽和车机 logd 打满的部分（用户实报：录屏 +
-# 录音 + 全量 logcat 同时开，车机操作明显变慢）。需要全量时由
-# 录制面板的「录制中收窄 logcat」开关关掉（见 core/prefs.py 的 rec_logcat_narrow）。
+# [录制期间收窄 logcat] 可选性能模式（默认关闭），只抓三个常用缓冲区、设备端
+# 只放 I 及以上级别。丢弃的是 events / radio / kernel 与 V/D 两档 —— 开发排障
+# 常需要这些日志，故默认全量、仅在车机确实被日志拖慢时由用户显式勾选本开关
+# （见 core/prefs.py 的 rec_logcat_narrow 与录制面板的风险说明）。
 _NARROW_LOGCAT_BUFFERS = ["main", "system", "crash"]
 _NARROW_LOGCAT_FILTER = "*:I"
 
@@ -114,12 +113,46 @@ class RecordMixin:
         # H264/MP4 要求宽高为偶数，向下取偶后再传给 native 与 screenrecord。
         size = "{}x{}".format(width - width % 2, height - height % 2)
         stems = {s: f"record_{safe_name(s)}_{sess_ts}" for s in serials}
+        # [配套日志完整性] logcat 抓取必须覆盖录制开头：旧实现等 native 首帧
+        # 稳定（真机 8~23s）后才起 logcat，那十几秒永远没有日志 —— 而复盘最
+        # 需要的往往正是「点了开始之后发生了什么」。这里把抓取提到 start_all
+        # 之前：`-T 1` 只跟流不回放历史缓冲，Popen 一次几乎不占 USB；全量口径
+        # 与视频启动并行，不再牺牲开头日志换首帧速度。
+        # 默认全量（logcat_narrow=None → False），只有用户显式勾选收窄时才
+        # 走设备端过滤；两种口径都在文件首行写明，事后可自证产物完整性。
+        narrow = False if logcat_narrow is None else bool(logcat_narrow)
+        cap_buffers = _NARROW_LOGCAT_BUFFERS if narrow else ["all"]
+        cap_filter = _NARROW_LOGCAT_FILTER if narrow else None
+        cap_note = (
+            "本次为录制期间的自动收窄抓取：缓冲区 main/system/crash、"
+            "仅 I 及以上级别（V/D 与 events/radio/kernel 不包含在内）。"
+            "需要全量请取消勾选「录制中收窄 logcat」后重录，"
+            "或录制结束后单独用 Logcat 页做一次全量抓取。"
+        ) if narrow else (
+            "本次为录制期间的全量抓取：全部缓冲区 + 全部级别（V/D/I/W/E/F），"
+            "从点击开始录制时起跟流，不含录制前的历史缓冲。"
+        )
+        early_caps = {}
+        if with_logcat:
+            for s in serials:
+                lp = os.path.join(save_dir, f"logcat_{safe_name(s)}_{sess_ts}.txt")
+                if self.logcat_capture.start(
+                        s, lp, cap_buffers, level_filter=None,
+                        device_filter=cap_filter, header_note=cap_note):
+                    early_caps[s] = lp
         # sizes 传字典：让所有设备都用探测到的统一分辨率（之前传 {} 导致探测
         # 结果被丢弃、native 用默认 1080x1920，与实际画面不符）。
-        ok, reason, firsts = self.mf_capture.start_all(
-            serials, save_dir, stems, {s: size for s in serials}, None,
-            with_audio=bool(with_mic))
+        try:
+            ok, reason, firsts = self.mf_capture.start_all(
+                serials, save_dir, stems, {s: size for s in serials}, None,
+                with_audio=bool(with_mic))
+        except Exception:
+            # start_all 直接抛出时 _rec_session 还没登记，外层 _cancel_half_started_rec
+            # 撤销不到提前拉起的抓取；这里就地收掉，避免残留孤儿进程与 txt。
+            self._abort_early_logcat_caps(early_caps)
+            raise
         if not ok:
+            self._abort_early_logcat_caps(early_caps)
             self._push_toast(
                 "err", f"⚠ 同源录制启动失败：{reason}（本次未产生视频）")
             return {"ok": False, "reason": "mf_start_failed", "error": reason}
@@ -147,8 +180,8 @@ class RecordMixin:
             "with_logcat": bool(with_logcat), "with_zip": bool(zip_on_stop),
             "mic_path": None, "mic_started": eff_mic,
             "videos": {s: firsts.get(s) for s in serials},
-            "devaudio": {}, "logcat_captures": {},
-            "logcat_narrow": None,
+            "devaudio": {}, "logcat_captures": dict(early_caps),
+            "logcat_narrow": narrow,
             "pointer_location_prev": {}, "show_touches_prev": {},
         }
         # [启动慢≠失败] 录屏启动要串起「建 native 会话 → 拉起设备端 screenrecord
@@ -169,38 +202,18 @@ class RecordMixin:
             if show_touches:
                 self._enable_overlay(s, KEY_SHOW_TOUCHES, "show_touches_prev")
         if with_logcat:
-            # [录制期间收窄 logcat] 同源录制 + 麦克风 + `-b all` 全量 logcat 三者
-            # 共用一条 USB，且 `-b all` 会在录制开始那一刻把车机几十 MB 的历史
-            # 缓冲区整段灌过来 —— 用户实报「同时开着录屏 / 录音 / 抓 logcat，车机
-            # 操作明显变慢」，重则画面流被挤断续、音画被拉偏。
-            # 收窄走**设备端**过滤（`*:I`）才真正省流量；本机丢行不改 USB 用量。
-            narrow = True if logcat_narrow is None else bool(logcat_narrow)
-            cap_buffers = _NARROW_LOGCAT_BUFFERS if narrow else ["all"]
-            cap_filter = _NARROW_LOGCAT_FILTER if narrow else None
-            cap_note = (
-                "本次为录制期间的自动收窄抓取：缓冲区 main/system/crash、"
-                "仅 I 及以上级别（V/D 与 events/radio/kernel 不包含在内）。"
-                "需要全量请在录制面板取消「录制中收窄 logcat」后重录，"
-                "或录制结束后单独用 Logcat 页做一次全量抓取。"
-            ) if narrow else ""
-            started_caps = 0
-            for s in serials:
-                lp = os.path.join(save_dir, f"logcat_{safe_name(s)}_{sess_ts}.txt")
-                if self.logcat_capture.start(
-                        s, lp, cap_buffers, level_filter=None,
-                        device_filter=cap_filter, header_note=cap_note):
-                    self._rec_session["logcat_captures"][s] = lp
-                    started_caps += 1
-            self._rec_session["logcat_narrow"] = narrow
-            if started_caps:
+            # 抓取已在 start_all 之前拉起（见上方 early_caps），此处只按实际
+            # 结果播报口径；一条都没起来说明设备已有手动抓取在跑，如实说明。
+            if early_caps:
                 if narrow:
                     self._push_status(
-                        "info", "已同步开始 logcat 抓取（录制期间已收窄："
+                        "info", "已同步开始 logcat 抓取（已收窄："
                                 "缓冲区 main/system/crash、仅 I 及以上级别，"
-                                "随录屏停止；需要全量可取消「录制中收窄 logcat」）")
+                                "随录屏停止；开发排障需要完整日志请取消「录制中收窄 logcat」）")
                 else:
                     self._push_status(
-                        "info", "已同步开始 logcat 抓取（全部缓冲区 + 全部级别，随录屏停止）")
+                        "info", "已同步开始 logcat 抓取（全量：全部缓冲区 + "
+                                "全部级别，从点击开始录制时跟流，随录屏停止）")
             else:
                 # 一条都没起来（设备已有手动抓取在跑）：如实说明本次没有日志
                 # 文件，否则用户在包里找不到日志会以为程序弄丢了。
@@ -403,12 +416,11 @@ class RecordMixin:
         logcat_levels：历史参数，已不生效（界面上的级别勾选早已撤掉）。保留形参
         只为兼容旧调用方 —— 录制配套的日志口径现在由 logcat_narrow 决定。
 
-        logcat_narrow：录制期间自动收窄 logcat（默认开，来自 `rec_logcat_narrow`）。
-        None = 取默认（收窄）。开启时抓取改为 `-b main -b system -b crash` +
-        设备端 `*:I`，把 V/D 与 events/radio/kernel 这些最占 USB 的部分去掉 ——
-        录屏 + 麦克风 + 全量 logcat 三者共用一条 USB 时，正是它们把带宽和车机
-        logd 打满（用户实报车机操作变慢、画面流被挤断续）。关掉即恢复旧的
-        `-b all` + 全级别口径。
+        logcat_narrow：录制期间收窄 logcat（默认关，来自 `rec_logcat_narrow`）。
+        None = 取默认（全量 `-b all` + 全级别，保证开发拿到的日志完整）。
+        仅当用户显式勾选时改为 `-b main -b system -b crash` + 设备端 `*:I`，
+        把 V/D 与 events/radio/kernel 在设备侧丢掉以压低 USB 负载；这部分日志
+        事后无法补回，界面上有醒目风险说明。两种口径都从点击开始录制时起跟流。
 
         with_devaudio：保留但界面已撤掉 —— 设备端 tinycap 在多数机型上需要 root，
         无法稳定承诺；开关留着只会让人以为录进去的是设备声音。
@@ -457,6 +469,16 @@ class RecordMixin:
                     "err", f"⚠ 录屏启动出现异常：{ex}（已自动撤销，可重试）")
                 return {"ok": False, "reason": "start_error", "error": str(ex)}
 
+
+    def _abort_early_logcat_caps(self, caps):
+        """撤销在 native 首帧前提前拉起的配套 logcat 与孤立 txt（启动失败路径）。"""
+        if not caps:
+            return
+        with contextlib.suppress(Exception):
+            self._stop_logcat_captures({"logcat_captures": caps})
+        for lp in caps.values():
+            with contextlib.suppress(Exception):
+                os.remove(long_path(lp))
 
     def _cancel_half_started_rec(self):
         """撤销「启动失败 / 启动异常」的录屏会话残留（须在持有 _rec_lock 时调用）。

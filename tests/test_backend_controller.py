@@ -2526,57 +2526,133 @@ def test_screen_record_start_cancels_session_on_unexpected_exception(
     api.workers.shutdown(timeout=2.0)
 
 
-def test_screen_record_logcat_defaults_to_narrow_and_restores_full(monkeypatch,
-                                                                  tmp_path):
-    """随录屏的 logcat **默认收窄**，关掉开关后回到全量。
+def test_screen_record_logcat_defaults_to_full_and_narrow_is_opt_in(monkeypatch,
+                                                                   tmp_path):
+    """随录屏的 logcat **默认全量**，只有显式勾选才收窄；且抓取覆盖录制开头。
 
-    背景（用户实报）：录屏 + 麦克风 + 全量 logcat 三者共用一条 USB，`-b all`
-    还会在录制开始那一刻把车机几十 MB 历史缓冲区整段灌过来 —— 车机操作明显
-    变慢，画面流被挤到断续、音画被拉偏。故默认走「设备端也过滤」的收窄口径：
-
-      * 缓冲区 ["main", "system", "crash"]（丢 events / radio / kernel）；
-      * device_filter "*:I"（设备端丢 V/D，才真正减少 adb 传输量）；
-      * 本机 level_filter 仍为 None —— 不在本机二次丢行；
-      * 日志文件开头写明口径，事后翻日志不会误以为「少了条目」。
-
-    关掉（logcat_narrow=False）立刻回到 ["all"] + 无过滤。旧的 logcat_levels
-    参数（已不生效）不得把级别过滤带回来。
+    开发反馈「录制出来的日志缺失」根因是旧版默认走设备端收窄
+    （main/system/crash + `*:I`，V/D 与 events/radio/kernel 在设备侧就被丢弃，
+    事后无法补回）。现在默认 `-b all` + 全级别，收窄改为显式 opt-in；
+    同时抓取在 native 首帧之前拉起，避免开头 8~23s 没有日志。
+    两种口径都在文件开头写明，旧的 logcat_levels 参数不得带回级别过滤。
     """
     api = _make_api()
     monkeypatch.setattr(api.video, "start",
                         lambda *a, **kw: (True, str(tmp_path / "r.mp4")))
     calls = []
+    order = []
 
     class _SpyCapture:
         def start(self, serial, path, buffers, level_filter=None,
                   device_filter=None, header_note=""):
             calls.append({"buffers": list(buffers), "lf": level_filter,
-                          "df": device_filter, "note": header_note})
+                          "df": device_filter, "note": header_note,
+                          "path": path})
+            order.append("logcat_start")
+            # 造出本次新建的 txt，供失败撤销分支验证清理
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("[logcat] probe\n")
+            return True
+
+        def stop(self, serial, *a, **kw):
+            order.append("logcat_stop")
+            return True
+
+    api.logcat_capture = _SpyCapture()
+    orig_start_all = api.mf_capture.start_all
+
+    def _spy_start_all(*a, **kw):
+        order.append("mf_start_all")
+        return orig_start_all(*a, **kw)
+
+    monkeypatch.setattr(api.mf_capture, "start_all", _spy_start_all)
+
+    res = api.screen_record_start(None, save_dir=str(tmp_path),
+                                  with_logcat=True, logcat_levels=["D", "I"])
+    assert res.get("ok") is True, res
+    assert calls and calls[-1]["buffers"] == ["all"], calls
+    assert calls[-1]["lf"] is None, "旧参数 logcat_levels 不得再把级别过滤带回来"
+    assert not (calls[-1]["df"] or "").strip(), "全量抓取不得带设备端过滤"
+    assert "全量" in calls[-1]["note"], "文件开头要写明这是全量抓取"
+    assert order and order[0] == "logcat_start" and "mf_start_all" in order, (
+        "logcat 必须在 native 首帧前拉起，才能覆盖录制开头的日志", order)
+
+    # 用户显式勾选「录制中收窄 logcat」→ 走设备端收窄
+    api.screen_record_stop()
+    calls.clear()
+    order.clear()
+    res = api.screen_record_start(None, save_dir=str(tmp_path),
+                                  with_logcat=True, logcat_narrow=True)
+    assert res.get("ok") is True, res
+    assert calls[-1]["buffers"] == ["main", "system", "crash"], calls
+    assert calls[-1]["df"] == "*:I", "必须用设备端过滤，本机丢行不改 USB 流量"
+    assert calls[-1]["lf"] is None, "本机不得二次丢行"
+    assert "收窄" in calls[-1]["note"], "文件开头要写明这是收窄抓取"
+    api.screen_record_stop()
+    api.workers.shutdown(timeout=2.0)
+
+
+def test_screen_record_start_fail_cleans_up_early_logcat(monkeypatch, tmp_path):
+    """native 启动失败时，提前拉起的 logcat 必须被停掉且删掉孤立 txt。"""
+    api = _make_api()
+    calls = []
+
+    class _SpyCapture:
+        def start(self, serial, path, buffers, level_filter=None,
+                  device_filter=None, header_note=""):
+            calls.append(path)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("[logcat] early\n")
             return True
 
         def stop(self, serial, *a, **kw):
             return True
 
+        def is_running(self, serial):
+            return False
+
+    api.logcat_capture = _SpyCapture()
+    monkeypatch.setattr(api.mf_capture, "start_all",
+                        lambda *a, **kw: (False, "mf boom", {}))
+    res = api.screen_record_start(None, save_dir=str(tmp_path),
+                                  with_logcat=True)
+    assert res.get("ok") is False and res.get("reason") == "mf_start_failed", res
+    assert calls and all(not os.path.exists(p) for p in calls), calls
+    assert api._rec_session == {}
+    api.workers.shutdown(timeout=2.0)
+
+
+def test_screen_record_start_exception_cleans_up_early_logcat(monkeypatch,
+                                                              tmp_path):
+    """start_all 抛异常（_rec_session 尚未建立）时同样要撤销提前拉起的 logcat。"""
+    api = _make_api()
+    calls = []
+
+    class _SpyCapture:
+        def start(self, serial, path, buffers, level_filter=None,
+                  device_filter=None, header_note=""):
+            calls.append(path)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("[logcat] early\n")
+            return True
+
+        def stop(self, serial, *a, **kw):
+            return True
+
+        def is_running(self, serial):
+            return False
+
     api.logcat_capture = _SpyCapture()
 
-    res = api.screen_record_start(None, save_dir=str(tmp_path),
-                                  with_logcat=True, logcat_levels=["D", "I"])
-    assert res.get("ok") is True, res
-    assert calls and calls[-1]["buffers"] == ["main", "system", "crash"], calls
-    assert calls[-1]["df"] == "*:I", "必须用设备端过滤，本机丢行不改 USB 流量"
-    assert calls[-1]["lf"] is None, "旧参数 logcat_levels 不得再把级别过滤带回来"
-    assert "收窄" in calls[-1]["note"], "文件开头要写明这是收窄抓取"
+    def _boom(*a, **kw):
+        raise RuntimeError("native boom")
 
-    # 用户关掉「录制中收窄 logcat」→ 恢复全量口径
-    api.screen_record_stop()
-    calls.clear()
+    monkeypatch.setattr(api.mf_capture, "start_all", _boom)
     res = api.screen_record_start(None, save_dir=str(tmp_path),
-                                  with_logcat=True, logcat_narrow=False)
-    assert res.get("ok") is True, res
-    assert calls[-1]["buffers"] == ["all"] and calls[-1]["lf"] is None, calls
-    assert not (calls[-1]["df"] or "").strip(), "关掉开关后不得再带设备端过滤"
-    assert not calls[-1]["note"], "全量抓取不需要写口径说明"
-    api.screen_record_stop()
+                                  with_logcat=True)
+    assert res.get("ok") is False and res.get("reason") == "start_error", res
+    assert calls and all(not os.path.exists(p) for p in calls), calls
+    assert api._rec_session == {}
     api.workers.shutdown(timeout=2.0)
 
 

@@ -235,8 +235,18 @@ const pane = (doc, key) => doc.querySelector('.tool-pane[data-tool-pane="' + key
     ok(ids.indexOf("rec-logcat") === 0, "「同步录制 logcat」仍是第一个开关");
     ok(ids.indexOf("rec-logcat-narrow") === 1,
        "「录制中收窄 logcat」紧跟「同步录制 logcat」（附属于它）");
-    ok(doc.getElementById("rec-logcat-narrow").checked === true,
-       "收窄默认开启（与 core/prefs.py 的 rec_logcat_narrow 默认值一致）");
+    ok(doc.getElementById("rec-logcat-narrow").checked === false,
+       "收窄默认关闭（与 core/prefs.py 的 rec_logcat_narrow 默认值一致，保证日志完整）");
+    const warn = doc.getElementById("rec-narrow-warn");
+    ok(!!warn && warn.textContent.includes("V / D") &&
+       warn.textContent.includes("events / radio / kernel") &&
+       warn.textContent.includes("无法补回"),
+       "收窄开关下方常驻醒目风险说明，明确列出会丢哪些日志且不可补回");
+    ok((doc.getElementById("rec-logcat-narrow").label ||
+        doc.querySelector("label[for=rec-logcat-narrow]") ||
+        doc.getElementById("rec-logcat-narrow").closest("label")
+       ).textContent.includes("会导致日志缺失"),
+       "收窄开关标签本身也标出会导致日志缺失");
   }
 
   clearTimeout(watchdog);

@@ -35,12 +35,12 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 110（编号口径：第 1–110 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-23 |
-| 累计修复缺陷 | 85 项 = 第 1–92 轮 74 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18 + 第 74 轮安全复审 14 项 + 第 77–92 轮 27 项）+ 第 102 轮 4 项 + 第 103 轮 2 项 + 第 104 轮 1 项 + 第 105 轮 4 项 + 第 106 轮 1 项 + 第 107 轮 1 项 + 第 108 轮 1 项 + 第 109 轮 1 项 + 第 110 轮 1 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-23 |
+| 累计审查轮次 | 111（编号口径：第 1–111 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-25 |
+| 累计修复缺陷 | 86 项 = 第 1–92 轮 74 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18 + 第 74 轮安全复审 14 项 + 第 77–92 轮 27 项）+ 第 102 轮 4 项 + 第 103 轮 2 项 + 第 104 轮 1 项 + 第 105 轮 4 项 + 第 106 轮 1 项 + 第 107 轮 1 项 + 第 108 轮 1 项 + 第 109 轮 1 项 + 第 110 轮 1 项 + 第 111 轮 1 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-25 |
 | 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`、`999449b`、`bc6a115`、`90778a6`、`0dfbfc9`、`00752a6`、`c8d7282`、`a86c1d7`（详见 git log；其中 `e3cc5ce`/`a5aed26` 为 CI 自动发版提交） | 2026-12-18 |
 | 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已逐文件覆盖**；第6/7轮新增性能维度） | — |
 | 待审查 / 部分审查模块 | 无 | — |
-| 最近一次全量测试 | Python `2344 passed / 1 skipped`（第110轮改音频时钟直驱，10 项算法回归）；前端 135 个文件、0 失败 | 2026-12-25 |
+| 最近一次全量测试 | Python `2346 passed / 1 skipped`（第111轮默认全量 logcat + 开头覆盖 + 启动失败撤销回归）；前端 135 个文件、0 失败 | 2026-12-25 |
 | 最近一次静态检查 | `pyflakes build.py tests/test_build.py tests/test_ci_native_gate.py` 全绿；`ruff check build.py tests/test_ci_native_gate.py` 全绿、新增测试代码全绿（`tests/test_build.py` 23 处 UP031 为基线遗留，本轮未扩大改动范围）；build/release 两份 YAML 已更新并通过 CI 闸门测试 | 2026-12-21 |
 | CI 状态 | ✅ 无遗留异常：第89轮「启动器换成 C 原生程序」——提交 `dfabf77` 的 build run `617` 首次失败（Windows job「编译原生启动器（MSVC x64）」链接缺 4 个符号：`S_ISREG`/`S_ISDIR`、MSVC 用 `_getpid`、`/SUBSYSTEM:WINDOWS` 需 WinMain 入口、中文弹窗需 MessageBoxW——gcc 环境测不出）；修复提交 `30a541a` 补齐 MSVC 兼容性后，build run `618` 全绿——「测试（Python 3.11 + 前端 jsdom）」「打包（Windows x64）」两个 job 均 success、无失败步骤。此前 `f7b3bc4`→run `616`/release `123`、`27642fc`→run `615`、`1b2f56a`→run `614` 全绿。本行随文档提交单独记录，其触发的 run 不再回溯登记（代码未变）。历史失败 run 中：`49980735759`(release) 为 `test_auto_report_once_per_run` 竞态已修复；`49970265691` 为历史前端用例失败当前不复现；`617` 为本轮 MSVC 兼容问题已修复；更早 cancelled 均为 concurrency 取代（非失败） | 2026-12-21 |
 ---
@@ -61,7 +61,7 @@
 | `clipboard.py` | 剪贴板 / 脚本拼接 | 中 | ✅ | 第2轮通读：PowerShell 单引号 doubling、AppleScript 反斜杠/双引号转义、全走 argv；PNG 解码有压缩炸弹上限+尺寸校验前置+filter 还原正确 |
 | `logcat.py` | 日志解析 / 时间 | 中 | ✅ | 第3轮通读：过滤用 `in` 子串匹配非正则（无 ReDoS）、异常判定有便宜预筛、固定正则在 constants |
 | `diag.py` | 诊断包收集写盘 | 中 | ✅ | 第5轮通读：zip 成员名全为固定常量 F_*（无穿越）、`safe_name(serial)`+`unique_path` 防覆盖、finally 清理临时目录；B104 为 `0.0.0.0` 字符串误报 |
-| `prefs.py` | 配置读写 / 反序列化 | 中 | 🔧 | `json.load`，无危险反序列化；第105轮修 `sanitize_prefs` 对 `false`/`0.0` 等零值等价非法类型跳过纠正（改为类型+值严格比较） |
+| `prefs.py` | 配置读写 / 反序列化 | 中 | 🔧 | `json.load`，无危险反序列化；第105轮修 `sanitize_prefs` 对 `false`/`0.0` 等零值等价非法类型跳过纠正（改为类型+值严格比较）；第111轮把 `rec_logcat_narrow` 默认翻转为 `False`（默认全量保证录制日志完整） |
 | `runtime_log.py` | 日志脱敏 | 中 | ✅ | 覆盖 PAT/token/password/Bearer |
 | `apk.py` | APK 安装逻辑 | 中 | ✅ | 第2轮通读：纯参数拼装+输出解析，无 zip 解压/路径操作，成功判定不依赖 returncode；第52轮复审：Failure 正则、独立 Success 行判定、体积格式化无新问题 |
 | `ui_dump.py` | UI XML 解析 | 中 | 🔧 | 第2轮通读：XML 有字节/节点/深度三闸+DOCTYPE 剥离；MD5 指纹改 `usedforsecurity=False` 消除 HIGH 告警。第7轮性能深挖：修复 XPath 同级消歧 O(n²)（PERF-002），400→1600 节点提速 26~63x，输出逐字不变 |
@@ -245,6 +245,12 @@
 |----|------|------|------|----------|
 | AUD-110-01 | 高 | ✅ 已修复（110轮） | `native/adc_mf_sink.cpp`、`native/README.md`、`backend/mf_native.py`、`backend/mf_capture_service.py`、`tests/test_native_sink_guards.py`、`tests/test_native_av_sync_v41.py` | 承接第109轮 v40 真机复测：`record_f44b169a_20261225_155000_p1.mp4` 音频 120.661s、视频仅 848 帧/106.896s，残差仍有 13.9s（较 v39 的 54.3s 大幅收窄但未消除）。逐段分析显示真实帧率 8.7→20.6→3.9fps 宽幅波动，v40 的 `[0.4,6]×名义` 帧长窗口与增益回拉仍无法在非均匀低帧率下收敛。v41 取消名义帧率窗口与增益调参，直接用连续音频时钟 `audio_ref` 驱动视频时间轴（`dur_now = audio_ref - video_ts_hns_`，仅保留 3.33ms 防非正下限与 2s 异常上限），前 5 帧冷启动后一步贴合；纯视频无音轨路径不变。构建指纹 `mf-20261225-audioclock-v41`。新增 10 项数学等价回归（两份真机物证非均匀帧率对照、2~50fps、恒定音频滞后、突发卡顿恢复、源码常量守卫）。 |
 
+### 第111轮 录制日志完整性与收窄开关默认关闭（AUD-111）
+
+| ID | 级别 | 状态 | 位置 | 问题摘要 |
+|----|------|------|------|----------|
+| AUD-111-01 | 高 | ✅ 已修复（111轮） | `core/prefs.py`、`backend/controllers/record.py`、`frontend/index.html`、`frontend/css/app.css`、`frontend/js/app.js`、`tests/test_backend_controller.py`、`tests/test_backend_record_mf_path.py`、`tests/frontend/tool_cards_layout.test.cjs`、`tests/frontend/settings_persist.test.cjs`、`tests/frontend/logcat_capture_levels.test.cjs` | 用户开发反馈「录制出来的日志缺失」。根因：`rec_logcat_narrow` 默认 `True`，`backend/controllers/record.py` 走设备端 `-b main -b system -b crash` + `*:I`，在设备侧就丢弃 V/D 级别与 events/radio/kernel 缓冲，事后无法补回；此外 logcat 在 native 首帧（真机 8~23s）之后才拉起，录制开头一段也缺日志。修复：① `rec_logcat_narrow` 默认改为 `False`（后端 `logcat_narrow=None` 同步取全量 `-b all` + 全级别），仅在用户显式勾选时才收窄；② 开关旁常驻琥珀色风险说明块 `#rec-narrow-warn` 与开关标签明示「会导致日志缺失」、丢失范围与适用场景；③ logcat 抓取提前至 `mf_capture.start_all` 之前拉起（`-T 1` 只跟流不回放历史），覆盖录制开头；`start_all` 返回失败或直接抛异常时经 `_abort_early_logcat_caps` 停抓取、等落盘并删掉本次孤立 txt；④ 全量/收窄两种口径都在日志文件首行写明，产物可自证。新增 3 项后端 + 3 项前端断言，更新 4 处旧「默认收窄」断言。 |
+
 ---
 
 ## 四、待办清单（下一轮目标）
@@ -309,6 +315,7 @@
 | 2026-12-24 | 108（手动上传完成自动刷新当前文件列表）| 用户反馈「文件区手动选择上传完毕后列表没有自动刷新」。定位后端 `_fire_file_refresh` 裸字符串目录比较遇尾斜杠（`/sdcard/` vs `/sdcard`）直接跳过刷新，且前端 `done` 事件无主动刷新兜底。后端 `file_list` / `_fire_file_refresh` 统一 `_norm_dir` 归一化；前端 `onFileUploadEvent` 的 done 分支新增 `scheduleAutoFileRefresh`（350ms 尾部去抖合并同批多个 done，校验设备与目录一致），保证只要上传完成就取到最新设备文件且不打断用户切走的浏览。全量 Python `2334 passed / 1 skipped`、前端 135 文件 0 失败、pyflakes/ruff 全绿 | 本轮提交 |
 | 2026-12-25 | 109（低帧率录屏快放与音画不同步根治：native v40）| 用户成片物证：音频 85.707s、视频 674 帧/31.384s（帧长恒为 1.4×名义 30fps），实际约 7.9fps 却被 2.7× 快放、音画差 54.3s。根因是 v39 帧长窗口 `[0.7,1.4]×名义` 与回拉上限 `nominal/3` 把低帧率场景锁死；对称地 50fps 会因下限被拉长。v40 放宽至 `[0.4,6]×名义`、步长 `nominal/25`、回拉上限 `nominal`，指纹 `mf-20261225-lowfps-avsync-v40`；新增 7 项算法回归（先复现旧版 31.4s 物证，再验证 v40 收敛到 85.7s，覆盖多帧率与突发卡顿）。全量 Python `2341 passed / 1 skipped`、前端 135 文件 0 失败、pyflakes/ruff 全绿 | 本轮提交 |
 | 2026-12-25 | 110（音频时钟直驱视频时间轴：native v41）| 第109轮 v40 真机复测成片 `record_f44b169a`：音频 120.661s、视频 848 帧/106.896s，残差 13.9s（真实帧率 8.7→20.6→3.9fps 宽幅波动）。v40 的帧长窗口与增益回拉仍无法在非均匀低帧率下收敛；v41 改为直接以连续音频时钟 `audio_ref` 驱动视频时间戳（`dur_now = audio_ref - video_ts_hns_`，保留防非正下限与 2s 异常上限），取消名义帧率天花板，指纹 `mf-20261225-audioclock-v41`；删除 v40 模拟，新增 v41 10 项回归（含两份物证非均匀帧率对照、2~50fps、音频滞后、突发卡顿、源码守卫）。全量 Python `2344 passed / 1 skipped`、前端 135 文件 0 失败、pyflakes/ruff 全绿 | 本轮提交 |
+| 2026-12-25 | 111（录制日志完整性：收窄默认关闭 + 风险说明 + 开头日志覆盖）| 用户开发反馈「录制出来的日志缺失」，确认第 71 轮引入的「录制中收窄 logcat」默认开启会在设备端丢弃 V/D 与 events/radio/kernel 且无法补回，同时 logcat 在 native 首帧之后才拉起导致开头 8~23s 无日志。修复：`rec_logcat_narrow` 与后端 `logcat_narrow=None` 默认均改为全量；开关标签与常驻醒目警示块 `#rec-narrow-warn` 明示缺失范围与适用场景；logcat 提前到 `start_all` 前拉起覆盖录制开头，`start_all` 失败/抛异常时撤销抓取并清理孤立 txt；两种口径都在文件首行写明。全量 Python `2346 passed / 1 skipped`、前端 135 文件 0 失败、pyflakes/ruff 全绿 | 本轮提交 |
 
 > 第 1–55 轮的更新日志已归档到 `docs/archive/AUDIT_CHECKLIST-rounds-01-56.md` §二；
 > 第 56、73、75–93 轮更新日志与第 74–82 轮台账已归档到 `docs/archive/AUDIT_CHECKLIST-rounds-74-93.md`。

@@ -324,14 +324,15 @@ def test_mf_start_exception_cancels_native_resources(monkeypatch, tmp_path):
     api = _api(monkeypatch, tmp_path)
     fake = FakeMFCapture(available=True)
     api.mf_capture = fake
-    # 让 with_logcat 抓取在 start_all 之后抛异常，触发 start 的整体 except
+    # 让 overlay 写入在 start_all 之后抛异常，触发 start 的整体 except
+    # （logcat 抓取现已提前到 start_all 之前，不能再用它当"MF 已启动"的模拟点）
     api._target_serials = lambda serial=None: ["SER1"]
     real_start = api.__class__.screen_record_start.__get__(api)
 
     def boom(*a, **kw):
-        raise RuntimeError("模拟 logcat 启动异常")
+        raise RuntimeError("模拟 overlay 启动异常")
 
-    api.logcat_capture.start = boom
+    api._enable_overlay = boom
     res = real_start(serial="SER1", with_mic=True, with_logcat=True, save_dir=str(tmp_path))
     assert res["ok"] is False and res["reason"] == "start_error"
     assert any(c[0] == "cancel_all" for c in fake.calls), "异常撤销未清理 MF native 会话"

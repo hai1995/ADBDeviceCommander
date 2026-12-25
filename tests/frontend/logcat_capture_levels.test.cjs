@@ -149,8 +149,8 @@ function checkedLevels(doc, containerId) {
     ok(c && c.args[2] === true,
        "勾选电脑麦克风 → 第 3 参 with_mic=true（实际：" +
        (c ? JSON.stringify(c.args[2]) : "-") + "）");
-    ok(c && c.args[9] === true,
-       "收窄开关默认开启 → 第 10 参 logcat_narrow=true（实际：" +
+    ok(c && c.args[9] === false,
+       "收窄开关默认关闭 → 第 10 参 logcat_narrow=false，保证全量日志（实际：" +
        (c ? JSON.stringify(c.args[9]) : "-") + "）");
     ok(doc.getElementById("rec-logcat").disabled === true, "录制中开关被锁定");
     ok(doc.getElementById("rec-logcat-narrow").disabled === true,

@@ -2016,6 +2016,22 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
   transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease;
 }
 .rec-opts .chk:hover { background: var(--surface-2); border-color: var(--line); }
+/* 收窄 logcat 是「以日志完整性换 USB 负载」的可选模式：芯片本身带琥珀色
+   警示边，勾选态更明显；下方常驻说明块把会丢什么、何时才该开讲清楚。 */
+.rec-opts .chk.rec-narrow-opt { color: var(--warn); border-color: var(--warn); }
+.rec-opts .chk.rec-narrow-opt:hover { background: var(--warn-soft); }
+.rec-narrow-warn {
+  color: var(--warn); background: var(--warn-soft);
+  border: 1px solid var(--warn); border-left: 3px solid var(--warn);
+  border-radius: var(--r-sm); padding: 8px 12px;
+  font-size: var(--fs-sm); line-height: 1.65; margin: 0 0 10px;
+}
+.rec-narrow-warn b { font-weight: 600; }
+.rec-narrow-warn code {
+  font-family: var(--font-mono, monospace);
+  padding: 0 3px; border-radius: 3px;
+  background: var(--surface-2);
+}
 /* 工具页滚动区下沉：顶部「保存目录行 + 子 tab 栏」固定，只有子面板内容区滚动。
    用户实测：整页滚动时顶部的子 tab 栏跟着一起滚走，想切到别的工具得先滚回顶部。
    改为 tab 自身不滚（overflow:hidden），#tool-panes 吃满剩余高度并在内部滚动；
