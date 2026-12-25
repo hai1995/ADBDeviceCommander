@@ -178,7 +178,7 @@
 // 直接用它会有台阶）；②在速度校准之外加「绝对位置回拉」：与音频时钟的偏差按
 // ~25 帧吃掉、单帧最多 1/3 名义帧长，相邻 sample 仍严格递增。纯视频（无音轨）
 // 走原累加逻辑，一行未动。
-static const char* const kBuildId = "mf-20261217-avsync-v39";
+static const char* const kBuildId = "mf-20261225-lowfps-avsync-v40";
 
 extern "C" const char* adc_build_id(void) { return kBuildId; }
 
@@ -1315,12 +1315,21 @@ private:
                     if (extra > 0) audio_ref += extra;
                 }
             }
+            // [低帧率根治 v40] 真机物证：85.707s 音频只配到 674 帧/31.384s
+            // 视频（实际约 7.9fps），每帧间隔被钳死在名义 30fps 的 1.4 倍
+            // (46.67ms≈21.4fps)，视频时间轴永远追不上音频时钟，整段被 2.7×
+            // 快放、音画差 54.3s。帧长上限必须允许真实低帧率（这里放到 6×
+            // 名义≈5fps@30fps）；下限对称放宽到 0.4×名义（≈75fps@30fps），
+            // 否则真机 50fps 时真实帧长 20ms < 0.7×名义(23.3ms) 会把时间轴拉长。
+            // 窗口 [0.4, 6]×名义 均为正值且相邻帧严格递增，满足 sink 单调性要求。
+            const LONGLONG dur_min = nominal * 4 / 10;
+            const LONGLONG dur_max = nominal * 6;
             if (video_frame_count_ >= 5 && audio_ref > 0) {
                 // 与视频同时段的音频真实时长(100ns)——已排除前置音频，无抖动标尺
                 LONGLONG observed = audio_ref / video_frame_count_;  // 实测平均帧长
-                if (observed < nominal * 7 / 10) observed = nominal * 7 / 10;
-                if (observed > nominal * 14 / 10) observed = nominal * 14 / 10;
-                LONGLONG step = nominal / 50;
+                if (observed < dur_min) observed = dur_min;
+                if (observed > dur_max) observed = dur_max;
+                LONGLONG step = nominal / 25;
                 LONGLONG delta = observed - video_frame_dur_hns_;
                 if (delta > step) delta = step;
                 if (delta < -step) delta = -step;
@@ -1340,12 +1349,12 @@ private:
                 // 偏差越小修正越轻，回到原位后立即恢复成校准帧长。
                 LONGLONG ahead = video_ts_hns_ - audio_ref;   // 正=时间轴走长了
                 LONGLONG fix = ahead / 25;
-                const LONGLONG fix_lim = nominal / 3;
+                const LONGLONG fix_lim = nominal;   // [v40] 单帧最多改 1×名义帧长
                 if (fix > fix_lim) fix = fix_lim;
                 if (fix < -fix_lim) fix = -fix_lim;
                 dur_now -= fix;
-                if (dur_now < nominal * 7 / 10) dur_now = nominal * 7 / 10;
-                if (dur_now > nominal * 14 / 10) dur_now = nominal * 14 / 10;
+                if (dur_now < dur_min) dur_now = dur_min;
+                if (dur_now > dur_max) dur_now = dur_max;
             }
             rel_ts = video_ts_hns_;
             dur = dur_now;                      // sample duration 同步为实际帧长

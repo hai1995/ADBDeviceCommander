@@ -35,12 +35,12 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 108（编号口径：第 1–108 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-23 |
-| 累计修复缺陷 | 85 项 = 第 1–92 轮 74 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18 + 第 74 轮安全复审 14 项 + 第 77–92 轮 27 项）+ 第 102 轮 4 项 + 第 103 轮 2 项 + 第 104 轮 1 项 + 第 105 轮 4 项 + 第 106 轮 1 项 + 第 107 轮 1 项 + 第 108 轮 1 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-23 |
+| 累计审查轮次 | 109（编号口径：第 1–109 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-23 |
+| 累计修复缺陷 | 85 项 = 第 1–92 轮 74 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18 + 第 74 轮安全复审 14 项 + 第 77–92 轮 27 项）+ 第 102 轮 4 项 + 第 103 轮 2 项 + 第 104 轮 1 项 + 第 105 轮 4 项 + 第 106 轮 1 项 + 第 107 轮 1 项 + 第 108 轮 1 项 + 第 109 轮 1 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-23 |
 | 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`、`999449b`、`bc6a115`、`90778a6`、`0dfbfc9`、`00752a6`、`c8d7282`、`a86c1d7`（详见 git log；其中 `e3cc5ce`/`a5aed26` 为 CI 自动发版提交） | 2026-12-18 |
 | 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已逐文件覆盖**；第6/7轮新增性能维度） | — |
 | 待审查 / 部分审查模块 | 无 | — |
-| 最近一次全量测试 | Python `2334 passed / 1 skipped`（第108轮新增尾斜杠目录刷新 2 项后端回归）；前端 135 个文件、0 失败（第108轮新增上传完成自动刷新 9 项断言） | 2026-12-24 |
+| 最近一次全量测试 | Python `2341 passed / 1 skipped`（第109轮新增低帧率音画同步 7 项回归）；前端 135 个文件、0 失败 | 2026-12-25 |
 | 最近一次静态检查 | `pyflakes build.py tests/test_build.py tests/test_ci_native_gate.py` 全绿；`ruff check build.py tests/test_ci_native_gate.py` 全绿、新增测试代码全绿（`tests/test_build.py` 23 处 UP031 为基线遗留，本轮未扩大改动范围）；build/release 两份 YAML 已更新并通过 CI 闸门测试 | 2026-12-21 |
 | CI 状态 | ✅ 无遗留异常：第89轮「启动器换成 C 原生程序」——提交 `dfabf77` 的 build run `617` 首次失败（Windows job「编译原生启动器（MSVC x64）」链接缺 4 个符号：`S_ISREG`/`S_ISDIR`、MSVC 用 `_getpid`、`/SUBSYSTEM:WINDOWS` 需 WinMain 入口、中文弹窗需 MessageBoxW——gcc 环境测不出）；修复提交 `30a541a` 补齐 MSVC 兼容性后，build run `618` 全绿——「测试（Python 3.11 + 前端 jsdom）」「打包（Windows x64）」两个 job 均 success、无失败步骤。此前 `f7b3bc4`→run `616`/release `123`、`27642fc`→run `615`、`1b2f56a`→run `614` 全绿。本行随文档提交单独记录，其触发的 run 不再回溯登记（代码未变）。历史失败 run 中：`49980735759`(release) 为 `test_auto_report_once_per_run` 竞态已修复；`49970265691` 为历史前端用例失败当前不复现；`617` 为本轮 MSVC 兼容问题已修复；更早 cancelled 均为 concurrency 取代（非失败） | 2026-12-21 |
 ---
@@ -105,7 +105,7 @@
 |------|------|------|------|-------------|
 | `main.py` | 启动入口 | 中 | ✅ | 第4轮通读：崩溃日志 `_prune_crash_logs` 内部目录+前缀过滤、删除全程 `contextlib.suppress` 静默兜底；启动预检在窗口创建前 |
 | `build.py` / `tools/*.py` | 构建 / 打包 / 推送 | 中 | 🔧 | 第4轮通读：push_github.py 令牌打码链路完整（明文/base64/URL 凭据/chmod 600）；package.py 有自收录防护；bump_version/check_native_dll 为本地工具无不可信输入。发现并清理本地 remote URL 明文 token（AUDIT-003）|
-| `native/*.cpp` / `*.h` | C++ 原生 sink | 高 | ✅ | 第3轮审查内存边界：convert_to_pcm16 索引 n*src_ch 内、memcpy 长度由分配保证、Lock 失败丢弃、无溢出 |
+| `native/*.cpp` / `*.h` | C++ 原生 sink | 高 | 🔧 | 第3轮审查内存边界：convert_to_pcm16 索引 n*src_ch 内、memcpy 长度由分配保证、Lock 失败丢弃、无溢出；第109轮 v40 放宽帧长窗口 [0.4,6]×名义，修真机低帧率视频被快放/音画不同步|
 | `frontend/js/app.js` | 前端主逻辑 | 高 | 🔧 | innerHTML 均走 `escHtml`/`textContent`；第105轮修 `_loadCmdHistory` 未过滤非字符串元素导致 Tab 补全抛 TypeError（补全整个失效）；第107轮全局拖拽默认行为拦截、上传串行队列与 1MB 分片；第108轮上传 done 后去抖自动刷新当前目录|
 | `frontend/index.html` / `app.css` | 页面 / 样式 | 低 | 🔧 | 静态资源，低危；第104轮修 `.about` 滚动容器左内边距为 0 导致标题旋转菱形左尖角被裁（用户反馈） |
 
@@ -233,6 +233,12 @@
 |----|------|------|------|----------|
 | AUD-108-01 | 中 | ✅ 已修复（108轮） | `frontend/js/app.js`、`backend/controllers/file.py`、`tests/frontend/file_upload_auto_refresh.test.cjs`、`tests/test_backend_controller.py` | 用户反馈「文件区手动选择上传完毕后列表不自动刷新」。两处断点：① 后端 `file_list` 原样存 `_file_dir`，`_fire_file_refresh` 用裸字符串与去尾斜杠的 `_parent_dir(remote)` 比较，当前目录带尾斜杠（如 `/sdcard/`）时合并刷新被整笔跳过；② 前端收到 `file_upload` 的 `done` 事件后完全依赖后端 0.4s 定时器，ADB 重启窗口/目录竞态下刷新会静默丢失。修复：后端统一用 `_norm_dir` 归一化目录；前端 `done` 后补一次 350ms 尾部去抖 `file_list(当前设备, 当前路径)`，同批多文件合并为一次，仅当上传目录仍是当前浏览目录且设备未切换时刷新。新增 9 项前端 + 2 项后端回归。 |
 
+### 第109轮 低帧率录屏快放与音画不同步（AUD-109）
+
+| ID | 级别 | 状态 | 位置 | 问题摘要 |
+|----|------|------|------|----------|
+| AUD-109-01 | 高 | ✅ 已修复（109轮） | `native/adc_mf_sink.cpp`、`native/README.md`、`backend/mf_native.py`、`backend/mf_capture_service.py`、`tests/test_native_sink_guards.py`、`tests/test_native_av_sync_v40.py` | 用户上传成片 `record_141B333558334316_20261225_110128_p1.mp4`：音频 85.707s、视频仅 674 帧/31.384s（帧间隔恒为 46.667ms = 1.4×名义 30fps），实际送帧约 7.9fps，整段被 2.7× 快放、音画差 54.3s，开头帧感尤快。根因：v39 帧长钳制窗口 `[0.7,1.4]×名义` 与位置回拉上限 `nominal/3` 均绑定名义帧率，真机帧率低于 21.4fps 时时间轴被硬天花板锁死，永远追不上音频时钟；对称地，真机 50fps 时 20ms 帧长低于 0.7×名义(23.3ms) 会把时间轴拉长。v40 将帧长窗口放宽到 `[0.4,6]×名义`（覆盖 5~75fps）、步长放宽到 `nominal/25`、回拉上限放宽到 `nominal`，构建指纹升为 `mf-20261225-lowfps-avsync-v40`。新增 7 项数学等价回归（含旧版物证复现、7.9fps/30fps/50fps/7.5fps、突发卡顿恢复、源码常量守卫）。 |
+
 ---
 
 ## 四、待办清单（下一轮目标）
@@ -295,6 +301,7 @@
 | 2026-12-23 | 106（相对超时统一改用单调时钟，防 NTP 校时死等/提前放弃）| 承接第49轮「设备轮询改 monotonic」未覆盖的剩余相对超时路径：命令间 delay、更新检查 12h 等待、设备重启等待、Logcat 重连与消费滑窗、窗口关闭 worker 收尾、原生主题等待仍用墙钟 `time.time()` 计算差值；NTP 回拨会死等（命令卡住 / 关闭挂起 / Logcat 永不超时 / 滑窗永不重置致日志被永久节流），前跳会让等待提前结束（delay 被跳过 / 更新满速空转打更新源触发限流）。统一切换到 `time.monotonic()`，保留事件时间戳等必须墙钟的语义；新增 5 项墙钟跳变回归（只在被测模块替换 time 引用，不扰动全局时钟）。全量 Python `2332 passed / 1 skipped`、前端 133 文件 0 失败、pyflakes/ruff 全绿 | 本轮提交 |
 | 2026-12-24 | 107（批量拖拽上传卡死根治：全局拖拽防护 / 串行上传队列 / 1MB 分片）| 承接用户反馈与 `runtime-2026-12-24.log`：日志无分片桥接记录，定位前端拖放阶段三处卡死根因（窗口层未拦截 WebView2 原生拖放、批量文件无并发上限、O(N²) DOM 全量重建）。新增 window 层 dragover/drop 兜底与落点提示、上传串行队列与「排队中」状态、批量单次渲染、分片 1MB；120 文件 drop 同步耗时 1069ms→60ms、并发峰值 1。全量 Python `2332 passed / 1 skipped`、前端 134 文件 0 失败、pyflakes/ruff 全绿 | 本轮提交 |
 | 2026-12-24 | 108（手动上传完成自动刷新当前文件列表）| 用户反馈「文件区手动选择上传完毕后列表没有自动刷新」。定位后端 `_fire_file_refresh` 裸字符串目录比较遇尾斜杠（`/sdcard/` vs `/sdcard`）直接跳过刷新，且前端 `done` 事件无主动刷新兜底。后端 `file_list` / `_fire_file_refresh` 统一 `_norm_dir` 归一化；前端 `onFileUploadEvent` 的 done 分支新增 `scheduleAutoFileRefresh`（350ms 尾部去抖合并同批多个 done，校验设备与目录一致），保证只要上传完成就取到最新设备文件且不打断用户切走的浏览。全量 Python `2334 passed / 1 skipped`、前端 135 文件 0 失败、pyflakes/ruff 全绿 | 本轮提交 |
+| 2026-12-25 | 109（低帧率录屏快放与音画不同步根治：native v40）| 用户成片物证：音频 85.707s、视频 674 帧/31.384s（帧长恒为 1.4×名义 30fps），实际约 7.9fps 却被 2.7× 快放、音画差 54.3s。根因是 v39 帧长窗口 `[0.7,1.4]×名义` 与回拉上限 `nominal/3` 把低帧率场景锁死；对称地 50fps 会因下限被拉长。v40 放宽至 `[0.4,6]×名义`、步长 `nominal/25`、回拉上限 `nominal`，指纹 `mf-20261225-lowfps-avsync-v40`；新增 7 项算法回归（先复现旧版 31.4s 物证，再验证 v40 收敛到 85.7s，覆盖多帧率与突发卡顿）。全量 Python `2341 passed / 1 skipped`、前端 135 文件 0 失败、pyflakes/ruff 全绿 | 本轮提交 |
 
 > 第 1–55 轮的更新日志已归档到 `docs/archive/AUDIT_CHECKLIST-rounds-01-56.md` §二；
 > 第 56、73、75–93 轮更新日志与第 74–82 轮台账已归档到 `docs/archive/AUDIT_CHECKLIST-rounds-74-93.md`。
