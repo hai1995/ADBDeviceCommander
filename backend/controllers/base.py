@@ -32,6 +32,7 @@ from backend.controller import (
     save_click_deltas,
     tmpfiles,
 )
+from backend.upload_http import UploadHTTPServer
 from core import runtime_log as _rlog
 
 # 状态栏错误自动落日志的节流表：同一句错误 2 秒内只记一次。命令逐行刷
@@ -106,6 +107,10 @@ class WebApiBase:
         self._mirror_pipes = {}                 # serial -> PipeMirror
         self._mirror_snaps = {}                 # serial -> SnapMirror
         self._frame_server = FrameServer()
+        # 拖拽上传的本机回环二进制通道：惰性启动（首次取 endpoint 时才绑端口），
+        # 与 frame_server 一样只监听 127.0.0.1 随机端口，禁用于外网。
+        self._upload_http = UploadHTTPServer(
+            lambda *a, **kw: self._accept_upload_part(*a, **kw))
         # 「正在启动中」的设备：_start_one_mirror 是同步的（要等首帧，最长
         # FIRST_DATA_TIMEOUT=6s），这段时间设备还没登记进上面两张表。不占位
         # 的话，连点两次「投屏」会各走一遍启动流程（scrcpy 那边已修过同一个
@@ -556,6 +561,8 @@ class WebApiBase:
             with contextlib.suppress(Exception):
                 s.kill()
         # 工具类后台任务一并收尾
+        with contextlib.suppress(Exception):
+            self._upload_http.stop()
         with contextlib.suppress(Exception):
             self.logcat_monitor.stop_all()
         with contextlib.suppress(Exception):

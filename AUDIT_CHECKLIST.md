@@ -35,12 +35,12 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 112（编号口径：第 1–112 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-25 |
-| 累计修复缺陷 | 86 项 = 第 1–92 轮 74 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18 + 第 74 轮安全复审 14 项 + 第 77–92 轮 27 项）+ 第 102 轮 4 项 + 第 103 轮 2 项 + 第 104 轮 1 项 + 第 105 轮 4 项 + 第 106 轮 1 项 + 第 107 轮 1 项 + 第 108 轮 1 项 + 第 109 轮 1 项 + 第 110 轮 1 项 + 第 111 轮 1 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-25 |
+| 累计审查轮次 | 113（编号口径：第 1–113 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-28 |
+| 累计修复缺陷 | 87 项 = 第 1–92 轮 74 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18 + 第 74 轮安全复审 14 项 + 第 77–92 轮 27 项）+ 第 102 轮 4 项 + 第 103 轮 2 项 + 第 104 轮 1 项 + 第 105 轮 4 项 + 第 106 轮 1 项 + 第 107 轮 1 项 + 第 108 轮 1 项 + 第 109 轮 1 项 + 第 110 轮 1 项 + 第 111 轮 1 项 + 第 113 轮 1 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-28 |
 | 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`、`999449b`、`bc6a115`、`90778a6`、`0dfbfc9`、`00752a6`、`c8d7282`、`a86c1d7`（详见 git log；其中 `e3cc5ce`/`a5aed26` 为 CI 自动发版提交） | 2026-12-18 |
 | 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已逐文件覆盖**；第6/7轮新增性能维度） | — |
 | 待审查 / 部分审查模块 | 无 | — |
-| 最近一次全量测试 | Python `2346 passed / 1 skipped`（第111轮默认全量 logcat + 开头覆盖 + 启动失败撤销回归）；前端 135 个文件、0 失败（第112轮新增侧栏快捷操作 9 项断言） | 2026-12-25 |
+| 最近一次全量测试 | Python `2349 passed / 1 skipped`（第113轮本机回环二进制上传通道 3 项后端回归）；前端 136 个文件、0 失败（新增二进制通道 14 项断言） | 2026-12-28 |
 | 最近一次静态检查 | `pyflakes build.py tests/test_build.py tests/test_ci_native_gate.py` 全绿；`ruff check build.py tests/test_ci_native_gate.py` 全绿、新增测试代码全绿（`tests/test_build.py` 23 处 UP031 为基线遗留，本轮未扩大改动范围）；build/release 两份 YAML 已更新并通过 CI 闸门测试 | 2026-12-21 |
 | CI 状态 | ✅ 无遗留异常：第89轮「启动器换成 C 原生程序」——提交 `dfabf77` 的 build run `617` 首次失败（Windows job「编译原生启动器（MSVC x64）」链接缺 4 个符号：`S_ISREG`/`S_ISDIR`、MSVC 用 `_getpid`、`/SUBSYSTEM:WINDOWS` 需 WinMain 入口、中文弹窗需 MessageBoxW——gcc 环境测不出）；修复提交 `30a541a` 补齐 MSVC 兼容性后，build run `618` 全绿——「测试（Python 3.11 + 前端 jsdom）」「打包（Windows x64）」两个 job 均 success、无失败步骤。此前 `f7b3bc4`→run `616`/release `123`、`27642fc`→run `615`、`1b2f56a`→run `614` 全绿。本行随文档提交单独记录，其触发的 run 不再回溯登记（代码未变）。历史失败 run 中：`49980735759`(release) 为 `test_auto_report_once_per_run` 竞态已修复；`49970265691` 为历史前端用例失败当前不复现；`617` 为本轮 MSVC 兼容问题已修复；更早 cancelled 均为 concurrency 取代（非失败） | 2026-12-21 |
 ---
@@ -257,6 +257,12 @@
 |----|------|------|------|----------|
 | UX-112-01 | 低 | ✅ 已优化（112轮） | `frontend/index.html`、`frontend/js/app.js`、`tests/frontend/side_overview.test.cjs` | 交互增强（非缺陷）：单设备侧栏「快捷操作」原有 6 项（截图/录屏/文件/Logcat/设备信息/无线调试），补上「投屏」与「重启设备」两项。投屏复用 `toolScrcpy.click()`（切到工具→投屏子 tab 并直接拉起 scrcpy，未装 scrcpy 时页面仍提供备用投屏）；重启设备为高危操作，走应用内 `askConfirm` 二次确认（含设备型号/序列号、离线提示与录屏续录说明，danger 样式），确认后才经 `run_custom("adb reboot")` 下发，单设备侧栏只在 1 台设备时显示且按钮要求在线+勾选，故不会误触多台。新增 `power` 电源图标；新增 9 项前端断言（含取消不下发、确认后下发）。 |
 
+### 第113轮 拖拽上传提速：本机回环二进制通道（PERF-113）
+
+| ID | 级别 | 状态 | 位置 | 问题摘要 |
+|----|------|------|------|----------|
+| PERF-113-01 | 中 | ✅ 已修复（113轮） | `backend/upload_http.py`、`backend/controllers/base.py`、`backend/controllers/file.py`、`frontend/js/app.js`、`tests/test_upload_http.py`、`tests/frontend/file_upload_binary_channel.test.cjs` | 用户反馈「当下的版本 文件拖动上传 还是会比较慢」。根因：第 107 轮把分片降到 1MB 只解决了批量并发卡死，但浏览器拖放只给 File 对象，字节仍须 base64 后经 pywebview JSON 桥进 Python —— 实测 140MB 文件仅过桥就 54.5s（~3.5MB/s）+ 33% 膨胀，缩小分片并未减少过桥总字节；且每个进度事件都全量重建队列 DOM。修复：新增 `UploadHTTPServer`（仿照 `FrameServer` 只绑 127.0.0.1 随机端口 + 随机 token + 回环/预检校验，单请求上限 8MB），前端 `api.file_upload_endpoint()` 取地址后用 `fetch(Blob)` 直送原始二进制分片（2MB/片），完全绕开 base64 与 JS 桥；后端抽出 `_accept_upload_part` 与既有 `file_upload_chunk` 共用同一套落盘、adb push、进度、取消与目录刷新链路；fetch 被拦下时整任务从第 0 片回退 1MB base64 通道，不混拼分片边界；进度百分比更新合并到下一轮渲染，状态切换仍即时同步。关闭窗口时收掉 HTTP 服务。新增 3 项后端 + 14 项前端回归，串行闸门仍为 1。 |
+
 ---
 
 ## 四、待办清单（下一轮目标）
@@ -323,6 +329,7 @@
 | 2026-12-25 | 110（音频时钟直驱视频时间轴：native v41）| 第109轮 v40 真机复测成片 `record_f44b169a`：音频 120.661s、视频 848 帧/106.896s，残差 13.9s（真实帧率 8.7→20.6→3.9fps 宽幅波动）。v40 的帧长窗口与增益回拉仍无法在非均匀低帧率下收敛；v41 改为直接以连续音频时钟 `audio_ref` 驱动视频时间戳（`dur_now = audio_ref - video_ts_hns_`，保留防非正下限与 2s 异常上限），取消名义帧率天花板，指纹 `mf-20261225-audioclock-v41`；删除 v40 模拟，新增 v41 10 项回归（含两份物证非均匀帧率对照、2~50fps、音频滞后、突发卡顿、源码守卫）。全量 Python `2344 passed / 1 skipped`、前端 135 文件 0 失败、pyflakes/ruff 全绿 | 本轮提交 |
 | 2026-12-25 | 111（录制日志完整性：收窄默认关闭 + 风险说明 + 开头日志覆盖）| 用户开发反馈「录制出来的日志缺失」，确认第 71 轮引入的「录制中收窄 logcat」默认开启会在设备端丢弃 V/D 与 events/radio/kernel 且无法补回，同时 logcat 在 native 首帧之后才拉起导致开头 8~23s 无日志。修复：`rec_logcat_narrow` 与后端 `logcat_narrow=None` 默认均改为全量；开关标签与常驻醒目警示块 `#rec-narrow-warn` 明示缺失范围与适用场景；logcat 提前到 `start_all` 前拉起覆盖录制开头，`start_all` 失败/抛异常时撤销抓取并清理孤立 txt；两种口径都在文件首行写明。全量 Python `2346 passed / 1 skipped`、前端 135 文件 0 失败、pyflakes/ruff 全绿 | 本轮提交 |
 | 2026-12-25 | 112（单设备快捷操作新增「投屏」「重启设备」）| 按用户反馈在 `#side-ov-btns` 补两项：投屏切到工具→投屏页并直接拉起 scrcpy（复用 `toolScrcpy.click()`，未装 scrcpy 可用备用投屏）；重启设备经应用内二次确认弹窗（danger 配色、写明设备与 `adb reboot`、离线/录屏续录提示）后才下发 `run_custom("adb reboot")`，避免误触。新增 `power` 电源图标与 9 项前端回归。静态检查全绿，前端 135 文件 0 失败 | 本轮提交 |
+| 2026-12-28 | 113（拖拽上传提速：本机回环二进制通道，绕开 base64 + JSON 桥）| 用户反馈「当下的版本 文件拖动上传 还是会比较慢」。定位第 107 轮 1MB 分片只压低并发峰值，未减少过桥总字节（140MB 走 base64 JSON 桥实测 54.5s、膨胀 1/3）。新增 `backend/upload_http.py` 的 `UploadHTTPServer`（127.0.0.1 随机端口、随机 token、回环校验、CORS 预检、8MB 单请求上限、关闭时收尾）；`WebApi.file_upload_endpoint()` 暴露地址，`_accept_upload_part` 抽出供二进制与 base64 两通道共用；前端 `submitUpload` 优先 `fetch(Blob)` 直送 2MB 二进制分片，策略拦下时整任务从第 0 片回退 1MB base64 通道；高频进度百分比合并渲染、状态切换即时同步。新增 3 项后端 + 14 项前端回归，全量 Python `2349 passed / 1 skipped`、前端 136 文件 0 失败、pyflakes/ruff 全绿 | 本轮提交 |
 
 > 第 1–55 轮的更新日志已归档到 `docs/archive/AUDIT_CHECKLIST-rounds-01-56.md` §二；
 > 第 56、73、75–93 轮更新日志与第 74–82 轮台账已归档到 `docs/archive/AUDIT_CHECKLIST-rounds-74-93.md`。

@@ -606,15 +606,37 @@ class FileMixin:
         return os.path.join(tempfile.gettempdir(),
                             f"adc_up_{tag}_{digest}.part")
 
+    def file_upload_endpoint(self):
+        """返回本机回环二进制上传通道的地址与一次性 token。
+
+        前端拿到后优先用 `fetch(url + "/upload?token=...", {body: Blob})` 直送
+        原始字节，彻底绕开 base64 + pywebview JSON 桥（实测 140MB 文件光过桥就
+        54.5 秒）；服务未就绪时返回空 url，前端自动回退到 file_upload_chunk。
+        """
+        self._upload_http.start()
+        return self._upload_http.endpoint()
+
     def file_upload_chunk(self, serial, name, remote, task_id, index, total, b64):
-        """浏览器上传通道的分片版：按 4MB 左右切片，逐片过桥。
+        """浏览器 base64 分片上传（回退通道）：解码后交给 _accept_upload_part。
 
         现场日志：140MB 的 APK 走一次 `file_upload_data`，递给后端的是 1.9 亿
         字符的 base64，这次调用耗时 54.5 秒；期间 WebView 的 JS 线程被序列化
         独占 —— 用户点顶部 tab 毫无反应（「上传文件期间点 tab 界面卡死」），
         前端 15s 的 callApi 超时也被踩爆，队列里留下一条假失败。
-        分片后每片只几 MB，过桥是毫秒级；分片先追加进 %TEMP% 的中转文件，
-        最后一片到齐才启动 push（复用「上传」按钮的路径直传，字节不再过桥）。
+        现在优先走 _upload_http 的二进制通道；本方法保留给禁用 fetch / 服务不可
+        用时的回退，两条通道共用同一套中转文件与 push 逻辑。
+        """
+        if self.state.shutting_down:
+            return {"ok": False, "reason": "shutting_down"}
+        try:
+            data = base64.b64decode(b64 or "", validate=True)
+        except Exception as e:  # noqa: BLE001  有意把解码错误转成用户可见的失败原因
+            return {"ok": False, "reason": f"分片解码失败：{e}", "task_id": task_id}
+        return self._accept_upload_part(
+            serial, name, remote, task_id, index, total, data)
+
+    def _accept_upload_part(self, serial, name, remote, task_id, index, total, data):
+        """二进制 / base64 两条上传通道共用的分片落盘与收尾逻辑。
 
         返回值只表示「这一片收到了」：中间片 `next=index+1`，最后一片
         `done=True`。真正的传输结果仍由 file_upload 事件（uploading → done/
@@ -646,12 +668,6 @@ class FileMixin:
             with contextlib.suppress(Exception):
                 os.remove(long_path(part))
             return {"ok": False, "reason": "cancelled", "task_id": tid}
-        try:
-            data = base64.b64decode(b64 or "", validate=True)
-        except Exception as e:  # noqa: BLE001  有意把解码错误转成用户可见的失败原因
-            with contextlib.suppress(Exception):
-                os.remove(long_path(part))
-            return {"ok": False, "reason": f"分片解码失败：{e}", "task_id": tid}
         try:
             # idx == 0 时截断重建：失败后重试用的是同一个 task_id，追加写会把上一轮的
             # 半成品接在新内容前面，最终推上去的是一个「两段拼接」的文件。

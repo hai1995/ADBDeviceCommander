@@ -9232,9 +9232,26 @@
     if (els.filePath) els.filePath.readOnly = busy;
   }
 
+  /* 进度回调合并渲染：adb push 每秒可推数十个百分比事件，批量拖入上百文件时
+     若每次都全量重建整个队列 DOM，主线程会被反复的 createElement / 布局占满。
+     把同一帧内的多次状态更新合并成一次 renderUploadQueue，视觉无差异、CPU 大降。 */
+  let uploadRenderQueued = false;
+  function scheduleUploadQueueRender() {
+    if (uploadRenderQueued) return;
+    uploadRenderQueued = true;
+    // 用宏任务而非 requestAnimationFrame：jsdom 在 window.close() 后仍会跑残留的
+    // rAF 回调并访问已销毁的 document，导致测试进程崩溃；setTimeout 同样能合并
+    // 同一轮内的多次进度更新，且在回调里校验 DOM 仍挂着即可安全跳过。
+    setTimeout(() => {
+      uploadRenderQueued = false;
+      if (els.uploadQueue && els.uploadQueue.ownerDocument) renderUploadQueue();
+    }, 0);
+  }
+
   function setUploadTask(id, patch) {
     const t = uploadTasks[id];
     if (!t) return;
+    const statusChanged = !!(patch && patch.status && patch.status !== t.status);
     Object.assign(t, patch);
     const inFlight = (t.status === "reading" || t.status === "uploading"
       || t.status === "downloading");
@@ -9242,7 +9259,10 @@
     // 每次有新进度就重置"多久没动静"的计时；收尾时清掉。
     if (t.status === "uploading" || t.status === "downloading") touchUploadStale(id);
     else clearUploadStale(t);
-    renderUploadQueue();
+    // 状态切换（排队→读取中→传输中→完成）立即刷新；高频百分比更新合并到下一轮，
+    // 既保住既有同步状态约定，也避免 adb 每报一个百分点就全量重建队列 DOM。
+    if (statusChanged) renderUploadQueue();
+    else scheduleUploadQueueRender();
   }
 
   /* push 阶段 adb 不一定打印百分比（部分 platform-tools 版本只在结束时给一句
@@ -9391,6 +9411,64 @@
     });
   }
 
+  /* 本机回环二进制通道：前端把 File.slice() 得到的 Blob 直接 POST 到后端的
+     127.0.0.1 随机端口，不经过 base64 与 pywebview JSON 桥。回环带宽是 JSON 桥的
+     几十倍，且完全不占 WebView2 的 JS/桥线程；后端落盘与 adb push 仍与 base64
+     通道共用同一套逻辑（_accept_upload_part）。 */
+  const UPLOAD_BINARY_CHUNK_SIZE = 2 * 1024 * 1024;
+  let uploadEndpointCache = null;
+  let uploadEndpointPromise = null;
+  function ensureUploadEndpoint() {
+    if (uploadEndpointCache && uploadEndpointCache.url && uploadEndpointCache.token) {
+      return Promise.resolve(uploadEndpointCache);
+    }
+    if (!uploadEndpointPromise) {
+      const a = liveApi();
+      uploadEndpointPromise = (a && typeof a.file_upload_endpoint === "function"
+        ? callApi(a.file_upload_endpoint(), 0) : Promise.resolve(null))
+        .then((ep) => {
+          uploadEndpointCache = (ep && ep.url && ep.token) ? ep : null;
+          return uploadEndpointCache;
+        })
+        .catch(() => {
+          uploadEndpointCache = null;
+          uploadEndpointPromise = null;   // 允许下次上传重试，不永久锁死回退态
+          return null;
+        });
+    }
+    return uploadEndpointPromise;
+  }
+
+  /* 送一片二进制；返回 null 表示通道不可用（须整任务回退到 base64 通道），
+     返回对象则与 file_upload_chunk 的契约一致（next / done / ok=false）。 */
+  async function sendBinaryChunk(task, serial, remote, index, total, ep) {
+    if (typeof fetch !== "function" || !ep || !ep.url || !task.file) return null;
+    const blob = task.file.slice(index * UPLOAD_BINARY_CHUNK_SIZE,
+                                 (index + 1) * UPLOAD_BINARY_CHUNK_SIZE);
+    const res = await fetch(ep.url + "/upload?token=" + encodeURIComponent(ep.token), {
+      method: "POST",
+      mode: "cors",
+      cache: "no-store",
+      headers: {
+        "X-ADC-Serial": serial,
+        "X-ADC-Name": task.name,
+        "X-ADC-Remote": remote,
+        "X-ADC-Task": task.id,
+        "X-ADC-Index": String(index),
+        "X-ADC-Total": String(total),
+      },
+      body: blob,
+    });
+    let payload = null;
+    try { payload = await res.json(); } catch (_) {}
+    if (!res.ok) {
+      // 服务明确拒收（token/体积/序号问题）：按后端给出的原因失败，不盲目回退
+      // 重写同一个 part 文件（否则追加写会把同一片写两遍）。
+      return payload || { ok: false, reason: "HTTP " + res.status };
+    }
+    return payload || { ok: false, reason: "上传响应为空" };
+  }
+
   /* 真正把一个已缓存的 File 提交上去。首次上传与「重试」共用这一条路径，
      保证两者的进度/事件行为完全一致。 */
   async function submitUpload(task) {
@@ -9407,34 +9485,63 @@
       // 目标设备与目录在提交这一刻快照：分片读取是异步的，读完时用户可能已切设备/目录。
       const remote = (dir.replace(/\/$/, "") + "/" + task.name);
       const size = (task.file && task.file.size) || task.size || 0;
-      const total = Math.max(1, Math.ceil(size / UPLOAD_CHUNK_SIZE));
+      // 先同步置「读取中」：取回环端点是一次 await，放到它之后会让批量提交后的
+      // 首帧仍显示「排队中」，与既有队列状态约定不符。
       setUploadTask(task.id, {
         status: "reading", percent: 0, serial, dir, remote, error: "", chunked: true,
       });
+      const ep = await ensureUploadEndpoint();
+      // 两条通道的分片边界不同，切换时必须从第 0 片重来（idx=0 会截断重建 part），
+      // 绝不能把两种切法混进同一个中转文件。
+      let binary = !!(ep && typeof fetch === "function");
+      let chunkSize = binary ? UPLOAD_BINARY_CHUNK_SIZE : UPLOAD_CHUNK_SIZE;
+      let total = Math.max(1, Math.ceil(size / chunkSize));
+      let fallbackUsed = false;
       for (let i = 0; i < total; i += 1) {
         // 用户已经点了取消：不再继续送分片（后端也已记下取消标记）。
         if (uploadTasks[task.id] && uploadTasks[task.id].status === "cancelled") return;
-        let b64 = "";
-        try {
-          b64 = await readChunkBase64(task.file, i * UPLOAD_CHUNK_SIZE,
-                                      (i + 1) * UPLOAD_CHUNK_SIZE);
-        } catch (e) {
-          const why = (e && e.message) || String(e);
-          failUpload(task.id, why, "⚠ 无法读取 " + task.name + "：" + why);
-          return;
-        }
-        if (!b64) {
-          failUpload(task.id, "读到的内容为空（文件被占用或已删除）",
-                     "⚠ 上传失败 " + task.name + "：读到的内容为空（文件被占用或已删除）");
-          return;
-        }
-        // 超时传 0（不限时）：分片虽小，但设备慢 / 磁盘忙时也可能超过 15s；
-        // 真卡死由后端的空闲超时兜底（会推 failed 事件）。
-        const r = await callApi(
-          api.file_upload_chunk(serial, task.name, remote, task.id, i, total, b64), 0);
-        if (r === null) {
-          failUpload(task.id, "调用后端失败");
-          return;
+        let r;
+        if (binary) {
+          try {
+            r = await sendBinaryChunk(task, serial, remote, i, total, ep);
+          } catch (_) {
+            r = null;   // fetch 被策略拦下 / 连接中断 → 回退 base64
+          }
+          if (r === null && !fallbackUsed) {
+            fallbackUsed = true;
+            binary = false;
+            chunkSize = UPLOAD_CHUNK_SIZE;
+            total = Math.max(1, Math.ceil(size / chunkSize));
+            i = -1;     // for 循环末尾 +1 → 从第 0 片重传
+            continue;
+          }
+          if (r === null) {
+            failUpload(task.id, "调用后端失败");
+            return;
+          }
+        } else {
+          let b64 = "";
+          try {
+            b64 = await readChunkBase64(task.file, i * chunkSize,
+                                        (i + 1) * chunkSize);
+          } catch (e) {
+            const why = (e && e.message) || String(e);
+            failUpload(task.id, why, "⚠ 无法读取 " + task.name + "：" + why);
+            return;
+          }
+          if (!b64) {
+            failUpload(task.id, "读到的内容为空（文件被占用或已删除）",
+                       "⚠ 上传失败 " + task.name + "：读到的内容为空（文件被占用或已删除）");
+            return;
+          }
+          // 超时传 0（不限时）：分片虽小，但设备慢 / 磁盘忙时也可能超过 15s；
+          // 真卡死由后端的空闲超时兜底（会推 failed 事件）。
+          r = await callApi(
+            liveApi().file_upload_chunk(serial, task.name, remote, task.id, i, total, b64), 0);
+          if (r === null) {
+            failUpload(task.id, "调用后端失败");
+            return;
+          }
         }
         if (r && r.ok === false) {
           if (r.reason === "cancelled") {
@@ -9520,9 +9627,8 @@
     pumpUploadQueue();
     if (n) {
       pushStatus("info", "⬆ 已提交上传 " + n + " 个文件" +
-        (big ? "（其中 " + big + " 个较大，拖拽需经浏览器中转，改用「上传」按钮更快更稳）" : ""));
+        (big ? "（其中 " + big + " 个较大，改用「上传」按钮走本地路径直传更快）" : ""));
     }
-    renderUploadQueue();
   }
 
   /* 「上传」按钮：走原生文件对话框，后端只拿路径、自己读文件再 push。
