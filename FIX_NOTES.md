@@ -1,6 +1,13 @@
 # 修复说明
 
-- **录制日志缺失：收窄开关默认关闭 + 醒目风险说明 + 开头日志覆盖（最新一轮，第 111 轮，用户反馈）**：
+- **单设备快捷操作新增「投屏」「重启设备」（最新一轮，第 112 轮，用户反馈）**：
+  在设备概览下方的「快捷操作」补齐两项：投屏切到工具→投屏页并直接拉起 scrcpy
+  （复用 `toolScrcpy.click()`，未装 scrcpy 时页面仍提供备用投屏）；重启设备属高危
+  操作，经应用内 `askConfirm` 二次确认（danger 配色、写明设备型号/序列号、
+  离线与录屏续录提示）后才下发 `adb reboot`，防止误触。新增 `power` 图标与
+  9 项前端回归。详见第 112 轮正文。
+
+- **录制日志缺失：收窄开关默认关闭 + 醒目风险说明 + 开头日志覆盖（第 111 轮，用户反馈）**：
   开发反馈「录制出来的日志缺失」。核实第 71 轮引入的「录制中收窄 logcat」默认开启，
   以设备端 `-b main -b system -b crash` + `*:I` 在设备侧就丢弃 V/D 级别与
   events/radio/kernel 缓冲（事后无法补回）；且 logcat 在 native 首帧之后才拉起，
@@ -1386,3 +1393,36 @@ video_ts_hns_ += dur_now;
 若用户在真机开启全量后仍遇到车机明显变慢或画面断续，可显式勾选收窄开关降
 USB 负载，并据实注明日志口径；后续可评估更细粒度的分级过滤方案（如仅保留
 高噪声 tag 的级别压制），在不牺牲关键调试日志的前提下压低流量。
+
+---
+
+## 第 112 轮：单设备快捷操作新增「投屏」「重启设备」（2026-12-25）
+
+### 一、需求
+
+用户反馈截图中的单设备侧栏「快捷操作」只有 6 项（立即截图 / 录屏 / 文件 /
+Logcat / 设备信息 / 无线调试），希望补上「投屏」与「重启设备」。
+
+### 二、实现
+
+1. `frontend/index.html`：`#side-ov-btns` 末尾追加
+   `data-side-act="mirror"`（`data-icon="monitor"`）与
+   `data-side-act="reboot"`（`data-icon="power"`），沿用两列栅格。
+2. `frontend/js/app.js`：
+   - `BTN_ICONS` 新增 `power` 电源图标；
+   - `renderSideOverview()` 为两项补上启用条件（在线 + 勾选）与 title 提示；
+   - 点击分发：「投屏」复用既有 `switchMainTab("tools") → switchToolTab("scrcpy")
+     → els.toolScrcpy.click()`，与「立即截图」同一手感，且未装 scrcpy 时投屏页
+     仍保留备用投屏入口；「重启设备」先经 `askConfirm({danger:true})` 二次确认
+     （文案含设备型号/序列号、`adb reboot`、离线风险，录屏在途时追加自动续录说明），
+     仅确认后调用 `api.run_custom("adb reboot")` 并播报状态。
+   - 安全性：该侧栏仅在 `devices.length === 1` 时出现，且按钮在 `single.checked`
+     为 false 时禁用，因此 `run_custom` 的自动 `-s <serial>` 注入只会命中这一台，
+     不会波及多设备；二次确认避免误触导致设备离线。
+
+### 三、验证
+
+`tests/frontend/side_overview.test.cjs` 新增 [6] 段 9 项断言：按钮存在与图标注入、
+投屏切 tab 并下发 `scrcpy_start`、重启先弹确认且未确认/取消均不下发命令、
+确认后下发 `run_custom("adb reboot")`。定向 36 通过 / 0 失败；静态检查与前端
+全量回归见提交记录。

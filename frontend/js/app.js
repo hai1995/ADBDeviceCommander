@@ -727,6 +727,8 @@
     "copy": '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
     // 无线调试（Wi-Fi ADB）：扇形信号 + 中心点
     "wifi": '<path d="M2 8.5a15 15 0 0 1 20 0"/><path d="M5.5 12.5a10 10 0 0 1 13 0"/><path d="M9 16.5a5 5 0 0 1 6 0"/><circle cx="12" cy="20" r="1"/>',
+    // 重启设备（电源符号）：与「刷新」区分，明确是让设备断电重启
+    "power": '<path d="M12 2v10"/><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/>',
     // 应用安装包：盒子 + 向下的箭头
     "package": '<path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5"/><path d="M12 13v8"/>',
     "x": '<path d="M18 6L6 18"/><path d="M6 6l12 12"/>',
@@ -2646,6 +2648,10 @@
         hint = "打开文件管理页";
       } else if (act === "logcat") {
         hint = "打开 Logcat 页";
+      } else if (act === "mirror") {
+        hint = "开启 Scrcpy 投屏（未安装 scrcpy 时可在投屏页选备用投屏）";
+      } else if (act === "reboot") {
+        hint = "向当前设备下发 adb reboot（需二次确认，设备会暂时离线）";
       }
       b.disabled = disabled;
       b.title = hint;
@@ -2762,7 +2768,7 @@
         else refreshMetrics();
       });
     }
-    els.sideOverview.addEventListener("click", (e) => {
+    els.sideOverview.addEventListener("click", async (e) => {
       const btn = e.target && e.target.closest ? e.target.closest("[data-side-act]") : null;
       if (!btn || btn.disabled) return;
       const single = sideOverviewDevice();
@@ -2784,6 +2790,29 @@
         openDeviceInfo(single.serial);
       } else if (act === "wifi") {
         wifiOpen();
+      } else if (act === "mirror") {
+        // 与「立即截图」同源：切到投屏页并直接拉起 scrcpy，省一次点击；
+        // 投屏页同时提供未装 scrcpy 时的备用投屏入口。
+        switchMainTab("tools");
+        switchToolTab("scrcpy");
+        if (els.toolScrcpy && !els.toolScrcpy.disabled) els.toolScrcpy.click();
+        else pushStatus("info", "投屏启动中或暂不可用，可在投屏页查看状态并选择备用投屏");
+      } else if (act === "reboot") {
+        // 重启会让设备离线、中断在途操作，必须经应用内二次确认（不用 window.confirm）。
+        const name = single.model || single.serial;
+        const recTip = (typeof recBusRunning === "boolean" && recBusRunning)
+          ? "当前正在录屏：程序会等待设备恢复后自动续录。" : "";
+        const yes = await askConfirm({
+          title: "确认重启设备",
+          text: "将向 " + name + "（" + single.serial + "）下发 adb reboot，" +
+                "设备会暂时离线，未保存的操作将丢失。" + recTip + "确定继续？",
+          yes: "重启设备", no: "取消", danger: true,
+        });
+        if (!yes) return;
+        const res = await callApi(api.run_custom("adb reboot"));
+        if (res && res.ok) {
+          pushStatus("ok", "↻ 已向 " + name + " 下发重启命令，等待设备重新上线");
+        }
       }
     });
   }

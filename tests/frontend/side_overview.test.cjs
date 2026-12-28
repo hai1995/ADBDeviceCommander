@@ -177,6 +177,45 @@ const dev = (serial, extra) => Object.assign({
        "已有概览后设备事件不触发重复 device_overview（不按 TTL 反复打 shell）");
   }
 
+  console.log("\n[6] 新增快捷操作：投屏直接拉起 scrcpy；重启设备需二次确认");
+  {
+    const t4 = await boot([
+      BOOT,
+      { kind: "devices", payload: { items: [dev("A1")] } },
+    ]);
+    const d4 = t4.doc;
+    const mirrorBtn = d4.querySelector('#side-ov-btns [data-side-act="mirror"]');
+    const rebootBtn = d4.querySelector('#side-ov-btns [data-side-act="reboot"]');
+    ok(!!mirrorBtn && !!rebootBtn && !mirrorBtn.disabled && !rebootBtn.disabled,
+       "投屏与重启设备按钮存在且在线勾选时可用");
+    ok(!!mirrorBtn.querySelector("svg.btn-ic") && !!rebootBtn.querySelector("svg.btn-ic"),
+       "两个新按钮都注入了图标（monitor / power）");
+    mirrorBtn.click();
+    ok(await waitFor(() => d4.getElementById("tool-tab-scrcpy").classList.contains("active")
+      && !d4.getElementById("tool-pane-scrcpy").hidden, 3000, "切到投屏页"),
+       "点击投屏 → 切到投屏子 tab");
+    ok(await waitFor(() => t4.calls.some((c) => c.fn === "scrcpy_start"), 3000, "scrcpy_start"),
+       "点击投屏 → 直接下发 scrcpy_start");
+    rebootBtn.click();
+    await sleep(60);
+    ok(!d4.getElementById("confirm-modal").classList.contains("hidden"),
+       "点击重启设备 → 先弹二次确认框");
+    ok(/adb reboot/.test(d4.getElementById("confirm-text").textContent),
+       "确认文案写明 adb reboot");
+    ok(!t4.calls.some((c) => c.fn === "run_custom"),
+       "未确认前不下发任何命令");
+    d4.getElementById("confirm-no").click();
+    await sleep(60);
+    ok(!t4.calls.some((c) => c.fn === "run_custom"),
+       "点取消 → 不下发重启命令");
+    rebootBtn.click();
+    await sleep(60);
+    d4.getElementById("confirm-yes").click();
+    ok(await waitFor(() => t4.calls.some((c) => c.fn === "run_custom"
+      && c.args[0] === "adb reboot"), 3000, "run_custom adb reboot"),
+       "确认后 → 下发 adb reboot");
+  }
+
   console.log("\n" + "=".repeat(46));
   console.log("结果：" + pass + " 通过 / " + fail + " 失败");
   process.exit(fail ? 1 : 0);
