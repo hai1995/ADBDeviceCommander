@@ -19,6 +19,8 @@ import html
 import os
 import re
 
+from core import monkey_logcat
+
 # 一段「问题」从这些标记起头（FATAL EXCEPTION 常带 logcat 时间戳前缀，用 search）。
 _CRASH_HEAD = re.compile(r"//\s*CRASH:|FATAL EXCEPTION")
 _ANR_HEAD = re.compile(r"//\s*NOT RESPONDING:|ANR in\b")
@@ -199,7 +201,19 @@ def _fmt_run(run):
         out.append(f"崩溃栈即时文件：{incident_file}")
     if logcat_file:
         out.append(f"同步 logcat：{logcat_file}")
+    status_dir = run.get("status_dir") or ""
+    if status_dir:
+        out.append(f"设备现场目录：{status_dir}")
     out.append(f"结束原因：{_end_reason(run)}")
+
+    # 系统级 logcat 告警（借鉴公司内部 MonkeyTest）：崩溃栈之外，
+    # watchdog / native crash / system_server 重启只会出现在 logcat 里。
+    alerts = run.get("logcat_alerts") or []
+    if alerts:
+        out.append("")
+        out.append(f"---- Logcat 系统异常告警（{len(alerts)} 条）----")
+        for alert in alerts:
+            out.append(str(alert.get("text") or monkey_logcat.format_alert(alert)))
 
     # 崩溃段优先用运行期即时保存的完整记录（backend 从 incidents.txt 还原后传入）：
     # 内存 output 只保留尾部 200 行，几小时前的崩溃早已被裁掉，只从 output 里找
@@ -366,7 +380,18 @@ def _html_run(run):
         meta.append(f"崩溃栈即时文件：{run.get('incident_file')}")
     if run.get("logcat_file"):
         meta.append(f"同步 logcat：{run.get('logcat_file')}")
+    if run.get("status_dir"):
+        meta.append(f"设备现场目录：{run.get('status_dir')}")
     out.append('<div class="meta">' + "<br>".join(_esc(m) for m in meta) + "</div>")
+
+    alerts = run.get("logcat_alerts") or []
+    if alerts:
+        out.append(f"<h3>Logcat 系统异常告警（{len(alerts)} 条）</h3>")
+        out.append('<div class="incident"><pre>'
+                   + _esc("\n".join(
+                       str(a.get("text") or monkey_logcat.format_alert(a))
+                       for a in alerts))
+                   + "</pre></div>")
 
     incidents = _run_incidents(run)
     out.append(f"<h3>崩溃栈 / ANR（{len(incidents)} 段）</h3>")

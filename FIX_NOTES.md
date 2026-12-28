@@ -1,6 +1,33 @@
 # 修复说明
 
-- **拖拽上传提速：本机回环二进制通道替代 base64 + JSON 桥（最新一轮，第 113 轮，用户反馈）**：
+- **借鉴公司内部 MonkeyTest 融入三项压测能力（最新一轮，第 114 轮，用户提供源码）**：
+  用户提供 `MonkeyTest_src.zip` 要求审查后借鉴融入，并明确取消登录 / 授权。
+  源码审查：`license.py`（在线授权校验 + 硬编码密钥）、`view/MonkeyLogin.py`
+  （硬编码 mosi/mosi 登录）、`splash.py` 与整个 wxPython 界面、公司包名排序
+  与 `MOSI_Monkey_Log` 备份盘逻辑全部剔除，未引入 wxPython / requests / psutil
+  依赖。本程序既有 Monkey 模块在参数白名单、崩溃栈即时落盘、文本/HTML 报告上
+  更完善，故只借鉴三项尚缺的实战能力并按现有架构落地：
+  ① **全系统黑 / 白名单压测**（`core/monkey_list.py` + `core/monkey.build` +
+     `backend/controllers/monkey.py`）：勾选包名写 `%TEMP%` 中转文件，按每会话
+     独占路径 `/data/local/tmp/adc_monkey_<mode>_<token>.txt` push 到设备，命令
+     加 `--pkg-whitelist-file` / `--pkg-blacklist-file`；与 `-p` 模式互斥，push
+     失败直接报错（绝不静默退化为全系统压测），结束清理设备端与本地文件；
+     名单内容只含严格白名单包名，设备路径不含用户数据。
+  ② **同步 Logcat 系统级异常告警与自恢复**（`core/monkey_logcat.py` +
+     `_monkey_logcat_reader`）：由原来的 `Popen(stdout=fd)` 直写改为逐行读线程
+     分段落盘（20 万行 / 8MB），实时识别 watchdog reset / native crash /
+     system_server 重启 / vold kill / Java 异常重启 / SELinux 异常六类关键行，
+     限频推状态栏并写入报告；`unexpected eof` 断流时 `logcat -c` 重连（上限 3 次，
+     受会话 token 与 stop_evt 约束）。
+  ③ **崩溃 / ANR 后设备现场采集**（`core/monkey_status.py`）：自动抓取
+     buddyinfo / interrupts / sched_debug / meminfo / ps -ef（bad pid 回退 ps）/
+     service list / dropbox，每项独立超时（8~12s）、单文件 512KiB 截断、单项失败
+     不影响其它项；刻意不采几十 MB 的 bugreport，避免长时占住 USB。
+  前端增加「白名单 / 黑名单」模式单选、「异常时采集现场」开关（默认开）、
+  现场目录展示与设置持久化；新增 8 项后端 + 14 项前端回归。另按长路径守卫修正
+  名单 push 不得向 adb 传 `long_path(...)`。详见第 114 轮正文。
+
+- **拖拽上传提速：本机回环二进制通道替代 base64 + JSON 桥（第 113 轮，用户反馈）**：
   用户反馈「当下的版本 文件拖动上传 还是会比较慢」。第 107 轮的 1MB 分片与串行闸门解决了
   批量拖入卡死，但浏览器拖放只给 File 对象，字节仍须转成 base64 经 pywebview JSON 桥进
   Python —— 实测 140MB 文件仅过桥就 54.5s（约 3.5MB/s，且膨胀 1/3），把分片切小只是把

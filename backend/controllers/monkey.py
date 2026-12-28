@@ -15,6 +15,8 @@ import contextlib
 import datetime
 import itertools
 import os
+import tempfile
+import threading
 
 from backend.controller import (
     adb_kwargs,
@@ -24,7 +26,7 @@ from backend.controller import (
     unique_path,
 )
 from core import monkey as monkey_core
-from core import monkey_log, monkey_report
+from core import monkey_list, monkey_log, monkey_logcat, monkey_report, monkey_status
 from core.constants import adb_popen_kwargs
 from core.longpath import long_path
 
@@ -33,9 +35,14 @@ _INCIDENTS_READ_LIMIT = 4 * 1024 * 1024  # 导出时最多回读 4 MiB 崩溃栈
 _PUSH_INTERVAL = 0.8      # 状态广播最小间隔（秒），避免输出洪流刷屏
 _WATCH_INTERVAL = 0.5     # 定时自动停止看门狗检查间隔（秒）
 _EVENTS_RE = re.compile(r"Events injected:\s*(\d+)")
+_LOGCAT_PUSH_GAP = 30.0   # 同一类系统异常告警状态栏推送的最小间隔（秒）
+_LOGCAT_MAX_LINES = 200000  # logcat 每段行数（借鉴公司源码的 20 万行滚动）
+_LOGCAT_MAX_BYTES = 8 * 1024 * 1024
 # 每次启动分配唯一 token：worker 只在自己仍是该设备的最新会话时才写状态，
 # 避免「停止后旧 worker 尚未退出 + 立即重启」时旧线程把输出写进新会话。
 _RUN_TOKENS = itertools.count(1)
+# 最近一次系统异常告警推送时刻（(serial, tag) -> monotonic），限频防刷屏。
+_LAST_ALERT_PUSH = {}
 
 
 def _write_text_atomic(path, text, encoding="utf-8"):
@@ -90,6 +97,9 @@ class MonkeyMixin:
                     "incident_file": r.get("incident_file", ""),
                     "logcat_file": r.get("logcat_file", ""),
                     "logcat_ok": bool(r.get("logcat_ok", False)),
+                    "logcat_alerts": list(r.get("logcat_alerts", [])),
+                    "status_dir": r.get("status_dir", ""),
+                    "list_mode": r.get("list_mode", ""),
                     "report_file": r.get("report_file", ""),
                     "report_html_file": r.get("report_html_file", ""),
                 })
@@ -114,13 +124,17 @@ class MonkeyMixin:
                      ignore_security=False, monitor_native_crashes=False,
                      kill_process_after_error=False, duration=None,
                      log_level=None, run_minutes=None, logcat=False,
-                     logcat_buffers=None, save_dir=None):
+                     logcat_buffers=None, save_dir=None,
+                     list_mode="", list_packages=None, capture_status=True):
         """对勾选（或指定）设备启动 monkey 压力测试。
 
         参数全部经 core.monkey 白名单校验；校验失败**不启动任何 adb 进程**。
         返回的 devices 为实际启动的设备（已在跑的同名设备跳过，不会叠加两条）。
-        logcat=True 时每台设备并行起一条 adb logcat 同步落盘；monkey 输出与
-        崩溃栈按行实时写入分段文件（长时间运行也不会丢关键栈）。
+        logcat=True 时每台设备并行起一条 adb logcat：逐行分段落盘 + 系统级异常
+        实时告警 + unexpected eof 自动重连（借鉴公司内部 MonkeyTest）。
+        list_mode 为 whitelist / blacklist 时，名单先 push 到设备端固定目录，
+        再用 --pkg-*-file 传给 monkey；capture_status 控制崩溃 / ANR 后是否
+        采集轻量设备现场（buddyinfo / interrupts / meminfo / dropbox 等）。
         """
         if self.state.shutting_down:
             return {"ok": False, "reason": "shutting_down"}
@@ -128,12 +142,14 @@ class MonkeyMixin:
             packages=packages, event_count=event_count, throttle=throttle,
             seed=seed, verbose=verbose, pct=pct, duration=duration,
             log_level=log_level, run_minutes=run_minutes,
+            list_mode=list_mode, list_packages=list_packages,
             ignore_crashes=ignore_crashes, ignore_timeouts=ignore_timeouts,
             ignore_security=ignore_security,
             monitor_native_crashes=monitor_native_crashes,
             kill_process_after_error=kill_process_after_error)
         if err:
             return {"ok": False, "reason": err}
+        lm = params["list_mode"]
         script = monkey_core.build(params)
         desc = monkey_core.describe(params)
         duration_s = params["duration"]
@@ -155,6 +171,19 @@ class MonkeyMixin:
             base_dir = ""
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
 
+        # 黑 / 白名单：先在本机 %TEMP% 生成一份名单文件，各设备 worker 用 adb push
+        # 到各自会话路径；push 失败绝不静默退化为全系统压测（黑名单尤其危险）。
+        list_local_file = ""
+        if lm:
+            try:
+                list_local_file = os.path.join(
+                    tempfile.gettempdir(),
+                    f"adc_monkey_{lm}_{stamp}_{next(_RUN_TOKENS)}.txt")
+                _write_text_atomic(list_local_file,
+                                   monkey_list.list_content(params["list_packages"]))
+            except Exception as e:  # noqa: BLE001  名单写盘失败即拒绝启动
+                return {"ok": False, "reason": f"黑/白名单文件准备失败：{e}"}
+
         started = []
         with self._monkey_lock:
             for s in targets:
@@ -166,6 +195,9 @@ class MonkeyMixin:
                     continue
                 now = time.time()
                 token = next(_RUN_TOKENS)
+                dev_path = monkey_list.device_path(lm, token) if lm else ""
+                dev_script = (monkey_core.build(params, list_file=dev_path)
+                              if lm else script)
                 # 每台设备的落盘目录 / 崩溃即时文件（写入器在 worker 里创建，
                 # 避免测试线程起不来时留下空文件/句柄）。
                 dev_dir = ""
@@ -178,7 +210,7 @@ class MonkeyMixin:
                     except Exception:  # noqa: BLE001  单设备目录失败不影响其它设备
                         dev_dir, incident_file = "", ""
                 self._monkey_runs[s] = {
-                    "script": script, "desc": desc, "proc": None,
+                    "script": dev_script, "desc": desc, "proc": None,
                     "started": now, "done": False, "exit": None,
                     "events": 0, "crashes": 0, "anrs": 0,
                     "output": [], "stopped": False, "error": "",
@@ -188,10 +220,17 @@ class MonkeyMixin:
                     "log_dir": dev_dir, "incident_file": incident_file,
                     "log_files": [], "logcat_file": "", "logcat_ok": False,
                     "logcat": bool(logcat), "logcat_buffers": list(logcat_buffers or []),
-                    "log_proc": None, "report_file": "",
+                    "log_proc": None, "logcat_alerts": [], "status_dir": "",
+                    "list_mode": lm, "list_remote": dev_path,
+                    "list_local_file": list_local_file,
+                    "capture_status": bool(capture_status),
+                    "report_file": "",
                 }
                 started.append((s, token))
         if not started:
+            with contextlib.suppress(Exception):
+                if list_local_file:
+                    os.remove(long_path(list_local_file))
             return {"ok": False, "reason": "所选设备已在运行 monkey"}
 
         for s, token in started:
@@ -204,8 +243,10 @@ class MonkeyMixin:
                     logcat_buffers = r.get("logcat_buffers", [])
                 # key 带 token：旧会话 worker 尚未退出时也能起新的，不被去重挡住。
                 self.workers.spawn(f"monkey_{s}_{token}", self._monkey_worker,
-                                   s, script, desc, token, dev_dir,
-                                   incident_file, want_logcat, logcat_buffers)
+                                   s, r.get("script", script), desc, token, dev_dir,
+                                   incident_file, want_logcat, logcat_buffers,
+                                   lm, r.get("list_remote", ""), list_local_file,
+                                   bool(capture_status))
             except Exception as e:  # noqa: BLE001  线程起不来必须回滚占位状态
                 with self._monkey_lock:
                     run = self._monkey_runs.get(s)
@@ -215,6 +256,9 @@ class MonkeyMixin:
                         run["error"] = f"无法启动测试线程：{e}"
                 started = [x for x in started if x[0] != s]
         if not started:
+            with contextlib.suppress(Exception):
+                if list_local_file:
+                    os.remove(long_path(list_local_file))
             return {"ok": False, "reason": "无法启动 monkey 测试线程"}
         # 定时自动停止：一条共享看门狗线程盯所有带 deadline 的设备；它只检查
         # 到点后调 monkey_stop，不重复起 adb（有多台需要停时一次批量停）。
@@ -294,17 +338,22 @@ class MonkeyMixin:
         return monkey_report.extract_incidents(lines)
 
     def _monkey_worker(self, serial, script, desc, token, dev_dir="",
-                       incident_file="", want_logcat=False, logcat_buffers=None):
+                       incident_file="", want_logcat=False, logcat_buffers=None,
+                       list_mode="", list_remote="", list_local_file="",
+                       capture_status=True):
         """单台设备的 monkey 后台线程：起进程、读输出、记统计、广播收尾。
 
         token 标识本次会话：仅当 self._monkey_runs[serial] 的 token 仍等于自己
         时才写状态；设备被停止后立即重启时，旧线程的残留输出不会污染新会话。
         每行输出实时写入分段文件，崩溃栈 / ANR 即时写独立文件（每行 flush）。
-        want_logcat 时并行起一条 adb logcat 落盘，随本会话停止而终止。
+        want_logcat 时并行起一条 adb logcat 读线程：分段落盘 + 系统级异常告警
+        + unexpected eof 自恢复；list_mode 时先把名单 push 到设备端；崩溃 / ANR
+        后按 capture_status 采集轻量设备现场。
         """
         proc = None
         log_proc = None
-        log_fh = None       # logcat stdout 的本地文件句柄
+        log_thread = None
+        log_stop = None     # 通知 logcat 读线程退出的 Event
         writer = None       # monkey 输出分段写入器
         incident = None     # 崩溃 / ANR 即时写入器
         stale = False  # 是否已被新会话取代（旧线程不再碰任何状态）
@@ -315,6 +364,24 @@ class MonkeyMixin:
             return run if (run is not None and run.get("token") == token) else None
 
         try:
+            # 黑 / 白名单：先把名单推到本会话独占的设备端路径。推送失败必须
+            # 拒绝启动 monkey —— 尤其黑名单退化成全系统会直接压垮关键进程。
+            if list_mode:
+                # 本地中转名单文件名固定且短，直接传人话路径给 adb
+                #（adb 不认 Win32 的 \\?\ 长路径前缀，见 test_no_long_path_in_subprocess_arguments）。
+                r = subprocess.run(
+                    [self._adb_argv(), "-s", serial, "push",
+                     list_local_file, list_remote],
+                    **adb_kwargs(20))
+                if r.returncode != 0:
+                    with self._monkey_lock:
+                        run = current_run()
+                        if run is not None:
+                            run["error"] = "名单推送失败：" + (
+                                (r.stderr or r.stdout or "adb push 失败").strip()[:200])
+                            run["done"] = True
+                    return
+
             # 先起 monkey 进程（与历史行为一致：spawn 后立刻 Popen），
             # 再做日志落盘初始化 —— 不因文件 I/O 拖慢进程启动。
             proc = subprocess.Popen(
@@ -350,14 +417,18 @@ class MonkeyMixin:
             # 同步 logcat：monkey 起来后并行起，覆盖整个测试窗口。
             if want_logcat:
                 try:
-                    log_proc, logcat_file, log_fh = self._spawn_monkey_logcat(
-                        serial, dev_dir, logcat_buffers)
+                    log_stop = threading.Event()
+                    log_proc, logcat_file, _log_writer, log_thread = (
+                        self._spawn_monkey_logcat(
+                            serial, dev_dir, logcat_buffers, token, log_stop))
                     with self._monkey_lock:
                         run = current_run()
                         if run is not None:
                             run["logcat_file"] = logcat_file
                             run["logcat_ok"] = bool(log_proc)
                             run["log_proc"] = log_proc
+                            run["log_stop"] = log_stop
+                            run["log_thread"] = log_thread
                 except Exception:  # noqa: BLE001  logcat 起不来不影响 monkey 主体
                     log_proc = None
 
@@ -424,10 +495,13 @@ class MonkeyMixin:
             with contextlib.suppress(Exception):
                 if incident is not None:
                     incident.close()
-            # 同步 logcat 随本会话终止（先关句柄再终止子进程）。
+            # 同步 logcat 读线程随本会话终止（先置退出事件，再兜底终止子进程）。
             with contextlib.suppress(Exception):
-                if log_fh is not None:
-                    log_fh.close()
+                if log_stop is not None:
+                    log_stop.set()
+            with contextlib.suppress(Exception):
+                if log_thread is not None:
+                    log_thread.join(timeout=3.0)
             with contextlib.suppress(Exception):
                 if log_proc is not None and log_proc.poll() is None:
                     log_proc.terminate()
@@ -438,7 +512,35 @@ class MonkeyMixin:
             with contextlib.suppress(Exception):
                 if proc is not None and proc.poll() is None:
                     proc.terminate()
+            # 清理本会话独占的设备端名单文件与共享的本地中转文件（尽力而为）。
+            with contextlib.suppress(Exception):
+                if list_mode and list_remote:
+                    subprocess.run(
+                        [self._adb_argv(), "-s", serial, "shell",
+                         "rm -f " + list_remote], **adb_kwargs(8))
+            with contextlib.suppress(Exception):
+                if list_local_file:
+                    os.remove(long_path(list_local_file))
             if not stale:
+                # 崩溃 / ANR 后采集轻量设备现场（借鉴公司内部 MonkeyTest）：
+                # 只在确实出现问题时多花几秒，正常通过不留冗余文件。
+                with self._monkey_lock:
+                    run = current_run()
+                    want_status = bool(
+                        run and capture_status and dev_dir
+                        and (int(run.get("crashes") or 0) + int(run.get("anrs") or 0)) > 0)
+                if want_status:
+                    status_dir = os.path.join(dev_dir, "device_status")
+                    files = monkey_status.collect_device_status(
+                        lambda args, timeout: subprocess.run(
+                            [self._adb_argv(), "-s", serial] + args,
+                            **adb_kwargs(timeout)),
+                        status_dir)
+                    if files:
+                        with self._monkey_lock:
+                            run = current_run()
+                            if run is not None:
+                                run["status_dir"] = status_dir
                 # 测试结束后自动在本设备日志目录落盘一份报告（尽力而为）。
                 # 放在收尾最后：分段日志已 close、崩溃即时文件已 flush，统计已定型。
                 with contextlib.suppress(Exception):
@@ -480,6 +582,8 @@ class MonkeyMixin:
                 "log_files": list(run.get("log_files", [])),
                 "incident_file": run.get("incident_file", ""),
                 "logcat_file": run.get("logcat_file", ""),
+                "logcat_alerts": list(run.get("logcat_alerts", [])),
+                "status_dir": run.get("status_dir", ""),
             }
         generated_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         # 崩溃段从 incidents.txt 还原（在锁外做文件 I/O）：内存 output 只留尾部
@@ -511,29 +615,135 @@ class MonkeyMixin:
                     run["report_html_file"] = html_path
         return path
 
-    def _spawn_monkey_logcat(self, serial, dev_dir, buffers):
-        """起一条 ``adb logcat`` 进程，输出直接写入 dev_dir 下的分段文件。
-
-        :return: (Popen 或 None, 文件路径, 文件句柄)；失败返回 (None, "", None) 降级。
-        """
-        if not dev_dir:
-            return None, "", None
-        path = os.path.join(dev_dir, "logcat_" + monkey_log.safe_name(serial) + ".log")
+    def _start_logcat_proc(self, serial, buffers):
+        """起一条 adb logcat 子进程（stdout 为 PIPE，由读线程逐行处理）。"""
         chosen = [b for b in (buffers or []) if b in
                   ("main", "system", "events", "radio", "kernel", "crash")]
         cmd = [self._adb_argv(), "-s", serial, "logcat", "-v", "threadtime"]
         if chosen:
             for b in chosen:
                 cmd += ["-b", b]
-        # 子进程直接持有 fd 写 stdout，本地句柄在 worker finally 里关闭。
-        fh = open(long_path(path), "wb")
+        return subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT,
+                                **adb_popen_kwargs())
+
+    def _monkey_session_active(self, serial, token):
+        """本次 monkey 会话是否仍在运行（未被停止 / 未被新会话取代）。"""
+        with self._monkey_lock:
+            run = self._monkey_runs.get(serial)
+            return bool(run and run.get("token") == token
+                        and not run.get("done", False)
+                        and not run.get("stopped", False))
+
+    def _record_logcat_alert(self, serial, token, tag, label, line):
+        """记录一条系统级 logcat 告警并按 tag 限频推送状态栏。"""
+        rec = monkey_logcat.make_alert(serial, tag, label, line)
+        rec["text"] = monkey_logcat.format_alert(rec)
+        with self._monkey_lock:
+            run = self._monkey_runs.get(serial)
+            if run is None or run.get("token") != token:
+                return
+            alerts = run.setdefault("logcat_alerts", [])
+            if len(alerts) < monkey_logcat.MAX_ALERTS:
+                alerts.append(rec)
+        key = (serial, tag)
+        now = time.monotonic()
+        if now - _LAST_ALERT_PUSH.get(key, -1e9) >= _LOGCAT_PUSH_GAP:
+            _LAST_ALERT_PUSH[key] = now
+            self._push_status("warn", rec["text"], toast=True)
+
+    def _monkey_logcat_reader(self, serial, proc, writer, buffers, token, stop_evt):
+        """logcat 逐行读线程：分段落盘 + 系统级异常告警 + unexpected eof 自恢复。
+
+        借鉴公司内部 MonkeyTest 的 LogcatThread：系统重启常导致 adb logcat 输出
+        ``unexpected eof`` 后退出，这里清理缓冲并重连最多 MAX_RECONNECT 次，
+        避免长测中途日志断档；所有重连都受本次会话 token 与 stop_evt 约束。
+        """
+        reconnects = 0
+
+        def reconnect(reason):
+            nonlocal proc, reconnects
+            reconnects += 1
+            self._push_status(
+                "warn", f"⚠ [{serial}] logcat {reason}，正在重连"
+                        f"（{reconnects}/{monkey_logcat.MAX_RECONNECT}）")
+            with contextlib.suppress(Exception):
+                if proc is not None and proc.poll() is None:
+                    proc.terminate()
+            with contextlib.suppress(Exception):
+                time.sleep(1.0)
+            with contextlib.suppress(Exception):
+                subprocess.run([self._adb_argv(), "-s", serial, "logcat", "-c"],
+                               **adb_kwargs(8))
+            new_proc = self._start_logcat_proc(serial, buffers)
+            if new_proc is None:
+                return False
+            proc = new_proc
+            with self._monkey_lock:
+                run = self._monkey_runs.get(serial)
+                if run is not None and run.get("token") == token:
+                    run["log_proc"] = proc
+            return True
+
         try:
-            proc = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT,
-                                    **adb_popen_kwargs())
-        except Exception:  # noqa: BLE001  logcat 不可用不影响 monkey
-            fh.close()
-            return None, "", None
-        return proc, path, fh
+            while not stop_evt.is_set() and self._monkey_session_active(serial, token):
+                eof_seen = False
+                try:
+                    for raw in proc.stdout:
+                        if stop_evt.is_set() or not self._monkey_session_active(serial, token):
+                            return
+                        line = str(raw or "").rstrip("\r\n")
+                        with contextlib.suppress(Exception):
+                            writer.write(line)
+                        hit = monkey_logcat.classify_alert(line)
+                        if hit:
+                            self._record_logcat_alert(serial, token, hit[0], hit[1], line)
+                        if monkey_logcat.is_eof_marker(line) and reconnects < monkey_logcat.MAX_RECONNECT:
+                            eof_seen = True
+                            break
+                except Exception:  # noqa: BLE001  断流按重连处理
+                    eof_seen = True
+                if stop_evt.is_set() or not self._monkey_session_active(serial, token):
+                    return
+                rc = proc.poll() if hasattr(proc, "poll") else 0
+                if not eof_seen and rc in (None, 0):
+                    return
+                if reconnects >= monkey_logcat.MAX_RECONNECT:
+                    return
+                if not reconnect("断流" if eof_seen else "异常退出"):
+                    return
+        finally:
+            with contextlib.suppress(Exception):
+                if proc is not None and proc.poll() is None:
+                    proc.terminate()
+            with contextlib.suppress(Exception):
+                writer.close()
+
+    def _spawn_monkey_logcat(self, serial, dev_dir, buffers, token, stop_evt):
+        """起一条带逐行监控的 ``adb logcat`` 读线程，输出分段写入 dev_dir。
+
+        :return: (Popen 或 None, 文件路径, 写入器或 None, 线程或 None)
+        """
+        if not dev_dir:
+            return None, "", None, None
+        try:
+            writer = monkey_log.SegmentedWriter(
+                dev_dir, "logcat_" + monkey_log.safe_name(serial),
+                max_lines=_LOGCAT_MAX_LINES, max_bytes=_LOGCAT_MAX_BYTES)
+            path = writer.current_file
+            proc = self._start_logcat_proc(serial, buffers)
+        except Exception:  # noqa: BLE001  logcat 不可用不影响 monkey 主体
+            return None, "", None, None
+        if proc is None:
+            with contextlib.suppress(Exception):
+                writer.close()
+            return None, "", None, None
+        th = threading.Thread(
+            target=self._monkey_logcat_reader,
+            args=(serial, proc, writer, buffers, token, stop_evt),
+            daemon=True)
+        th.start()
+        return proc, path, writer, th
 
     # ------------------------------------------------------------------
     # 停止 / 清理
@@ -659,14 +869,23 @@ class MonkeyMixin:
     def _monkey_cleanup(self):
         """关闭窗口兜底：终止本地进程并通知设备停止（供 shutdown 调用）。"""
         with self._monkey_lock:
-            items = [(s, r.get("proc"), r.get("log_proc"))
+            items = [(s, r.get("proc"), r.get("log_proc"),
+                      r.get("log_stop"), r.get("log_thread"),
+                      r.get("list_mode", ""), r.get("list_remote", ""),
+                      r.get("list_local_file", ""))
                      for s, r in self._monkey_runs.items()
                      if not r.get("done", False)]
-        for s, proc, log_proc in items:
+        for s, proc, log_proc, log_stop, log_thread, lm, list_remote, list_local in items:
             with contextlib.suppress(Exception):
                 subprocess.run(
                     [self._adb_argv(), "-s", s, "shell", monkey_core.STOP_SCRIPT],
                     **adb_kwargs(8))
+            if log_stop is not None:
+                with contextlib.suppress(Exception):
+                    log_stop.set()
+            if log_thread is not None:
+                with contextlib.suppress(Exception):
+                    log_thread.join(timeout=2.0)
             if proc is not None:
                 with contextlib.suppress(Exception):
                     proc.terminate()
@@ -674,6 +893,14 @@ class MonkeyMixin:
                 with contextlib.suppress(Exception):
                     if log_proc.poll() is None:
                         log_proc.terminate()
+            with contextlib.suppress(Exception):
+                if lm and list_remote:
+                    subprocess.run(
+                        [self._adb_argv(), "-s", s, "shell", "rm -f " + list_remote],
+                        **adb_kwargs(8))
+            with contextlib.suppress(Exception):
+                if list_local:
+                    os.remove(long_path(list_local))
             with self._monkey_lock:
                 run = self._monkey_runs.get(s)
                 if run is not None:

@@ -5,6 +5,9 @@ core.monkey —— Monkey 压力测试参数校验与命令构造（纯逻辑）
 
   * 指定应用模式：`monkey -p pkg1 -p pkg2 ... <event-count>`
   * 全系统模式（一个包都不指定）：`monkey ... <event-count>`
+  * 全系统黑 / 白名单模式（借鉴公司内部 MonkeyTest）：名单先由后端 push 到
+    设备 `/data/local/tmp/`，再通过 `--pkg-whitelist-file` /
+    `--pkg-blacklist-file` 传给 monkey，适合车机上百个包的范围压测。
 
 设计要点（与 core/appmgr.py / core/screenparams.py 同一套安全约定）：
 
@@ -19,6 +22,8 @@ core.monkey —— Monkey 压力测试参数校验与命令构造（纯逻辑）
 本模块不 import backend / 不碰 adb，可被单测直接调用。
 """
 import re
+
+from core import monkey_list
 
 # 与 core.appmgr / perf_service 保持一致的严格包名正则。
 # 用 \Z 而非 $：$ 在末尾换行前也匹配，"com.foo\n" 会被误判为合法包名，
@@ -89,7 +94,7 @@ def _integer(value, lo, hi, default=None):
 
 def normalize(packages=None, event_count=None, throttle=None, seed=None,
               verbose=None, pct=None, duration=None, log_level=None,
-              run_minutes=None, **flags):
+              run_minutes=None, list_mode="", list_packages=None, **flags):
     """校验全部参数，返回 ``(params, error)``。
 
     * params 为规范化后的字典（键与 build 对齐），error 为 None 或中文说明；
@@ -121,6 +126,14 @@ def normalize(packages=None, event_count=None, throttle=None, seed=None,
             return None, f"包名不合法：{shown}"
         if p not in clean_pkgs:
             clean_pkgs.append(p)
+
+    # 全系统黑 / 白名单（借鉴公司内部 MonkeyTest）：与 -p 指定应用模式互斥，
+    # 避免命令里同时出现 -p 与 --pkg-*-file 导致设备端语义冲突。
+    lm, clean_list, list_err = monkey_list.normalize(list_mode, list_packages)
+    if list_err:
+        return None, list_err
+    if lm and clean_pkgs:
+        return None, "黑/白名单模式不能与「指定应用」模式混用"
 
     # 定时时长：duration（秒）优先，其次 run_minutes（分钟 → 秒）。
     dur = _integer(duration, 0, MAX_DURATION_S, default=0)
@@ -194,17 +207,28 @@ def normalize(packages=None, event_count=None, throttle=None, seed=None,
         "duration": dur,
         "pct": clean_pct,
         "flags": bools,
+        "list_mode": lm,
+        "list_packages": clean_list,
     }, None
 
 
-def build(params):
+def build(params, list_file=None):
     """把 normalize() 的 params 转成**单条** shell 命令字符串。
 
     调用方必须先用 normalize() 校验；传入未经校验的字典等于放开白名单。
+    ``list_file`` 仅在黑 / 白名单模式下生效，默认用 monkey_list 约定的设备端
+    固定路径（不含用户数据）；后端实际 push 路径与此处保持一致。
     """
     parts = ["monkey"]
     for pkg in params["packages"]:
         parts += ["-p", pkg]
+    lm = params.get("list_mode") or ""
+    if lm:
+        flag = monkey_list.flag(lm)
+        path = list_file or monkey_list.device_path(lm)
+        if not flag or not path:
+            raise ValueError("非法的黑/白名单模式")
+        parts += [flag, path]
     if params.get("seed") is not None:
         parts += ["-s", str(params["seed"])]
     if params.get("throttle"):
@@ -223,7 +247,11 @@ def build(params):
 
 def describe(params):
     """人类可读的一行摘要（状态栏 / 运行记录用）。"""
-    if params["packages"]:
+    lm = params.get("list_mode") or ""
+    if lm:
+        label = monkey_list.LIST_MODE_LABELS[lm]
+        mode = f"全系统({label} {len(params.get('list_packages') or [])} 包)"
+    elif params["packages"]:
         mode = "指定应用(" + ", ".join(params["packages"]) + ")"
     else:
         mode = "全系统"

@@ -680,6 +680,8 @@
               <div class="monkey-mode-row tool-row">
                 <label class="chk"><input type="radio" name="monkey-mode" id="monkey-mode-app" checked>指定应用</label>
                 <label class="chk"><input type="radio" name="monkey-mode" id="monkey-mode-all">全系统</label>
+                <label class="chk" title="全系统压测，但只注入下方勾选的应用包（--pkg-whitelist-file），适合车机上百个应用时限定范围"><input type="radio" name="monkey-mode" id="monkey-mode-white">白名单</label>
+                <label class="chk" title="全系统压测，但排除下方勾选的应用包（--pkg-blacklist-file），适合排除桌面/系统关键服务只压业务应用"><input type="radio" name="monkey-mode" id="monkey-mode-black">黑名单</label>
               </div>
 
               <div id="monkey-app-area" class="monkey-app-area">
@@ -712,7 +714,8 @@
                 </select>
                 <label class="lbl">时长(分钟)</label>
                 <input type="number" id="monkey-minutes" class="inp monkey-num" min="0" max="1440" value="" placeholder="不限" aria-label="运行时长分钟" title="与事件数互斥：填入分钟数会自动清空事件数，到点自动停止（最长 24 小时）">
-                <label class="chk" title="运行期间同步抓取 logcat，随测试停止而结束，落盘到日志目录"><input type="checkbox" id="monkey-logcat" checked>同步 Logcat</label>
+                <label class="chk" title="运行期间同步抓取 logcat，随测试停止而结束，落盘到日志目录；实时监测 watchdog / native crash / 系统重启等关键异常并提示"><input type="checkbox" id="monkey-logcat" checked>同步 Logcat</label>
+                <label class="chk" title="一旦捕获崩溃或 ANR，自动抓取 buddyinfo / interrupts / meminfo / ps / dropbox 等轻量设备现场到日志目录（约多花数秒）"><input type="checkbox" id="monkey-status-dump" checked>异常时采集现场</label>
               </div>
 
               <details class="monkey-advanced">
@@ -760,11 +763,14 @@
                 <div>测试报告：<code id="monkey-report-file"></code></div>
                 <div>崩溃栈：<code id="monkey-incident-file"></code></div>
                 <div>同步 Logcat：<code id="monkey-logcat-file"></code></div>
+                <div>设备现场：<code id="monkey-status-dir"></code></div>
                 <div>分段日志：<code id="monkey-log-files"></code></div>
               </div>
 
               <ul class="tool-tips">
                 <li>「指定应用」模式可勾选多个包（支持「全选」），逐包注入；「全系统」模式不限制应用，覆盖桌面与所有进程。</li>
+                <li>「白名单 / 黑名单」借鉴公司内部 MonkeyTest 的系统压测：把勾选的包生成名单推到设备 <code>/data/local/tmp/</code>，再以 <code>--pkg-whitelist-file</code> / <code>--pkg-blacklist-file</code> 限定范围（白名单只压列表内，黑名单排除列表外），适合车机上百个应用的场景；名单推送失败会直接报错，不会退化为全系统压测。</li>
+                <li>「同步 Logcat」除分段落盘外，还实时识别 watchdog / native crash / system_server 重启 / SELinux 等系统级异常并在状态栏告警；logcat 因重启断流（<code>unexpected eof</code>）时自动清理重连，避免长测日志断档。捕获崩溃 / ANR 时按「异常时采集现场」补抓内核与系统现场（不含体积巨大的 bugreport）。</li>
                 <li>相同种子 + 相同参数可复现同一测试序列；留空则每次随机。</li>
                 <li>事件数与运行时长<b>互斥</b>：两框联动，输入其中一个会自动清空另一个。<b>想按时长跑就填「时长(分钟)」</b>（事件数自动清空，到点自动停）；想按次数跑就填「事件数」。</li>
                 <li>「日志等级」对应详细程度：简单（仅汇总）/ 一般（默认）/ 详细（最全栈）；影响 <code>-v</code> 个数。</li>

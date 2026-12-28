@@ -35,12 +35,12 @@
 
 | 指标 | 数值 | 更新时间 |
 |------|------|----------|
-| 累计审查轮次 | 113（编号口径：第 1–113 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-28 |
+| 累计审查轮次 | 114（编号口径：第 1–114 轮；每轮主题见「五、更新日志」，更早轮次明细见 `docs/archive/`） | 2026-12-28 |
 | 累计修复缺陷 | 87 项 = 第 1–92 轮 74 项（安全 3 / 性能 2 / CI 2 / UI 3 / 运行时 3 / 交互 12 / 整洁 1 / 逐轮增量复审 18 + 第 74 轮安全复审 14 项 + 第 77–92 轮 27 项）+ 第 102 轮 4 项 + 第 103 轮 2 项 + 第 104 轮 1 项 + 第 105 轮 4 项 + 第 106 轮 1 项 + 第 107 轮 1 项 + 第 108 轮 1 项 + 第 109 轮 1 项 + 第 110 轮 1 项 + 第 111 轮 1 项 + 第 113 轮 1 项；明细见「三、已修复缺陷台账」与归档 | 2026-12-28 |
 | 累计修复提交 | `d2f507a`、`7f143b8`、`e884fbd`、`14a5779`、`79788b6`、`999449b`、`bc6a115`、`90778a6`、`0dfbfc9`、`00752a6`、`c8d7282`、`a86c1d7`（详见 git log；其中 `e3cc5ce`/`a5aed26` 为 CI 自动发版提交） | 2026-12-18 |
 | 已完整审查模块 | 见下方矩阵 ✅/🔧/⏭️（**全部模块已逐文件覆盖**；第6/7轮新增性能维度） | — |
 | 待审查 / 部分审查模块 | 无 | — |
-| 最近一次全量测试 | Python `2349 passed / 1 skipped`（第113轮本机回环二进制上传通道 3 项后端回归）；前端 136 个文件、0 失败（新增二进制通道 14 项断言） | 2026-12-28 |
+| 最近一次全量测试 | Python `2357 passed / 1 skipped`（第114轮 MonkeyTest 融合 8 项后端/核心回归）；前端 136 个文件、0 失败（新增黑白名单/异常现场 14 项断言） | 2026-12-28 |
 | 最近一次静态检查 | `pyflakes build.py tests/test_build.py tests/test_ci_native_gate.py` 全绿；`ruff check build.py tests/test_ci_native_gate.py` 全绿、新增测试代码全绿（`tests/test_build.py` 23 处 UP031 为基线遗留，本轮未扩大改动范围）；build/release 两份 YAML 已更新并通过 CI 闸门测试 | 2026-12-21 |
 | CI 状态 | ✅ 无遗留异常：第89轮「启动器换成 C 原生程序」——提交 `dfabf77` 的 build run `617` 首次失败（Windows job「编译原生启动器（MSVC x64）」链接缺 4 个符号：`S_ISREG`/`S_ISDIR`、MSVC 用 `_getpid`、`/SUBSYSTEM:WINDOWS` 需 WinMain 入口、中文弹窗需 MessageBoxW——gcc 环境测不出）；修复提交 `30a541a` 补齐 MSVC 兼容性后，build run `618` 全绿——「测试（Python 3.11 + 前端 jsdom）」「打包（Windows x64）」两个 job 均 success、无失败步骤。此前 `f7b3bc4`→run `616`/release `123`、`27642fc`→run `615`、`1b2f56a`→run `614` 全绿。本行随文档提交单独记录，其触发的 run 不再回溯登记（代码未变）。历史失败 run 中：`49980735759`(release) 为 `test_auto_report_once_per_run` 竞态已修复；`49970265691` 为历史前端用例失败当前不复现；`617` 为本轮 MSVC 兼容问题已修复；更早 cancelled 均为 concurrency 取代（非失败） | 2026-12-21 |
 ---
@@ -263,6 +263,12 @@
 |----|------|------|------|----------|
 | PERF-113-01 | 中 | ✅ 已修复（113轮） | `backend/upload_http.py`、`backend/controllers/base.py`、`backend/controllers/file.py`、`frontend/js/app.js`、`tests/test_upload_http.py`、`tests/frontend/file_upload_binary_channel.test.cjs` | 用户反馈「当下的版本 文件拖动上传 还是会比较慢」。根因：第 107 轮把分片降到 1MB 只解决了批量并发卡死，但浏览器拖放只给 File 对象，字节仍须 base64 后经 pywebview JSON 桥进 Python —— 实测 140MB 文件仅过桥就 54.5s（~3.5MB/s）+ 33% 膨胀，缩小分片并未减少过桥总字节；且每个进度事件都全量重建队列 DOM。修复：新增 `UploadHTTPServer`（仿照 `FrameServer` 只绑 127.0.0.1 随机端口 + 随机 token + 回环/预检校验，单请求上限 8MB），前端 `api.file_upload_endpoint()` 取地址后用 `fetch(Blob)` 直送原始二进制分片（2MB/片），完全绕开 base64 与 JS 桥；后端抽出 `_accept_upload_part` 与既有 `file_upload_chunk` 共用同一套落盘、adb push、进度、取消与目录刷新链路；fetch 被拦下时整任务从第 0 片回退 1MB base64 通道，不混拼分片边界；进度百分比更新合并到下一轮渲染，状态切换仍即时同步。关闭窗口时收掉 HTTP 服务。新增 3 项后端 + 14 项前端回归，串行闸门仍为 1。 |
 
+### 第114轮 借鉴公司内部 MonkeyTest 融入三项压测能力（UX-114）
+
+| ID | 级别 | 状态 | 位置 | 问题摘要 |
+|----|------|------|------|----------|
+| UX-114-01 | 低 | ✅ 已优化（114轮） | `core/monkey.py`、`core/monkey_list.py`、`core/monkey_logcat.py`、`core/monkey_status.py`、`core/monkey_report.py`、`backend/controllers/monkey.py`、`frontend/index.html`、`frontend/js/app.js`、`tests/test_monkey_company_integration.py`、`tests/frontend/monkey.test.cjs` | 用户提供公司 MonkeyTest 源码要求审查后借鉴融入，并明确取消登录 / 授权。审查结论：原有 wxPython 界面、`license.py`、`MonkeyLogin.py` 与公司包名/备份盘硬编码全部剔除；本程序既有 Monkey 模块在参数白名单、崩溃栈提取与报告上更完善，但缺少三项实战能力并已融合：① **全系统黑 / 白名单压测**——名单经 `%TEMP%` 中转 push 到设备端每会话独占路径 `/data/local/tmp/adc_monkey_<mode>_<token>.txt`，命令加 `--pkg-whitelist-file` / `--pkg-blacklist-file`，与 `-p` 模式互斥，push 失败直接报错绝不退化为全系统压测，结束清理设备端与本地文件；② **同步 Logcat 系统级异常告警与自恢复**——逐行读线程分段落盘（20 万行/8MB），实时识别 watchdog / native crash / system_server 重启 / vold / Java 异常 / SELinux 六类关键异常并限频告警、写入报告，`unexpected eof` 断流自动 `logcat -c` 重连（上限 3 次）；③ **崩溃 / ANR 后设备现场采集**——自动抓取 buddyinfo / interrupts / sched_debug / meminfo / ps / service list / dropbox（单文件 512KiB 上限、单项超时与 `ps -ef` 回退，刻意不采几十 MB 的 bugreport），报告标注现场目录。前端增加白名单 / 黑名单模式单选、异常采集开关与现场路径展示，设置持久化与启动参数透传同步更新。新增 8 项后端 + 14 项前端回归。 |
+
 ---
 
 ## 四、待办清单（下一轮目标）
@@ -330,6 +336,7 @@
 | 2026-12-25 | 111（录制日志完整性：收窄默认关闭 + 风险说明 + 开头日志覆盖）| 用户开发反馈「录制出来的日志缺失」，确认第 71 轮引入的「录制中收窄 logcat」默认开启会在设备端丢弃 V/D 与 events/radio/kernel 且无法补回，同时 logcat 在 native 首帧之后才拉起导致开头 8~23s 无日志。修复：`rec_logcat_narrow` 与后端 `logcat_narrow=None` 默认均改为全量；开关标签与常驻醒目警示块 `#rec-narrow-warn` 明示缺失范围与适用场景；logcat 提前到 `start_all` 前拉起覆盖录制开头，`start_all` 失败/抛异常时撤销抓取并清理孤立 txt；两种口径都在文件首行写明。全量 Python `2346 passed / 1 skipped`、前端 135 文件 0 失败、pyflakes/ruff 全绿 | 本轮提交 |
 | 2026-12-25 | 112（单设备快捷操作新增「投屏」「重启设备」）| 按用户反馈在 `#side-ov-btns` 补两项：投屏切到工具→投屏页并直接拉起 scrcpy（复用 `toolScrcpy.click()`，未装 scrcpy 可用备用投屏）；重启设备经应用内二次确认弹窗（danger 配色、写明设备与 `adb reboot`、离线/录屏续录提示）后才下发 `run_custom("adb reboot")`，避免误触。新增 `power` 电源图标与 9 项前端回归。静态检查全绿，前端 135 文件 0 失败 | 本轮提交 |
 | 2026-12-28 | 113（拖拽上传提速：本机回环二进制通道，绕开 base64 + JSON 桥）| 用户反馈「当下的版本 文件拖动上传 还是会比较慢」。定位第 107 轮 1MB 分片只压低并发峰值，未减少过桥总字节（140MB 走 base64 JSON 桥实测 54.5s、膨胀 1/3）。新增 `backend/upload_http.py` 的 `UploadHTTPServer`（127.0.0.1 随机端口、随机 token、回环校验、CORS 预检、8MB 单请求上限、关闭时收尾）；`WebApi.file_upload_endpoint()` 暴露地址，`_accept_upload_part` 抽出供二进制与 base64 两通道共用；前端 `submitUpload` 优先 `fetch(Blob)` 直送 2MB 二进制分片，策略拦下时整任务从第 0 片回退 1MB base64 通道；高频进度百分比合并渲染、状态切换即时同步。新增 3 项后端 + 14 项前端回归，全量 Python `2349 passed / 1 skipped`、前端 136 文件 0 失败、pyflakes/ruff 全绿 | 本轮提交 |
+| 2026-12-28 | 114（借鉴公司内部 MonkeyTest 融入三项压测能力，剔除登录/授权）| 审查用户提供的 `MonkeyTest_src.zip`：剔除 `license.py`、`MonkeyLogin.py`、wxPython 界面与公司包名/备份盘硬编码；复用本程序现有 Monkey 架构，融入三项缺失能力：① 全系统黑 / 白名单压测（`--pkg-*-file` + 独占设备路径 + push 失败拒绝启动 + 结束清理）；② 同步 Logcat 系统级异常六类关键词告警与 `unexpected eof` 自恢复（分段 20 万行/8MB，告警入报告）；③ 崩溃 / ANR 后轻量设备现场采集（buddyinfo / interrupts / sched_debug / meminfo / ps / service list / dropbox，512KiB 上限，不采 bugreport）。前端补模式单选、异常采集开关与现场路径展示。新增 `core/monkey_list.py`、`core/monkey_logcat.py`、`core/monkey_status.py`、`tests/test_monkey_company_integration.py` 与 14 项前端断言；同步修正名单 push 不得向 adb 传 `long_path()` 的长路径约束。全量 Python `2357 passed / 1 skipped`、前端 136 文件 0 失败、pyflakes/ruff 全绿 | 本轮提交 |
 
 > 第 1–55 轮的更新日志已归档到 `docs/archive/AUDIT_CHECKLIST-rounds-01-56.md` §二；
 > 第 56、73、75–93 轮更新日志与第 74–82 轮台账已归档到 `docs/archive/AUDIT_CHECKLIST-rounds-74-93.md`。

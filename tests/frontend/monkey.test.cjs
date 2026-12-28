@@ -581,6 +581,75 @@ const watchdog = setTimeout(() => {
       "切回指定应用自动加载"), "切回指定应用模式后自动加载一次应用列表");
   }
 
+  console.log("[S] 黑/白名单与异常现场采集（借鉴公司内部 MonkeyTest）");
+  {
+    const { window, doc, calls, saved } = mkEnv();
+    await sleep(550);
+    click(window, doc.querySelector('.tool-subtab[data-tool-tab="monkey"]'));
+    await waitFor(() => doc.querySelectorAll(".monkey-row").length === 3, 3000, "加载应用");
+    const white = doc.getElementById("monkey-mode-white");
+    const black = doc.getElementById("monkey-mode-black");
+    ok(!!white && !!black && !!doc.getElementById("monkey-status-dump"),
+      "白/黑名单 radio 与异常采集开关存在");
+    ok(doc.getElementById("monkey-status-dump").checked === true,
+      "异常时采集现场默认开启");
+    white.checked = true;
+    white.dispatchEvent(new window.Event("change", { bubbles: true }));
+    ok(doc.getElementById("monkey-app-area").hidden === false, "白名单模式显示应用区");
+    ok(saved.some((p) => p.monkey_settings && JSON.parse(p.monkey_settings).mode === "whitelist"),
+      "白名单模式写入设置持久化");
+    const before = calls.filter((c) => c.fn === "monkey_start").length;
+    click(window, doc.getElementById("monkey-start"));
+    await sleep(60);
+    ok(calls.filter((c) => c.fn === "monkey_start").length === before,
+      "白名单未选包不下发 monkey_start");
+    const cb = doc.querySelector(".monkey-row input[type=checkbox]");
+    cb.checked = true;
+    cb.dispatchEvent(new window.Event("change", { bubbles: true }));
+    const dump = doc.getElementById("monkey-status-dump");
+    dump.checked = false;
+    dump.dispatchEvent(new window.Event("change", { bubbles: true }));
+    click(window, doc.getElementById("monkey-start"));
+    const s = calls.filter((c) => c.fn === "monkey_start").pop();
+    ok(!!s, "白名单选包后下发 monkey_start");
+    ok(s.args[18] === "whitelist", "第 19 参 list_mode=whitelist");
+    ok(Array.isArray(s.args[19]) && s.args[19].length === 1,
+      "第 20 参携带名单包名");
+    ok(s.args[20] === false, "第 21 参 capture_status=false");
+
+    black.checked = true;
+    black.dispatchEvent(new window.Event("change", { bubbles: true }));
+    ok(doc.getElementById("monkey-app-area").hidden === false, "黑名单模式也显示应用区");
+    ok(saved.some((p) => p.monkey_settings && JSON.parse(p.monkey_settings).mode === "blacklist"),
+      "黑名单模式写入设置持久化");
+  }
+  {
+    const state = {
+      mode: "blacklist", packages: ["com.foo.bar"], include_system: false,
+      event_count: "100", run_minutes: "", throttle: "100", seed: "", verbose: "1",
+      logcat: true, capture_status: true, ignore_crashes: true, ignore_timeouts: true,
+      ignore_security: false, monitor_native_crashes: false, pct: {},
+    };
+    const ev = { kind: "monkey_state", payload: { running: false, runs: [
+      { serial: "A1", script: "monkey --pkg-blacklist-file /data/local/tmp/x 100",
+        desc: "全系统(黑名单 1 包)", events: 100, crashes: 0, anrs: 0,
+        output: [], elapsed: 12, stopped: false, error: "",
+        log_dir: "/tmp/monkey_A1", report_file: "/tmp/monkey_A1/report.txt",
+        incident_file: "", logcat_file: "/tmp/monkey_A1/logcat.001.log", logcat_ok: true,
+        status_dir: "/tmp/monkey_A1/device_status",
+        logcat_alerts: [{ tag: "WATCHDOG_RESET", label: "Watchdog Reset" }],
+        log_files: [] },
+    ] } };
+    const { doc } = mkEnv({}, [ev], { monkey_settings: JSON.stringify(state) });
+    await waitFor(() => doc.getElementById("monkey-mode-black").checked === true, 3000, "回填黑名单");
+    ok(doc.getElementById("monkey-app-area").hidden === false, "回填黑名单后显示应用区");
+    ok(doc.getElementById("monkey-status-dump").checked === true, "回填 capture_status=true");
+    await waitFor(() => doc.getElementById("monkey-status-dir").textContent === "/tmp/monkey_A1/device_status",
+      3000, "现场目录");
+    ok(doc.getElementById("monkey-status-dir").textContent === "/tmp/monkey_A1/device_status",
+      "设备现场目录随状态展示");
+  }
+
   clearTimeout(watchdog);
   console.log("\n==============================================");
   console.log("结果：" + pass + " 通过 / " + fail + " 失败");

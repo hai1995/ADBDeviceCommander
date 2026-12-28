@@ -126,6 +126,7 @@
     appmgrList: $("appmgr-list"),
     // Monkey 压力测试
     monkeyModeApp: $("monkey-mode-app"), monkeyModeAll: $("monkey-mode-all"),
+    monkeyModeWhite: $("monkey-mode-white"), monkeyModeBlack: $("monkey-mode-black"),
     monkeyAppArea: $("monkey-app-area"), monkeyLoad: $("monkey-load"),
     monkeySystem: $("monkey-system"), monkeySearch: $("monkey-search"),
     monkeyCount: $("monkey-count"), monkeyPicked: $("monkey-picked"),
@@ -133,6 +134,7 @@
     monkeyThrottle: $("monkey-throttle"), monkeySeed: $("monkey-seed"),
     monkeyVerbose: $("monkey-verbose"),
     monkeyMinutes: $("monkey-minutes"), monkeyLogcat: $("monkey-logcat"),
+    monkeyStatusDump: $("monkey-status-dump"),
     monkeySelectAll: $("monkey-select-all"),
     monkeyPctTouch: $("monkey-pct-touch"), monkeyPctMotion: $("monkey-pct-motion"),
     monkeyPctPinchzoom: $("monkey-pct-pinchzoom"),
@@ -156,6 +158,7 @@
     monkeyLogPaths: $("monkey-logpaths"), monkeyLogDir: $("monkey-log-dir"),
     monkeyReportFile: $("monkey-report-file"),
     monkeyIncidentFile: $("monkey-incident-file"), monkeyLogcatFile: $("monkey-logcat-file"),
+    monkeyStatusDir: $("monkey-status-dir"),
     monkeyLogFiles: $("monkey-log-files"),
     // 工具区子 tab（截图 / 录屏 / 投屏 / 应用安装 / 应用管理 / 诊断包）：每项一个子 tab，
     // 整页展示该项全部功能；顺序可长按拖动调整，落盘 tool_tab_order。
@@ -5561,13 +5564,26 @@
   // 日志等级下拉的显示值 = -v 个数（简单0/一般1/详细2/最详细3），
   // 后端 log_level 档位映射 simple/normal/detail 由 verbose 已覆盖，这里直接透传 verbose。
 
+  const MONKEY_MODES = ["app", "all", "whitelist", "blacklist"];
+  function monkeyMode() {
+    if (els.monkeyModeWhite && els.monkeyModeWhite.checked) return "whitelist";
+    if (els.monkeyModeBlack && els.monkeyModeBlack.checked) return "blacklist";
+    if (els.monkeyModeAll && els.monkeyModeAll.checked) return "all";
+    return "app";
+  }
+
   function monkeyIsAppMode() {
-    return !!(els.monkeyModeApp && els.monkeyModeApp.checked);
+    return monkeyMode() === "app";
+  }
+
+  // 「指定应用 / 白名单 / 黑名单」都需要勾选包名，只有「全系统」不需要。
+  function monkeyNeedsPackages() {
+    return monkeyMode() !== "all";
   }
 
   function syncMonkeyMode() {
-    const app = monkeyIsAppMode();
-    if (els.monkeyAppArea) els.monkeyAppArea.hidden = !app;
+    const show = monkeyNeedsPackages();
+    if (els.monkeyAppArea) els.monkeyAppArea.hidden = !show;
   }
 
   /* ---------- Monkey 设置项持久化（config.json 的 monkey_settings） ----------
@@ -5582,6 +5598,7 @@
   ];
   const MONKEY_SAVED_BOOL_FIELDS = [
     ["monkeySystem", "include_system"], ["monkeyLogcat", "logcat"],
+    ["monkeyStatusDump", "capture_status"],
     ["monkeyIgnoreCrashes", "ignore_crashes"],
     ["monkeyIgnoreTimeouts", "ignore_timeouts"],
     ["monkeyIgnoreSecurity", "ignore_security"],
@@ -5596,7 +5613,7 @@
       if (raw !== "") pct[apiKey] = raw;
     });
     const out = {
-      mode: monkeyIsAppMode() ? "app" : "all",
+      mode: monkeyMode(),
       packages: monkeySelected.slice(),
       pct: pct,
     };
@@ -5632,9 +5649,15 @@
       } catch (_) { st = null; }   // 手改坏 / 旧格式：静默回退界面默认
     }
     if (st) {
-      // 模式单选
-      if (st.mode === "all" && els.monkeyModeAll) els.monkeyModeAll.checked = true;
-      else if (st.mode === "app" && els.monkeyModeApp) els.monkeyModeApp.checked = true;
+      // 模式单选（指定应用 / 全系统 / 白名单 / 黑名单）
+      const mode = MONKEY_MODES.indexOf(st.mode) >= 0 ? st.mode : "app";
+      const modeEl = {
+        app: els.monkeyModeApp, all: els.monkeyModeAll,
+        whitelist: els.monkeyModeWhite, blacklist: els.monkeyModeBlack,
+      };
+      MONKEY_MODES.forEach((m) => {
+        if (modeEl[m]) modeEl[m].checked = (m === mode);
+      });
       // 已选应用（去重、限长、限量，避免手改配置把界面撑爆）
       if (Array.isArray(st.packages)) {
         const seen = new Set();
@@ -5688,7 +5711,7 @@
      切到指定应用模式时再触发；每次会话只自动一次，手动按钮随时可强制刷新。 */
   function maybeAutoLoadMonkeyPackages() {
     if (monkeyPackagesLoaded || monkeyLoading || monkeyAutoLoadTried) return;
-    if (!monkeyIsAppMode()) return;
+    if (!monkeyNeedsPackages()) return;
     if (!firstChecked()) return;
     monkeyAutoLoadTried = true;
     loadMonkeyPackages();
@@ -5733,8 +5756,12 @@
     els.monkeyPicked.textContent = "";
     if (!monkeySelected.length) {
       els.monkeyPicked.className = "monkey-picked dim";
-      els.monkeyPicked.textContent = monkeyIsAppMode()
-        ? "未选择应用（将按全系统运行）" : "全系统模式（忽略已选应用）";
+      const m = monkeyMode();
+      els.monkeyPicked.textContent = m === "all"
+        ? "全系统模式（忽略已选应用）"
+        : (m === "whitelist" || m === "blacklist")
+          ? "未选择应用（" + (m === "whitelist" ? "白名单" : "黑名单") + "模式需至少勾选一个包）"
+          : "未选择应用（将按全系统运行）";
       return;
     }
     els.monkeyPicked.className = "monkey-picked";
@@ -5830,7 +5857,10 @@
       else minutes = "";
     }
     return {
-      packages: monkeyIsAppMode() ? monkeySelected.slice() : [],
+      packages: monkeyNeedsPackages() ? monkeySelected.slice() : [],
+      list_mode: (monkeyMode() === "whitelist" || monkeyMode() === "blacklist")
+        ? monkeyMode() : "",
+      capture_status: !(els.monkeyStatusDump && !els.monkeyStatusDump.checked),
       event_count: eventCount,
       throttle: (els.monkeyThrottle && els.monkeyThrottle.value) || "",
       seed: (els.monkeySeed && els.monkeySeed.value || "").trim(),
@@ -5915,7 +5945,8 @@
     // 日志落盘路径：测试报告 / 分段日志 / 崩溃即时文件 / 同步 logcat，随状态显示。
     if (els.monkeyLogPaths) {
       const hasPaths = !!(main.log_dir || main.report_file || main.incident_file ||
-        main.logcat_file || (main.log_files && main.log_files.length));
+        main.logcat_file || main.status_dir ||
+        (main.log_files && main.log_files.length));
       els.monkeyLogPaths.hidden = !hasPaths;
       if (hasPaths) {
         if (els.monkeyLogDir) els.monkeyLogDir.textContent = main.log_dir || "—";
@@ -5925,11 +5956,20 @@
           els.monkeyLogcatFile.textContent = main.logcat_ok
             ? (main.logcat_file || "—") : "未启用/失败";
         }
+        if (els.monkeyStatusDir) {
+          els.monkeyStatusDir.textContent = main.status_dir || "—";
+        }
         if (els.monkeyLogFiles) {
           els.monkeyLogFiles.textContent = (main.log_files || [])
             .map((p) => String(p).split(/[\\/]/).pop()).join("、") || "—";
         }
       }
+    }
+    // 系统级 logcat 告警（watchdog / native crash / 重启等）：结束跃变时汇总一次，
+    // 运行期间已由后端按 tag 限频推状态栏，这里不重复弹窗。
+    if (wasRunning && !nowRunning && (main.logcat_alerts || []).length) {
+      pushStatus("warn", "⚠ Monkey 期间 Logcat 捕获 " + main.logcat_alerts.length
+        + " 条系统级异常告警，详见报告。");
     }
     // 结束且发现崩溃 / ANR：只在「运行中→结束」这一次跃变时提示。
     // 后端每 0.8s 广播一次状态，若每帧都弹会刷屏；跃变判断保证只弹一次。
@@ -5949,7 +5989,7 @@
     if (monkeyRunning) return;
     saveMonkeySettings();   // 启动前把当前设置（含防抖未落盘的输入）强制落盘
     const params = monkeyCollectParams();
-    if (monkeyIsAppMode() && !params.packages.length) {
+    if (monkeyNeedsPackages() && !params.packages.length) {
       return pushStatus("warn", "⚠ 请先勾选至少一个应用，或切换到「全系统」模式。");
     }
     // 事件数与时长二选一：两个都空时早退，给出明确提示（后端也会校验，这里省一次往返）。
@@ -5964,7 +6004,8 @@
       params.monitor_native_crashes, false, "",
       // 第 13 位 duration（秒）已移除，留空串占位对齐后端签名；
       // 之后依次是 log_level / run_minutes / logcat / buffers / save_dir
-      null, params.run_minutes, params.logcat, [], params.save_dir));
+      null, params.run_minutes, params.logcat, [], params.save_dir,
+      params.list_mode, params.packages, params.capture_status));
     if (!res) { setMonkeyRunning(false); return; }
     if (res.ok === false) {
       setMonkeyRunning(false);
@@ -12496,12 +12537,12 @@
     if (els.appmgrSearch) els.appmgrSearch.addEventListener("input", renderAppmgrList);
     if (els.appmgrSystem) els.appmgrSystem.addEventListener("change", loadAppmgrPackages);
     // Monkey 压力测试
-    if (els.monkeyModeApp) els.monkeyModeApp.addEventListener("change", () => {
-      syncMonkeyMode(); renderMonkeyPicked(); saveMonkeySettings();
-      maybeAutoLoadMonkeyPackages();   // 从全系统切回指定应用时补自动读取
-    });
-    if (els.monkeyModeAll) els.monkeyModeAll.addEventListener("change", () => {
-      syncMonkeyMode(); renderMonkeyPicked(); saveMonkeySettings();
+    [["monkeyModeApp"], ["monkeyModeAll"],
+     ["monkeyModeWhite"], ["monkeyModeBlack"]].forEach(([k]) => {
+      if (els[k]) els[k].addEventListener("change", () => {
+        syncMonkeyMode(); renderMonkeyPicked(); saveMonkeySettings();
+        maybeAutoLoadMonkeyPackages();   // 从全系统切回需选包模式时补自动读取
+      });
     });
     if (els.monkeyLoad) els.monkeyLoad.addEventListener("click", loadMonkeyPackages);
     // 全选 / 取消全选：只作用于当前搜索过滤出的可见应用，避免误选被过滤项。
@@ -12548,6 +12589,7 @@
     });
     if (els.monkeyVerbose) els.monkeyVerbose.addEventListener("change", saveMonkeySettings);
     if (els.monkeyLogcat) els.monkeyLogcat.addEventListener("change", saveMonkeySettings);
+    if (els.monkeyStatusDump) els.monkeyStatusDump.addEventListener("change", saveMonkeySettings);
     MONKEY_PCT_KEYS.forEach(([elKey]) => {
       const el = els[elKey];
       if (!el) return;
