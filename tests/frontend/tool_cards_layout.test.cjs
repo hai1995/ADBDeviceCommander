@@ -228,25 +228,36 @@ const pane = (doc, key) => doc.querySelector('.tool-pane[data-tool-pane="' + key
     ok(!!opts, "开关容器 .rec-opts 仍在 #rec-pane 内");
     const ids = Array.from(opts.querySelectorAll("input[type=checkbox]"))
       .map((c) => c.id);
-    ok(ids.join(",") === "rec-logcat,rec-logcat-narrow,rec-mic,rec-zip," +
-         "rec-pointer-location,rec-show-touches,auto-open-rec",
-       "开关顺序：同步 logcat / 录制中收窄 logcat / 电脑麦克风 / 打包 zip / " +
-       "指针位置 / 触摸圆点 / 自动打开文件夹（实际 " + ids.join(",") + "）");
+    ok(ids.join(",") === "rec-logcat,rec-mic,rec-zip," +
+         "rec-pointer-location,rec-show-touches,auto-open-rec,rec-logcat-narrow",
+       "开关顺序：同步 logcat / 电脑麦克风 / 打包 zip / 指针位置 / " +
+       "触摸圆点 / 自动打开文件夹 / 收窄 logcat（收窄移至末尾，实际 " + ids.join(",") + "）");
     ok(ids.indexOf("rec-logcat") === 0, "「同步录制 logcat」仍是第一个开关");
-    ok(ids.indexOf("rec-logcat-narrow") === 1,
-       "「录制中收窄 logcat」紧跟「同步录制 logcat」（附属于它）");
+    ok(ids.indexOf("rec-logcat-narrow") === ids.length - 1,
+       "「录制中收窄 logcat」位于开关组末尾");
     ok(doc.getElementById("rec-logcat-narrow").checked === false,
        "收窄默认关闭（与 core/prefs.py 的 rec_logcat_narrow 默认值一致，保证日志完整）");
     const warn = doc.getElementById("rec-narrow-warn");
-    ok(!!warn && warn.textContent.includes("V / D") &&
+    ok(!!warn && warn.querySelector(".rec-narrow-warn-t") &&
+       warn.querySelector(".rec-narrow-warn-s"),
+       "风险提示采用主标题 + 副标题两段式");
+    ok(warn.textContent.includes("V / D") &&
        warn.textContent.includes("events / radio / kernel") &&
        warn.textContent.includes("无法补回"),
-       "收窄开关下方常驻醒目风险说明，明确列出会丢哪些日志且不可补回");
-    ok((doc.getElementById("rec-logcat-narrow").label ||
+       "主副标题风险说明简明点出会丢哪些日志且不可补回");
+    const narrowLabel = (doc.getElementById("rec-logcat-narrow").label ||
         doc.querySelector("label[for=rec-logcat-narrow]") ||
-        doc.getElementById("rec-logcat-narrow").closest("label")
-       ).textContent.includes("会导致日志缺失"),
-       "收窄开关标签本身也标出会导致日志缺失");
+        doc.getElementById("rec-logcat-narrow").closest("label"));
+    ok(narrowLabel.title.includes("日志会缺失且无法事后补回") &&
+       narrowLabel.querySelector(".warn-mark"),
+       "收窄开关标签精简，用 ⚠ 标记 + tooltip 交代日志缺失风险");
+    const help = doc.getElementById("rec-help");
+    ok(!!help && help.tagName === "DETAILS" && !help.hasAttribute("open"),
+       "详细辅助说明收进手风琴且默认关闭");
+    ok(help.textContent.includes("Media Foundation") &&
+       help.textContent.includes("虚拟麦克风") &&
+       help.textContent.includes("57 分钟"),
+       "手风琴内保留完整技术口径与排障细节");
   }
 
   clearTimeout(watchdog);

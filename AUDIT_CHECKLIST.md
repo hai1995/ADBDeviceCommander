@@ -269,6 +269,12 @@
 |----|------|------|------|----------|
 | UX-114-01 | 低 | ✅ 已优化（114轮） | `core/monkey.py`、`core/monkey_list.py`、`core/monkey_logcat.py`、`core/monkey_status.py`、`core/monkey_report.py`、`backend/controllers/monkey.py`、`frontend/index.html`、`frontend/js/app.js`、`tests/test_monkey_company_integration.py`、`tests/frontend/monkey.test.cjs` | 用户提供公司 MonkeyTest 源码要求审查后借鉴融入，并明确取消登录 / 授权。审查结论：原有 wxPython 界面、`license.py`、`MonkeyLogin.py` 与公司包名/备份盘硬编码全部剔除；本程序既有 Monkey 模块在参数白名单、崩溃栈提取与报告上更完善，但缺少三项实战能力并已融合：① **全系统黑 / 白名单压测**——名单经 `%TEMP%` 中转 push 到设备端每会话独占路径 `/data/local/tmp/adc_monkey_<mode>_<token>.txt`，命令加 `--pkg-whitelist-file` / `--pkg-blacklist-file`，与 `-p` 模式互斥，push 失败直接报错绝不退化为全系统压测，结束清理设备端与本地文件；② **同步 Logcat 系统级异常告警与自恢复**——逐行读线程分段落盘（20 万行/8MB），实时识别 watchdog / native crash / system_server 重启 / vold / Java 异常 / SELinux 六类关键异常并限频告警、写入报告，`unexpected eof` 断流自动 `logcat -c` 重连（上限 3 次）；③ **崩溃 / ANR 后设备现场采集**——自动抓取 buddyinfo / interrupts / sched_debug / meminfo / ps / service list / dropbox（单文件 512KiB 上限、单项超时与 `ps -ef` 回退，刻意不采几十 MB 的 bugreport），报告标注现场目录。前端增加白名单 / 黑名单模式单选、异常采集开关与现场路径展示，设置持久化与启动参数透传同步更新。新增 8 项后端 + 14 项前端回归。 |
 
+### 第115轮 录制面板精简与手风琴折叠（UX-115）
+
+| ID | 级别 | 状态 | 位置 | 问题摘要 |
+|----|------|------|------|----------|
+| UX-115-01 | 低 | ✅ 已优化（115轮） | `frontend/index.html`、`frontend/css/app.css`、`tests/frontend/tool_cards_layout.test.cjs`、`tests/frontend/rec_limit_hint.test.cjs`、`tests/frontend/rec_cancel.test.cjs` | 用户反馈录屏页「太多文字与太多黄色警告色，界面看着不够舒服」，要求将「录制中收窄 logcat」放末尾、警告改主副标题并凝练文字、细节收进默认关闭的手风琴。修复：① 收窄开关移至 `.rec-opts` 末尾，标签缩为「⚠ 录制中收窄 logcat」，去掉整块琥珀边框，仅保留 ⚠ 标记与含完整后果的 tooltip；顶部 `.tool-desc` 压成一句话；② `#rec-narrow-warn` 与 `.rec-limit` 统一「主标题 + 副标题」紧凑两段式，警告色只落在主标题与左侧 3px 细边，取消整块黄底，副标题一句话写明风险 / 续流要点；③ 新增默认关闭的 `<details class="rec-help">` 手风琴收纳 logcat 全量/收窄口径、麦克风无声排障、Media Foundation 同源合成与 20 次/57 分钟续流上限、overlay 恢复与取消录制等细节；④ 录制口径、开关默认值、后端行为均未改动。更新 3 项前端回归并新增手风琴与主副标题断言。 |
+
 ---
 
 ## 四、待办清单（下一轮目标）

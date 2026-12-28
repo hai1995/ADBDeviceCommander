@@ -56,20 +56,28 @@ function boot(overrides, srcTransform) {
 }
 
 (async () => {
-  // ---------- 1) 静态：录屏卡片里常驻上限提示 ----------
+  // ---------- 1) 静态：录屏卡片里常驻紧凑上限提示 + 手风琴内保留细节 ----------
   const d0 = new JSDOM(html);
-  const hint = d0.window.document.querySelector("#rec-body .rec-limit");
+  const body = d0.window.document.querySelector("#rec-body");
+  const hint = body && body.querySelector(".rec-limit");
   ok(!!hint, "录屏卡片必须常驻「建议最大录制时长」提示");
-  const txt = (hint && hint.textContent) || "";
-  ok(/3\s*分钟/.test(txt), "提示语要给出具体续流周期（3 分钟）");
-  ok(/180/.test(txt), "要说明 180 秒这个硬上限（用户才知道到点为什么续流）");
-  ok(/续流/.test(txt), "要说明程序会自己续流");
-  ok(/(无需|不用).*(操作|手动)/.test(txt), "要明确告诉用户不需要手动干预");
-  ok(/接上|续录|重拉/.test(txt), "要说清到点会自动接着录，而不是就此停掉");
+  ok(!!(hint && hint.querySelector(".rec-limit-t")) &&
+     !!(hint && hint.querySelector(".rec-limit-s")),
+     "续流提示采用主标题 + 副标题的紧凑两段式");
+  const short = (hint && hint.textContent) || "";
+  ok(/3\s*分钟/.test(short) && /同一个|完整/.test(short),
+     "常驻主副标题给出续流周期与单文件完整 MP4");
+  ok(/180/.test(short) && /(无需|不用).*(操作|手动)/.test(short) && /续流/.test(short),
+     "常驻副标题给出 180 秒硬上限、自动续流与无需手动干预");
+  ok(short.length < 140, "主副标题保持精简，不再是一整块长文");
+  const help = body && body.querySelector("#rec-help");
+  ok(!!help && help.tagName === "DETAILS" && !help.hasAttribute("open"),
+     "技术细节收进默认关闭的手风琴");
+  const txt = (body && body.textContent) || "";
+  ok(/接上|续录|重拉|自动重拉/.test(txt), "要说清到点会自动接着录，而不是就此停掉");
   // [v36 全走 MF] 单文件续流无拼接缺口：提示要如实写明「没有画面缺口」，
   // 让用户知道回放时不会被老式分段拼接的 1 秒缝隙打断。
   ok(/没有.*缺口|无.*缺口/.test(txt), "要写明单文件续流没有拼接缺口（区别于老式分段合并）");
-  // 用户要的是「一个完整 mp4」：单文件模式下停止后直接完成同一个文件，不再有合并动作。
   ok(/同一个|完整/.test(txt), "要写明全程写入同一个完整 mp4");
   ok(!/合并/.test(txt), "不应再出现「合并」——v36 起无分段拼接，停止即完成单文件");
   ok(/Media Foundation|媒体基础/i.test(txt), "要说明合成由系统媒体基础完成");

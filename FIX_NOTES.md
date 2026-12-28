@@ -1,6 +1,9 @@
 # 修复说明
 
-- **借鉴公司内部 MonkeyTest 融入三项压测能力（最新一轮，第 114 轮，用户提供源码）**：
+- **录制面板精简：收窄选项移至末尾、主副标题式警示、细节收进手风琴（最新一轮，第 115 轮，用户反馈）**：
+  用户反馈「界面太多文字与太多黄色的警告色，看着不够舒服」。本轮只改前端呈现、不改任何录制口径与开关默认值：① `frontend/index.html` 把「录制中收窄 logcat」开关移到 `.rec-opts` 末尾并精简标签为一行，风险改由 tooltip + 单个琥珀 ⚠ 标记承担；顶部 `.tool-desc` 压成一句话；② `#rec-narrow-warn` 与 `.rec-limit` 改为「主标题 + 副标题」紧凑两段式，警告色只落在主标题与左侧 3px 细边，副标题用常规色凝练表述，取消整块黄/琥珀底色；③ 新增默认关闭的 `<details class="rec-help">` 手风琴，logcat 全量/收窄口径、麦克风排障、Media Foundation 同源合成与续流上限（20 次 / 约 57 分钟）、overlay 与取消录制等长文全部收进其中，需要深究时展开；④ `frontend/css/app.css` 去除 `.rec-narrow-opt` 整块琥珀边框、收紧提示内边距、补手风琴样式与减少动效适配。新增/更新 `tool_cards_layout`、`rec_limit_hint`、`rec_cancel` 三项前端回归。详见第 115 轮正文。
+
+- **借鉴公司内部 MonkeyTest 融入三项压测能力（第 114 轮，用户提供源码）**：
   用户提供 `MonkeyTest_src.zip` 要求审查后借鉴融入，并明确取消登录 / 授权。
   源码审查：`license.py`（在线授权校验 + 硬编码密钥）、`view/MonkeyLogin.py`
   （硬编码 mosi/mosi 登录）、`splash.py` 与整个 wxPython 界面、公司包名排序

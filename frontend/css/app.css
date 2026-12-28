@@ -1571,15 +1571,16 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
    左侧竖条 + 低饱和底，避免与真正的错误提示抢注意力。 */
 .rec-limit {
   display: flex; flex-direction: column; gap: 2px;
-  /* 这一块在录屏卡里排在操作区块**下方**（按钮 / 开关先出现，说明沉底）：
-     所以是上外边距留白，不留下边距——否则卡片底部会多出一段空白。 */
-  margin: 10px 0 0; padding: 7px 10px 7px 12px;
-  font-size: var(--fs-sm); line-height: 1.65; color: var(--text-2);
-  background: var(--warn-soft);
-  border-left: 3px solid var(--warn);
+  /* 主副标题式的紧凑提示：操作要点常驻，技术细节收进下方手风琴；
+     取消大片琥珀底，仅左侧细边用主色，避免整页都是警告色。 */
+  margin: 10px 0 0; padding: 6px 10px 6px 12px;
+  font-size: var(--fs-sm); line-height: 1.55; color: var(--text-2);
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
   border-radius: 4px;
 }
-.rec-limit .rec-limit-t { color: var(--warn); font-weight: 600; }
+.rec-limit .rec-limit-t { color: var(--text); font-weight: 600; }
+.rec-limit .rec-limit-s { color: var(--text-2); }
 /* 录制时长（紧贴「停止录制」）：录制中实时走动，等宽数字 + 固定秒位宽度，
    避免每秒刷新把后面的「取消录制」推来推去。空闲时整块隐藏（[hidden] 必须
    显式写回来：作者样式的 display 会盖掉浏览器默认的 [hidden]{display:none}）。 */
@@ -2016,22 +2017,51 @@ body.col-resizing .splitter::before { background: var(--accent); box-shadow: 0 0
   transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease;
 }
 .rec-opts .chk:hover { background: var(--surface-2); border-color: var(--line); }
-/* 收窄 logcat 是「以日志完整性换 USB 负载」的可选模式：芯片本身带琥珀色
-   警示边，勾选态更明显；下方常驻说明块把会丢什么、何时才该开讲清楚。 */
-.rec-opts .chk.rec-narrow-opt { color: var(--warn); border-color: var(--warn); }
-.rec-opts .chk.rec-narrow-opt:hover { background: var(--warn-soft); }
+/* 收窄 logcat 是「以日志完整性换 USB 负载」的可选模式，排在开关组末尾：
+   芯片保持中性，仅一个琥珀色 ⚠ 标记提示风险，避免整片警告色；
+   下方紧凑警示用「主标题（警告色）+ 副标题（常规色）」交代会丢什么。 */
+.rec-opts .chk.rec-narrow-opt { color: var(--text-2); }
+.rec-opts .chk.rec-narrow-opt:hover { background: var(--surface-2); border-color: var(--line); }
+.rec-opts .chk.rec-narrow-opt .warn-mark { color: var(--warn); margin-right: 4px; }
 .rec-narrow-warn {
-  color: var(--warn); background: var(--warn-soft);
-  border: 1px solid var(--warn); border-left: 3px solid var(--warn);
-  border-radius: var(--r-sm); padding: 8px 12px;
-  font-size: var(--fs-sm); line-height: 1.65; margin: 0 0 10px;
+  display: flex; flex-direction: column; gap: 2px;
+  background: var(--surface-2); border-left: 3px solid var(--warn);
+  border-radius: 4px; padding: 6px 10px 6px 12px;
+  font-size: var(--fs-sm); line-height: 1.55; margin: 0 0 10px;
 }
-.rec-narrow-warn b { font-weight: 600; }
-.rec-narrow-warn code {
+.rec-narrow-warn-t { color: var(--warn); font-weight: 600; }
+.rec-narrow-warn-s { color: var(--text-2); }
+.rec-narrow-warn-s b { color: var(--text); font-weight: 600; }
+.rec-narrow-warn code, .rec-help code {
   font-family: var(--font-mono, monospace);
   padding: 0 3px; border-radius: 3px;
-  background: var(--surface-2);
+  background: var(--bg-2);
 }
+/* 详细辅助说明手风琴：默认关闭，需要深究口径 / 排障时再展开 */
+.rec-help {
+  margin: 10px 0 0; padding: 6px 11px;
+  border: 1px solid var(--line); border-radius: var(--r-sm);
+  background: var(--surface-2);
+  font-size: var(--fs-sm); line-height: 1.65; color: var(--text-2);
+}
+.rec-help > summary {
+  cursor: pointer; color: var(--text-2); font-weight: 600;
+  list-style: none; display: flex; align-items: center; gap: 7px;
+  user-select: none;
+}
+.rec-help > summary::-webkit-details-marker { display: none; }
+.rec-help > summary::before {
+  content: "▸"; color: var(--accent); font-size: 11px;
+  transition: transform .16s ease;
+}
+.rec-help[open] > summary::before { transform: rotate(90deg); }
+.rec-help > summary:hover { color: var(--accent); }
+.rec-help-body {
+  padding-top: 7px; margin-top: 7px; border-top: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 8px;
+}
+.rec-help-body p { margin: 0; }
+.rec-help-body b { color: var(--text); font-weight: 600; }
 /* 工具页滚动区下沉：顶部「保存目录行 + 子 tab 栏」固定，只有子面板内容区滚动。
    用户实测：整页滚动时顶部的子 tab 栏跟着一起滚走，想切到别的工具得先滚回顶部。
    改为 tab 自身不滚（overflow:hidden），#tool-panes 吃满剩余高度并在内部滚动；
@@ -3658,7 +3688,8 @@ body.tool-sorting, body.tool-sorting * {
 /* 尊重系统“减少动态效果”偏好 */
 @media (prefers-reduced-motion: reduce) {
   .btn, .tab-btn, .tool-subtab, .device-card, .cmd-chip, .wifi-chip,
-  .theme-opt, .shot-preview-frame, .shot-auth-help > summary::before {
+  .theme-opt, .shot-preview-frame, .shot-auth-help > summary::before,
+  .rec-help > summary::before {
     transition: none !important;
   }
   .btn:hover:not(:disabled), .tab-btn:hover, .tool-subtab:hover,

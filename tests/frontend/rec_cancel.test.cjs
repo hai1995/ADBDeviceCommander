@@ -183,7 +183,9 @@ watchdog.unref && watchdog.unref();
     "分段提示语要排在按钮行之后（说明沉底，别把按钮挤下去）");
   ok(order.indexOf(hint) > order.indexOf(opts),
     "分段提示语也要排在开关组之后");
-  ok(order[order.length - 1] === hint, "提示语是录屏卡的最后一块（真正在「区块下方」）");
+  const help = body.querySelector("#rec-help");
+  ok(!!help && order.indexOf(hint) < order.indexOf(help),
+    "详细手风琴排在续流提示之后（操作区与要点先看，细节最后折叠）");
   ok(/3\s*分钟/.test(hint.textContent) && /完整|同一个/.test(hint.textContent),
     "提示语内容本身不能丢（3 分钟 / 单文件完整 MP4 仍要写明）");
 
