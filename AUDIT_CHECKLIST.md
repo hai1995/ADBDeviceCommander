@@ -275,6 +275,12 @@
 |----|------|------|------|----------|
 | UX-115-01 | 低 | ✅ 已优化（115轮） | `frontend/index.html`、`frontend/css/app.css`、`tests/frontend/tool_cards_layout.test.cjs`、`tests/frontend/rec_limit_hint.test.cjs`、`tests/frontend/rec_cancel.test.cjs` | 用户反馈录屏页「太多文字与太多黄色警告色，界面看着不够舒服」，要求将「录制中收窄 logcat」放末尾、警告改主副标题并凝练文字、细节收进默认关闭的手风琴。修复：① 收窄开关移至 `.rec-opts` 末尾，标签缩为「⚠ 录制中收窄 logcat」，去掉整块琥珀边框，仅保留 ⚠ 标记与含完整后果的 tooltip；顶部 `.tool-desc` 压成一句话；② `#rec-narrow-warn` 与 `.rec-limit` 统一「主标题 + 副标题」紧凑两段式，警告色只落在主标题与左侧 3px 细边，取消整块黄底，副标题一句话写明风险 / 续流要点；③ 新增默认关闭的 `<details class="rec-help">` 手风琴收纳 logcat 全量/收窄口径、麦克风无声排障、Media Foundation 同源合成与 20 次/57 分钟续流上限、overlay 恢复与取消录制等细节；④ 录制口径、开关默认值、后端行为均未改动。更新 3 项前端回归并新增手风琴与主副标题断言。 |
 
+### 第116轮 单设备快捷操作补齐 Root / Remount（UX-116）
+
+| ID | 级别 | 状态 | 位置 | 问题摘要 |
+|----|------|------|------|----------|
+| UX-116-01 | 低 | ✅ 已优化（116轮） | `frontend/index.html`、`frontend/js/app.js`、`tests/frontend/side_overview.test.cjs` | 用户在单设备「快捷操作」中要求增加 `root` 与 `remount`。在 `#side-ov-btns` 末尾（重启设备前）增加 `data-side-act="root"` 与 `"remount"` 两项，点击分别调用 `api.run_custom("adb root")` / `"adb remount"`，由后端自动注入 `-s <serial>` 并套用 `rootguard`（已 root / 录屏中跳过 `adb root`，避免无谓重启 adbd 打断在途操作），无需二次确认，成功后状态栏给出简短反馈；新增 `root`（盾牌+钥匙孔）与 `remount`（叠层）图标、悬停提示（adbd 短暂离线、remount 需先 root），沿用在线 / 勾选禁用规则，多设备场景不显示概览也就不会误下发。新增 10 项前端断言。 |
+
 ---
 
 ## 四、待办清单（下一轮目标）

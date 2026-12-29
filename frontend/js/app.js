@@ -732,6 +732,10 @@
     "wifi": '<path d="M2 8.5a15 15 0 0 1 20 0"/><path d="M5.5 12.5a10 10 0 0 1 13 0"/><path d="M9 16.5a5 5 0 0 1 6 0"/><circle cx="12" cy="20" r="1"/>',
     // 重启设备（电源符号）：与「刷新」区分，明确是让设备断电重启
     "power": '<path d="M12 2v10"/><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/>',
+    // adb root（盾牌 + 钥匙孔）：提权 / 以 root 重启 adbd
+    "root": '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="11" r="1.8"/><path d="M12 12.8V16"/>',
+    // adb remount（叠层）：把系统分区从只读重新挂载为可写
+    "remount": '<path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 12l10 5 10-5"/><path d="M2 17l10 5 10-5"/>',
     // 应用安装包：盒子 + 向下的箭头
     "package": '<path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5"/><path d="M12 13v8"/>',
     "x": '<path d="M18 6L6 18"/><path d="M6 6l12 12"/>',
@@ -2653,6 +2657,10 @@
         hint = "打开 Logcat 页";
       } else if (act === "mirror") {
         hint = "开启 Scrcpy 投屏（未安装 scrcpy 时可在投屏页选备用投屏）";
+      } else if (act === "root") {
+        hint = "对当前设备下发 adb root（会重启 adbd，设备短暂离线；已是 root 或录屏中时后端自动跳过）";
+      } else if (act === "remount") {
+        hint = "对当前设备下发 adb remount（解除系统分区只读挂载，需先 root）";
       } else if (act === "reboot") {
         hint = "向当前设备下发 adb reboot（需二次确认，设备会暂时离线）";
       }
@@ -2815,6 +2823,16 @@
         const res = await callApi(api.run_custom("adb reboot"));
         if (res && res.ok) {
           pushStatus("ok", "↻ 已向 " + name + " 下发重启命令，等待设备重新上线");
+        }
+      } else if (act === "root" || act === "remount") {
+        // 与内置命令同源：run_custom 由后端自动注入 -s <serial>，并套用
+        // rootguard（已 root / 录屏中自动跳过 adb root，避免无谓重启 adbd）。
+        const cmd = act === "root" ? "adb root" : "adb remount";
+        const res = await callApi(api.run_custom(cmd));
+        if (res && res.ok) {
+          pushStatus("ok", act === "root"
+            ? "↻ 已下发 adb root，adbd 可能短暂重连"
+            : "✓ 已下发 adb remount");
         }
       }
     });

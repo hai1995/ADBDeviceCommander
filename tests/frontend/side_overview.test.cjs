@@ -216,6 +216,45 @@ const dev = (serial, extra) => Object.assign({
        "确认后 → 下发 adb reboot");
   }
 
+  console.log("\n[7] 新增快捷操作：Root / Remount 下发 adb root / adb remount");
+  {
+    const t5 = await boot([
+      BOOT,
+      { kind: "devices", payload: { items: [dev("A1")] } },
+    ]);
+    const d5 = t5.doc;
+    const rootBtn = d5.querySelector('#side-ov-btns [data-side-act="root"]');
+    const remountBtn = d5.querySelector('#side-ov-btns [data-side-act="remount"]');
+    ok(!!rootBtn && !!remountBtn && !rootBtn.disabled && !remountBtn.disabled,
+       "Root / Remount 按钮存在且在线勾选时可用");
+    ok(rootBtn.textContent.includes("Root") && remountBtn.textContent.includes("Remount"),
+       "按钮文案分别为 Root / Remount");
+    ok(!!rootBtn.querySelector("svg.btn-ic") && !!remountBtn.querySelector("svg.btn-ic"),
+       "两个新按钮都注入了图标（root / remount）");
+    ok(/adb root/.test(rootBtn.title) && /adbd/.test(rootBtn.title),
+       "Root 提示写明 adb root 与 adbd 短暂离线");
+    ok(/adb remount/.test(remountBtn.title) && /需先 root/.test(remountBtn.title),
+       "Remount 提示写明 adb remount 与前置条件");
+    rootBtn.click();
+    ok(await waitFor(() => t5.calls.some((c) => c.fn === "run_custom"
+      && c.args[0] === "adb root"), 3000, "run_custom adb root"),
+       "点击 Root → 下发 adb root");
+    ok(d5.getElementById("confirm-modal").classList.contains("hidden"),
+       "Root 不需二次确认（后端 rootguard 已拦截重复/录屏中 root）");
+    remountBtn.click();
+    ok(await waitFor(() => t5.calls.some((c) => c.fn === "run_custom"
+      && c.args[0] === "adb remount"), 3000, "run_custom adb remount"),
+       "点击 Remount → 下发 adb remount");
+
+    // 离线 / 未勾选时与前 8 项快捷操作同样禁用，避免多设备误下发
+    t5.push({ kind: "devices", payload: { items: [dev("A1", { checked: false })] } });
+    ok(await waitFor(() => rootBtn.disabled && remountBtn.disabled, 3000, "未勾选禁用"),
+       "未勾选设备时 Root / Remount 一起禁用");
+    t5.push({ kind: "devices", payload: { items: [dev("A1", { ok: false })] } });
+    ok(await waitFor(() => /设备当前离线/.test(rootBtn.title), 3000, "离线提示"),
+       "设备离线时禁用并给出离线提示");
+  }
+
   console.log("\n" + "=".repeat(46));
   console.log("结果：" + pass + " 通过 / " + fail + " 失败");
   process.exit(fail ? 1 : 0);
