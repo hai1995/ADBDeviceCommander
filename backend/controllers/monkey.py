@@ -171,20 +171,19 @@ class MonkeyMixin:
             base_dir = ""
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
 
-        # 黑 / 白名单：先在本机 %TEMP% 生成一份名单文件，各设备 worker 用 adb push
-        # 到各自会话路径；push 失败绝不静默退化为全系统压测（黑名单尤其危险）。
-        list_local_file = ""
+        # 黑 / 白名单：名单内容只生成一次，但**每台设备各自写一份本机中转文件**
+        #（按会话 token 命名），worker 在 finally 里只删自己那份。旧实现所有设备
+        # 共用一份文件，先结束的 worker 一删，尚未执行 adb push 的设备就会因文件
+        # 消失而静默不启动。push 失败绝不静默退化为全系统压测（黑名单尤其危险）。
+        list_content_text = ""
         if lm:
             try:
-                list_local_file = os.path.join(
-                    tempfile.gettempdir(),
-                    f"adc_monkey_{lm}_{stamp}_{next(_RUN_TOKENS)}.txt")
-                _write_text_atomic(list_local_file,
-                                   monkey_list.list_content(params["list_packages"]))
-            except Exception as e:  # noqa: BLE001  名单写盘失败即拒绝启动
+                list_content_text = monkey_list.list_content(params["list_packages"])
+            except Exception as e:  # noqa: BLE001  名单内容不合法即拒绝启动
                 return {"ok": False, "reason": f"黑/白名单文件准备失败：{e}"}
 
         started = []
+        created_locals = {}     # token -> 本机中转名单路径（仅本次调用生成的）
         with self._monkey_lock:
             for s in targets:
                 run = self._monkey_runs.get(s)
@@ -209,6 +208,17 @@ class MonkeyMixin:
                         incident_file = os.path.join(dev_dir, "incidents.txt")
                     except Exception:  # noqa: BLE001  单设备目录失败不影响其它设备
                         dev_dir, incident_file = "", ""
+                dev_list_local = ""
+                if lm:
+                    try:
+                        dev_list_local = os.path.join(
+                            tempfile.gettempdir(),
+                            f"adc_monkey_{lm}_{stamp}_{token}.txt")
+                        _write_text_atomic(dev_list_local, list_content_text)
+                        created_locals[token] = dev_list_local
+                    except Exception as e:  # noqa: BLE001  单设备名单写盘失败跳过该设备
+                        self._push_status("warn", f"⚠ [{s}] 名单文件准备失败：{e}")
+                        continue
                 self._monkey_runs[s] = {
                     "script": dev_script, "desc": desc, "proc": None,
                     "started": now, "done": False, "exit": None,
@@ -222,17 +232,18 @@ class MonkeyMixin:
                     "logcat": bool(logcat), "logcat_buffers": list(logcat_buffers or []),
                     "log_proc": None, "logcat_alerts": [], "status_dir": "",
                     "list_mode": lm, "list_remote": dev_path,
-                    "list_local_file": list_local_file,
+                    "list_local_file": dev_list_local,
                     "capture_status": bool(capture_status),
                     "report_file": "",
                 }
                 started.append((s, token))
         if not started:
-            with contextlib.suppress(Exception):
-                if list_local_file:
-                    os.remove(long_path(list_local_file))
+            for p in created_locals.values():
+                with contextlib.suppress(Exception):
+                    os.remove(long_path(p))
             return {"ok": False, "reason": "所选设备已在运行 monkey"}
 
+        claimed = set()
         for s, token in started:
             try:
                 with self._monkey_lock:
@@ -245,8 +256,10 @@ class MonkeyMixin:
                 self.workers.spawn(f"monkey_{s}_{token}", self._monkey_worker,
                                    s, r.get("script", script), desc, token, dev_dir,
                                    incident_file, want_logcat, logcat_buffers,
-                                   lm, r.get("list_remote", ""), list_local_file,
+                                   lm, r.get("list_remote", ""),
+                                   r.get("list_local_file", ""),
                                    bool(capture_status))
+                claimed.add(token)
             except Exception as e:  # noqa: BLE001  线程起不来必须回滚占位状态
                 with self._monkey_lock:
                     run = self._monkey_runs.get(s)
@@ -256,18 +269,26 @@ class MonkeyMixin:
                         run["error"] = f"无法启动测试线程：{e}"
                 started = [x for x in started if x[0] != s]
         if not started:
-            with contextlib.suppress(Exception):
-                if list_local_file:
-                    os.remove(long_path(list_local_file))
+            for t, p in created_locals.items():
+                if t not in claimed:
+                    with contextlib.suppress(Exception):
+                        os.remove(long_path(p))
             return {"ok": False, "reason": "无法启动 monkey 测试线程"}
         # 定时自动停止：一条共享看门狗线程盯所有带 deadline 的设备；它只检查
         # 到点后调 monkey_stop，不重复起 adb（有多台需要停时一次批量停）。
         if duration_s:
             self.workers.spawn("monkey_watchdog", self._monkey_watchdog)
         devices = [s for s, _ in started]
+        # 预览命令必须与实际下发给首台设备的一致：名单模式下 dev_script 带
+        # --pkg-*-file 与本机会话独占路径，旧实现返回通用 script 会漏掉该参数。
+        with self._monkey_lock:
+            first = self._monkey_runs.get(started[0][0])
+            actual_script = (first.get("script", script)
+                             if first and first.get("token") == started[0][1]
+                             else script)
         self._push_monkey_state()
         self._push_status("info", f"启动 Monkey：{desc}（{len(devices)} 台设备）")
-        return {"ok": True, "devices": devices, "script": script, "desc": desc,
+        return {"ok": True, "devices": devices, "script": actual_script, "desc": desc,
                 "duration": duration_s}
 
     def _monkey_watchdog(self):

@@ -325,6 +325,23 @@ const watchdog = setTimeout(() => {
     ok(hits === 1, "连续两次结束状态只提示一次结束（实际 " + hits + " 次）");
   }
 
+  console.log("[J2] 后端失败原因（名单 push 失败等）须提示且只提示一次");
+  {
+    const bad = { serial: "A1", script: "monkey --pkg-whitelist-file /data/local/tmp/x",
+      events: 0, crashes: 0, anrs: 0, output: [], elapsed: 0, running: false,
+      started: 11111, error: "名单推送失败：device offline" };
+    const evs = [
+      { kind: "monkey_state", payload: { running: false, runs: [bad] } },
+      { kind: "monkey_state", payload: { running: false, runs: [bad] } },
+    ];
+    const { doc } = mkEnv({}, evs);
+    await waitFor(() => /Monkey 异常：名单推送失败/.test(
+      doc.getElementById("status").textContent), 3000, "失败提示");
+    await sleep(60);
+    const hits = (doc.getElementById("status").textContent.match(/Monkey 异常：/g) || []).length;
+    ok(hits === 1, "同一会话连续状态只提示一次错误（实际 " + hits + " 次）");
+  }
+
   console.log("[K] 新参数：运行时长(分钟)/日志等级/同步Logcat 透传");
   {
     const { window, doc, calls } = mkEnv();
@@ -630,6 +647,8 @@ const watchdog = setTimeout(() => {
     click(window, doc.getElementById("monkey-start"));
     const s = calls.filter((c) => c.fn === "monkey_start").pop();
     ok(!!s, "白名单选包后下发 monkey_start");
+    ok(Array.isArray(s.args[1]) && s.args[1].length === 0,
+      "名单模式下第 2 参 packages 必须留空（否则后端互斥校验会拒绝启动）");
     ok(s.args[18] === "whitelist", "第 19 参 list_mode=whitelist");
     ok(Array.isArray(s.args[19]) && s.args[19].length === 1,
       "第 20 参携带名单包名");

@@ -5562,6 +5562,7 @@
   let monkeySelected = [];        // 已勾选的包名（有序、去重）
   let monkeyRunning = false;      // 是否至少有一台设备在跑
   let monkeyWasRunning = false;   // 上一次状态是否running（用于崩溃提示只在跃变时弹一次）
+  let monkeyLastErrorKey = "";    // 已提示过的后端失败会话（started|serial），防状态广播刷屏
   // 事件数与时长互斥：当前选中的模式 "events" / "minutes"，默认按事件数（与 HTML 初值一致）。
   // 只做界面联动与参数兜底，后端 normalize 保留「两者共存时事件数优先」的既有语义。
   let monkeyRunMode = "events";
@@ -5983,6 +5984,14 @@
         }
       }
     }
+    // 后端失败原因（黑/白名单 push 失败 / 线程异常）必须显式告知用户：
+    // 否则点「启动」后事件数 0、输出空，用户无从得知被后端拒绝（且绝不退化成
+    // 全系统压测）。按会话 started|serial 去重，避免 0.8s 状态广播反复刷屏。
+    const errKey = String(main.started || "") + "|" + String(main.serial || "");
+    if (main.error && errKey !== monkeyLastErrorKey) {
+      monkeyLastErrorKey = errKey;
+      pushStatus("err", "⚠ Monkey 异常：" + main.error);
+    }
     // 系统级 logcat 告警（watchdog / native crash / 重启等）：结束跃变时汇总一次，
     // 运行期间已由后端按 tag 限频推状态栏，这里不重复弹窗。
     if (wasRunning && !nowRunning && (main.logcat_alerts || []).length) {
@@ -6016,7 +6025,11 @@
       return pushStatus("warn", "⚠ 请填写「事件数」或「运行时长(分钟)」之一。");
     }
     setMonkeyRunning(true);  // 乐观置按钮态，后端事件为最终对账
-    const res = await callApi(api.monkey_start(null, params.packages, params.event_count,
+    // 黑 / 白名单模式：勾选的包只走第 19 参 list_packages（后端 --pkg-*-file），
+    // 第 2 参 packages（-p 指定应用）必须留空 —— 后端对两者做互斥校验，
+    // 同时传会把名单模式直接判为「混用」而拒绝启动。
+    const startPackages = params.list_mode ? [] : params.packages;
+    const res = await callApi(api.monkey_start(null, startPackages, params.event_count,
       params.throttle, params.seed, params.verbose, params.pct,
       params.ignore_crashes, params.ignore_timeouts, params.ignore_security,
       params.monitor_native_crashes, false, "",

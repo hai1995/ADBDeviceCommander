@@ -168,6 +168,49 @@ def test_list_mode_pushes_and_cleans_device_file(api, monkeypatch, tmp_path):
     assert not os.path.exists(local_path), "本地中转名单文件应已清理"
 
 
+def test_list_mode_multi_device_distinct_local_files_and_script(api, monkeypatch, tmp_path):
+    """多设备名单模式：本机中转文件逐设备独占，且返回给前端的预览命令含名单参数。
+
+    旧实现所有设备共用一份 %TEMP% 名单文件，任一 worker 结束时删除它，
+    尚未 push 的设备就会静默不启动；返回值 script 也是不含 --pkg-*-file
+    的通用命令，与设备端实际下发的命令不一致。
+    """
+    monkeypatch.setattr(api, "_default_save_dir", lambda: str(tmp_path))
+    for serial, model in (("A2", "Pixel2"), ("A3", "Pixel3")):
+        api.devices.device_state[serial] = "device"
+        api.devices.device_model[serial] = model
+        api.devices.device_checked[serial] = True
+    push_events = []
+
+    def fake_popen(argv, *a, **k):
+        return _SlowLinesProc(["Events injected: 1"], delay=0.15)
+
+    def fake_run(argv, *a, **k):
+        if len(argv) > 4 and argv[3] == "push":
+            local = argv[4]
+            push_events.append((argv[2], local, argv[5], os.path.exists(local)))
+        return _R()
+
+    monkeypatch.setattr(ctrl.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(ctrl.subprocess, "run", fake_run)
+    res = api.monkey_start(None, packages=[], event_count=1,
+                           list_mode="whitelist", list_packages=["com.foo"],
+                           capture_status=False)
+    assert res.get("ok") is True, res
+    assert set(res["devices"]) == {"A1", "A2", "A3"}
+    assert "--pkg-whitelist-file" in res["script"], "预览命令应含名单参数"
+    assert "/data/local/tmp/adc_monkey_whitelist_" in res["script"]
+    for s in ("A1", "A2", "A3"):
+        run = _wait_done(api, s, timeout=5.0)
+        assert not run.get("error"), (s, run.get("error"))
+    pushes = [e for e in push_events if e[0] in ("A1", "A2", "A3")]
+    assert len(pushes) == 3, pushes
+    locals_ = [e[1] for e in pushes]
+    assert len(set(locals_)) == 3, "每台设备必须独占自己的本机名单文件"
+    assert all(e[3] for e in pushes), "push 时本机名单文件必须仍存在"
+    assert all(not os.path.exists(p) for p in locals_), "结束后各自清理本地名单文件"
+
+
 def test_list_push_failure_aborts_without_running_monkey(api, monkeypatch, tmp_path):
     """名单 push 失败直接拒绝启动，绝不退化成全系统压测。"""
     monkeypatch.setattr(api, "_default_save_dir", lambda: str(tmp_path))
