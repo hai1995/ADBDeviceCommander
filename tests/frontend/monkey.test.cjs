@@ -356,6 +356,24 @@ const watchdog = setTimeout(() => {
     });
     ok(/运行时长/.test(html) && /日志等级/.test(html), "时长(分钟)与日志等级标签存在");
     ok(/互斥/.test(html), "提示写明事件数与时长互斥");
+    // 高级参数格子：标签与输入框必须成对包在同一个 .monkey-pct-item 内，
+    // 否则 3/4 列网格会把二者拆散到不同格子（用户反馈的错位乱排）。
+    const gridDoc = new JSDOM(html).window.document;
+    const grid = gridDoc.querySelector(".monkey-pct-grid");
+    const items = grid ? [...grid.querySelectorAll(":scope > .monkey-pct-item")] : [];
+    ok(items.length === 12, "事件占比恰好 12 个独立格子（实际 " + items.length + "）");
+    ok(grid && grid.children.length === 12,
+       "网格直接子元素只有 12 个格子，没有游离的标签或输入框");
+    ok(items.every((it) => {
+      const l = it.querySelector(":scope > label.lbl");
+      const inp = it.querySelector(":scope > input[type=number]");
+      return l && inp && l.getAttribute("for") === inp.id;
+    }), "每格内标签与输入框一一对应（for/id 关联）");
+    const css = fs.readFileSync(path.join(ROOT, "frontend/css/app.css"), "utf8");
+    ok(/\.monkey-pct-grid\s*\{[^}]*grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)/.test(css),
+       "事件占比网格为 4 列等宽（12 项 = 4 × 3 行整齐排布）");
+    ok(/\.monkey-pct-item\s*\{[^}]*flex-direction:\s*column/.test(css),
+       "每格标签在上、输入框在下，垂直对齐");
   }
 
   console.log("[M] 全选按钮：勾选/取消当前全部应用");

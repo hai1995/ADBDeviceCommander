@@ -280,6 +280,7 @@
 | ID | 级别 | 状态 | 位置 | 问题摘要 |
 |----|------|------|------|----------|
 | UX-116-01 | 低 | ✅ 已优化（116轮） | `frontend/index.html`、`frontend/js/app.js`、`tests/frontend/side_overview.test.cjs` | 用户在单设备「快捷操作」中要求增加 `root` 与 `remount`。在 `#side-ov-btns` 末尾（重启设备前）增加 `data-side-act="root"` 与 `"remount"` 两项，点击分别调用 `api.run_custom("adb root")` / `"adb remount"`，由后端自动注入 `-s <serial>` 并套用 `rootguard`（已 root / 录屏中跳过 `adb root`，避免无谓重启 adbd 打断在途操作），无需二次确认，成功后状态栏给出简短反馈；新增 `root`（盾牌+钥匙孔）与 `remount`（叠层）图标、悬停提示（adbd 短暂离线、remount 需先 root），沿用在线 / 勾选禁用规则，多设备场景不显示概览也就不会误下发。新增 10 项前端断言。 |
+| UX-117-01 | 低 | ✅ 已优化（117轮） | `frontend/index.html`、`frontend/css/app.css`、`tests/frontend/monkey.test.cjs` | 用户反馈 Monkey「高级参数（事件占比 / 忽略选项）」设置框样式凌乱。根因是 `.monkey-pct-grid` 用 `repeat(3, 1fr)` 平铺 12 组「标签 + 输入框」共 24 个独立子元素，标签与输入框被拆散到相邻格子、逐行错位。修复：12 项各自包成 `.monkey-pct-item`（`label[for]` 显式关联），网格改 4 列 `minmax(0, 1fr)` 等宽、每格内 flex 纵向排布（标签在上、输入框在下），12 项恰好 4 × 3 行；窄屏 1200px / 760px 断点降为 3 / 2 列仍整除无残行。参数 id、值、后端透传与持久化不变。新增 4 项前端结构断言（12 格、无游离子元素、for/id 对应、4 列纵向排布）。 |
 
 ---
 

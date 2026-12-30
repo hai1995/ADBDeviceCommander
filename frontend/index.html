@@ -716,19 +716,21 @@
 
               <details class="monkey-advanced">
                 <summary>高级参数（事件占比 / 忽略选项）</summary>
+                <!-- 12 项事件占比：每项「标签 + 输入框」包成一个格子，网格按 4 列 × 3 行
+                     整齐排布（窄屏自适应降列），避免标签与输入框被拆散成错位的两格。 -->
                 <div class="monkey-pct-grid">
-                  <label class="lbl">触摸%</label><input type="number" id="monkey-pct-touch" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
-                  <label class="lbl">滑动%</label><input type="number" id="monkey-pct-motion" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
-                  <label class="lbl">缩放%</label><input type="number" id="monkey-pct-pinchzoom" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
-                  <label class="lbl">轨迹球%</label><input type="number" id="monkey-pct-trackball" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
-                  <label class="lbl">权限%</label><input type="number" id="monkey-pct-permission" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
-                  <label class="lbl">导航%</label><input type="number" id="monkey-pct-nav" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
-                  <label class="lbl">主导航%</label><input type="number" id="monkey-pct-majornav" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
-                  <label class="lbl">系统键%</label><input type="number" id="monkey-pct-syskeys" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
-                  <label class="lbl">切应用%</label><input type="number" id="monkey-pct-appswitch" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
-                  <label class="lbl">翻转%</label><input type="number" id="monkey-pct-flip" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
-                  <label class="lbl">任意%</label><input type="number" id="monkey-pct-anyevent" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
-                  <label class="lbl">旋转%</label><input type="number" id="monkey-pct-rotation" class="inp monkey-num" min="0" max="100" value="" placeholder="0">
+                  <div class="monkey-pct-item"><label class="lbl" for="monkey-pct-touch">触摸%</label><input type="number" id="monkey-pct-touch" class="inp monkey-num" min="0" max="100" value="" placeholder="0"></div>
+                  <div class="monkey-pct-item"><label class="lbl" for="monkey-pct-motion">滑动%</label><input type="number" id="monkey-pct-motion" class="inp monkey-num" min="0" max="100" value="" placeholder="0"></div>
+                  <div class="monkey-pct-item"><label class="lbl" for="monkey-pct-pinchzoom">缩放%</label><input type="number" id="monkey-pct-pinchzoom" class="inp monkey-num" min="0" max="100" value="" placeholder="0"></div>
+                  <div class="monkey-pct-item"><label class="lbl" for="monkey-pct-trackball">轨迹球%</label><input type="number" id="monkey-pct-trackball" class="inp monkey-num" min="0" max="100" value="" placeholder="0"></div>
+                  <div class="monkey-pct-item"><label class="lbl" for="monkey-pct-permission">权限%</label><input type="number" id="monkey-pct-permission" class="inp monkey-num" min="0" max="100" value="" placeholder="0"></div>
+                  <div class="monkey-pct-item"><label class="lbl" for="monkey-pct-nav">导航%</label><input type="number" id="monkey-pct-nav" class="inp monkey-num" min="0" max="100" value="" placeholder="0"></div>
+                  <div class="monkey-pct-item"><label class="lbl" for="monkey-pct-majornav">主导航%</label><input type="number" id="monkey-pct-majornav" class="inp monkey-num" min="0" max="100" value="" placeholder="0"></div>
+                  <div class="monkey-pct-item"><label class="lbl" for="monkey-pct-syskeys">系统键%</label><input type="number" id="monkey-pct-syskeys" class="inp monkey-num" min="0" max="100" value="" placeholder="0"></div>
+                  <div class="monkey-pct-item"><label class="lbl" for="monkey-pct-appswitch">切应用%</label><input type="number" id="monkey-pct-appswitch" class="inp monkey-num" min="0" max="100" value="" placeholder="0"></div>
+                  <div class="monkey-pct-item"><label class="lbl" for="monkey-pct-flip">翻转%</label><input type="number" id="monkey-pct-flip" class="inp monkey-num" min="0" max="100" value="" placeholder="0"></div>
+                  <div class="monkey-pct-item"><label class="lbl" for="monkey-pct-anyevent">任意%</label><input type="number" id="monkey-pct-anyevent" class="inp monkey-num" min="0" max="100" value="" placeholder="0"></div>
+                  <div class="monkey-pct-item"><label class="lbl" for="monkey-pct-rotation">旋转%</label><input type="number" id="monkey-pct-rotation" class="inp monkey-num" min="0" max="100" value="" placeholder="0"></div>
                 </div>
                 <div class="monkey-flag-row tool-row">
                   <label class="chk"><input type="checkbox" id="monkey-ignore-crashes" checked>忽略崩溃</label>

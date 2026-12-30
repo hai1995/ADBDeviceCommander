@@ -1,6 +1,16 @@
 # 修复说明
 
-- **单设备快捷操作补齐 `Root` / `Remount`（最新一轮，第 116 轮，用户反馈）**：
+- **Monkey「高级参数」设置框重排为工整网格（最新一轮，第 117 轮，用户反馈）**：
+  用户反馈「高级参数（事件占比 / 忽略选项）」里的设置框样式凌乱。根因：`.monkey-pct-grid`
+  是 `repeat(3, 1fr)` 网格，而 12 组「标签 + 输入框」作为 24 个独立子元素平铺，标签与输入框
+  被拆散到相邻格子、逐行错位且末尾换行不齐。修复：`frontend/index.html` 将每项包成
+  `<div class="monkey-pct-item">`（`label[for]` 显式关联 input），`frontend/css/app.css`
+  改为 4 列等宽 `minmax(0, 1fr)` 网格 + 每格内部 flex 纵向排布（标签在上、输入框在下），
+  12 项恰好 4 × 3 行；窄屏按 1200px / 760px 断点降为 3 / 2 列，仍整除无残行。
+  参数 id、值、后端透传与持久化均未改动。`tests/frontend/monkey.test.cjs` 新增 4 项结构断言
+  （12 个独立格子、无游离子元素、for/id 一一对应、4 列纵向排布）。详见第 117 轮正文。
+
+- **单设备快捷操作补齐 `Root` / `Remount`（第 116 轮，用户反馈）**：
   在「设备概览 → 快捷操作」的 8 个按钮后追加 `Root` 与 `Remount` 两项（共 10 项，2 列 × 5 行）：
   分别下发 `adb root` 与 `adb remount`，复用 `run_custom` 的自动 `-s <serial>` 注入与后端
   `rootguard` 保护（已 root / 录屏中自动跳过 `adb root`，避免无谓重启 adbd 打断在途操作），
