@@ -35,7 +35,7 @@ MAX_LIST_PACKAGES = 200
 
 def valid_package(pkg):
     """包名是否合法（严格白名单，与 core.monkey.valid_package 同口径）。"""
-    return bool(pkg) and bool(_PKG_RE.match(str(pkg)))
+    return isinstance(pkg, str) and bool(pkg) and bool(_PKG_RE.match(pkg))
 
 
 def normalize_mode(mode):
@@ -57,8 +57,10 @@ def clean_packages(packages):
     if len(items) > MAX_LIST_PACKAGES:
         return None, f"黑/白名单最多 {MAX_LIST_PACKAGES} 个应用"
     out = []
-    for p in items:
-        p = str(p).strip()
+    for raw in items:
+        if not isinstance(raw, str):
+            return None, f"黑/白名单包名不合法：{type(raw).__name__}（需为文本）"
+        p = raw.strip()
         if not valid_package(p):
             shown = (p[:60] + "…" if len(p) > 60 else p) or "(空)"
             return None, f"黑/白名单包名不合法：{shown}"

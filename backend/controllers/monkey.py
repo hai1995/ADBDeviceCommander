@@ -401,6 +401,9 @@ class MonkeyMixin:
                             run["error"] = "名单推送失败：" + (
                                 (r.stderr or r.stdout or "adb push 失败").strip()[:200])
                             run["done"] = True
+                    # 立即广播一次：否则失败原因只能等前端 0.8s 轮询来拉，
+                    # 切走页面 / 轮询暂停时用户会看到「启动后毫无反应」。
+                    self._push_monkey_state()
                     return
 
             # 先起 monkey 进程（与历史行为一致：spawn 后立刻 Popen），
@@ -550,13 +553,16 @@ class MonkeyMixin:
                     want_status = bool(
                         run and capture_status and dev_dir
                         and (int(run.get("crashes") or 0) + int(run.get("anrs") or 0)) > 0)
-                if want_status:
+                if want_status and not self.state.shutting_down:
                     status_dir = os.path.join(dev_dir, "device_status")
                     files = monkey_status.collect_device_status(
                         lambda args, timeout: subprocess.run(
                             [self._adb_argv(), "-s", serial] + args,
                             **adb_kwargs(timeout)),
-                        status_dir)
+                        status_dir,
+                        should_stop=lambda: (
+                            self.state.shutting_down
+                            or bool((current_run() or {}).get("stopped"))))
                     if files:
                         with self._monkey_lock:
                             run = current_run()

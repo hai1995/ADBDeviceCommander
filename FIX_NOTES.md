@@ -1,6 +1,27 @@
 # 修复说明
 
-- **全局审查：Monkey 黑/白名单全链路缺陷闭环（最新一轮，第 118 轮）**：
+- **全局审查第二轮：状态广播、收尾中断、句柄与输入校验（最新一轮，第 119 轮）**：
+  对回环上传服务、RPC 全量参数契约、worker 收尾路径、文件句柄与畸形输入做交叉复审，
+  定位并修复 4 项真实缺陷：
+  ① **名单推送失败缺少立即广播**——`backend/controllers/monkey.py` 的 `_monkey_worker`
+     在名单 `adb push` 失败时只写 `run["error"]`/`done` 就 `return`，未调
+     `_push_monkey_state()`，致使用户只能等前端 0.8s 轮询才看到失败原因（切走页面时更久）；
+     补广播后前端按 `started|serial` 去重立即给出红色提示。
+  ② **停止 / 关窗后仍继续跑崩溃现场采集**——`finally` 中 `collect_device_status`
+     串行执行 7 条 adb shell（单项 8~12s，合计最长约 66s），`_monkey_cleanup` 杀掉
+     monkey/logcat 进程却无法打断它，导致关窗挂起与 adb 子进程残留；给
+     `core.monkey_status.collect_device_status` 增加 `should_stop` 回调，worker 传入
+     `shutting_down or run.stopped`，每项前检查、一旦停止立即中止。
+  ③ **运行日志句柄泄漏**——`core.runtime_log._DailyFileHandler._open_from` 在
+     `stream.tell()` 抛 OSError 时直接 `return False`，未关闭刚打开的流；补 close。
+  ④ **非字符串包名被误判为合法**——`core.monkey` 与 `core.monkey_list` 原先用
+     `str(p).strip()` 再校验，`None`/`True`/`123` 变成 `"None"`/`"True"`/`"123"`
+     恰巧通过包名正则并下发给设备；两处均增加 `isinstance(pkg, str)` 前置校验。
+  新增 4 项后端回归（`test_monkey_company_integration.py` 3 项、
+  `test_core_runtime_log.py` 1 项）。前后端 RPC 参数个数全量比对 0 不一致；
+  上传二进制/Base64 回退、录屏 early logcat 撤销、传输取消标记清理经复审均完好。
+
+- **全局审查：Monkey 黑/白名单全链路缺陷闭环（第 118 轮）**：
   对全仓库做静态风险扫描、前后端 RPC 契约比对与核心控制器复审，定位并修复 4 项真实缺陷：
   ① **P0 前后端契约错位（名单模式实际无法启动）**——`frontend/js/app.js` 的 `startMonkey`
      把勾选包同时作为第 2 参 `packages`（-p 指定应用）与第 19 参 `list_packages` 下发，

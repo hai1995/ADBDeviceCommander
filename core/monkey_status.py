@@ -42,17 +42,21 @@ def _write_bounded(path, text):
             fh.write(b"\n... [truncated by Monkey device_status collector]\n")
 
 
-def collect_device_status(run_cmd, out_dir, items=None):
+def collect_device_status(run_cmd, out_dir, items=None, should_stop=None):
     """采集设备现场到 ``out_dir``，返回成功写入的文件路径列表。
 
     ``run_cmd(args, timeout)`` 需返回一个带 ``stdout`` 属性的 CompletedProcess；
     抛异常 / 返回 None 都视为该项失败并跳过。``ps -ef`` 在部分精简 ROM 上
     报 ``bad pid``，自动回退一次 ``ps``（与公司原实现同口径）。
+    ``should_stop`` 可选：每项开始前询问是否已停止 / 关窗，避免收尾采集在
+    Monkey 被停止后继续占住 adb 几十秒（7 项 × 8~12s 超时）。
     """
     items = STATUS_ITEMS if items is None else items
     os.makedirs(long_path(out_dir), exist_ok=True)
     written = []
     for name, args, timeout in items:
+        if should_stop is not None and should_stop():
+            break
         if "/" in name or "\\" in name or name in (".", ".."):
             continue  # 文件名白名单防御
         try:

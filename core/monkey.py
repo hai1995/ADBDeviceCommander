@@ -75,8 +75,8 @@ STOP_SCRIPT = "killall monkey 2>/dev/null || pkill monkey 2>/dev/null || true"
 
 
 def valid_package(pkg):
-    """包名是否合法（严格白名单）。"""
-    return bool(pkg) and bool(_PKG_RE.match(str(pkg)))
+    """包名是否合法（严格白名单，非文本一律拒绝）。"""
+    return isinstance(pkg, str) and bool(pkg) and bool(_PKG_RE.match(pkg))
 
 
 def _integer(value, lo, hi, default=None):
@@ -119,8 +119,12 @@ def normalize(packages=None, event_count=None, throttle=None, seed=None,
     if len(packages) > MAX_PACKAGES:
         return None, f"最多指定 {MAX_PACKAGES} 个应用"
     clean_pkgs = []
-    for p in packages:
-        p = str(p).strip()
+    for raw in packages:
+        # 先判类型再 strip/校验：str(None) / str(True) 会变成 "None" / "True"，
+        # 恰巧通过包名正则，把畸形桥接输入误当成真实包名下发。
+        if not isinstance(raw, str):
+            return None, f"包名不合法：{type(raw).__name__}（需为文本）"
+        p = raw.strip()
         if not valid_package(p):
             shown = (p[:60] + "…" if len(p) > 60 else p) or "(空)"
             return None, f"包名不合法：{shown}"

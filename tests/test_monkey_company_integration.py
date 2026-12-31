@@ -230,6 +230,13 @@ def test_list_push_failure_aborts_without_running_monkey(api, monkeypatch, tmp_p
     assert run.get("done") is True
     assert "名单推送失败" in run.get("error", "")
     assert not any(_is_monkey_cmd(c) for c in popen_cmds), popen_cmds
+    # 失败原因必须立即随 monkey_state 广播，不能只等前端 0.8s 轮询来拉。
+    evts = api.bus.take(max_n=2000, max_lines=2000)
+    assert any(
+        e.get("kind") == "monkey_state"
+        and any(r.get("serial") == "A1" and "名单推送失败" in r.get("error", "")
+                for r in (e.get("payload") or {}).get("runs", []))
+        for e in evts), "名单推送失败未立即广播 monkey_state"
 
 
 # ---------------------------------------------------------------------------
@@ -352,3 +359,30 @@ def test_device_status_core_bounds_and_fallback(tmp_path):
         raw = f.read()
     assert len(raw) <= monkey_status.MAX_FILE_BYTES + 100
     assert b"truncated" in raw
+
+
+def test_non_string_package_rejected():
+    """None / bool / int 经 str() 会变成合法包名文本，必须在入口拒绝。"""
+    for bad in (None, True, 123):
+        assert not monkey_core.valid_package(bad)
+        assert not monkey_list.valid_package(bad)
+        _, err = monkey_core.normalize(packages=[bad], event_count=1)
+        assert err and "包名不合法" in err, (bad, err)
+        lm, pkgs, err = monkey_list.normalize("whitelist", [bad])
+        assert lm is None and err and "包名不合法" in err, (bad, lm, pkgs, err)
+
+
+def test_device_status_collector_stops_early(tmp_path):
+    """停止 / 关窗后现场采集须立即中断，不再占住 adb 跑满 7 项。"""
+    calls = []
+
+    def fake_run(args, timeout):
+        calls.append(args)
+        return _R(out="ok")
+
+    items = tuple((f"item{i}.txt", ["shell", f"echo {i}"], 8) for i in range(7))
+    written = monkey_status.collect_device_status(
+        fake_run, str(tmp_path), items=items,
+        should_stop=lambda: len(calls) >= 2)
+    assert len(calls) == 2, calls
+    assert len(written) == 2, written

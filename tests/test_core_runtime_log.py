@@ -380,3 +380,29 @@ def test_shutdown_keeps_recent_readable():
     assert rl.count() >= n
     assert "life.cycle" in _text()
     assert "runtime.stopped" in _text()
+
+
+def test_open_from_closes_stream_on_tell_error(tmp_path, monkeypatch):
+    """tell() 异常时不能把刚打开的日志文件句柄漏掉。"""
+    class _BadStream:
+        closed = False
+
+        def tell(self):
+            raise OSError("disk error")
+
+        def close(self):
+            self.closed = True
+
+    bad = _BadStream()
+    monkeypatch.setattr("builtins.open", lambda *a, **k: bad)
+    h = rl._DailyFileHandler.__new__(rl._DailyFileHandler)
+    h._dir = str(tmp_path)
+    h._keep = 3
+    h._max = 65536
+    h._stream = None
+    h._day = ""
+    h._part = 1
+    h._size = 0
+    h._path = ""
+    assert h._open_from(1) is False
+    assert bad.closed, "tell() 失败后必须关闭 stream，避免句柄泄漏"

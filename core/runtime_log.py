@@ -324,12 +324,16 @@ class _DailyFileHandler(logging.Handler):
         """从 start_part 起找一个「未写满」的文件打开，成功返回 True。"""
         for part in range(max(1, start_part), max(1, start_part) + 100):
             path = self._part_path(self._day, part)
+            stream = None
             try:
                 os.makedirs(long_path(self._dir), exist_ok=True)
                 stream = open(long_path(path), "a", encoding="utf-8",
                               errors="backslashreplace")
                 size = stream.tell()
             except OSError:
+                if stream is not None:
+                    with contextlib.suppress(Exception):
+                        stream.close()
                 return False
             if size >= self._max:
                 with contextlib.suppress(Exception):
